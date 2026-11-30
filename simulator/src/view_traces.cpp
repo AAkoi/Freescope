@@ -122,6 +122,10 @@ void ScopeView::drawTraces(lv_layer_t* layer, int slot)
     lv_draw_image_dsc_init(&descriptor);
     descriptor.base.obj = measuredDrawObject;
     descriptor.src = &image;
+    /* Display settings: trace intensity dims the rasterised trace without
+       touching its data, so a settings change costs no re-rasterisation. */
+    const int intensity = std::clamp(model_.displaySettings().intensity, 0, 100);
+    descriptor.opa = static_cast<lv_opa_t>(intensity * 255 / 100);
     lv_draw_image(layer, &descriptor, &area);
 }
 

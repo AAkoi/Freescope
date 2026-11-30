@@ -97,8 +97,11 @@ void ScopeView::drawDiagramPane(lv_layer_t* layer, const DiagramGeometry& g, int
         const int x = a.x1 + i * w / 10;
         const int y = a.y1 + i * h / 10;
         if(i != 5) {
-            drawLine(layer, x, a.y1, x, a.y2, gridDot(), 1, LV_OPA_COVER, 2, 6);
-            drawLine(layer, a.x1, y, a.x2, y, gridDot(), 1, LV_OPA_COVER, 2, 6);
+            /* Grid intensity from the display settings scales the dot opacity. */
+            const lv_opa_t dotOpacity =
+                static_cast<lv_opa_t>(30 + std::clamp(model_.displaySettings().gridIntensity, 0, 100) * 225 / 100);
+            drawLine(layer, x, a.y1, x, a.y2, gridDot(), 1, dotOpacity, 2, 6);
+            drawLine(layer, a.x1, y, a.x2, y, gridDot(), 1, dotOpacity, 2, 6);
         }
     }
     const int cx = a.x1 + w / 2;

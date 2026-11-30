@@ -63,18 +63,18 @@ Flat. Elevation is expressed only by a lighter fill (`#435561` over `#323F48`) a
 
 ## 7. Review backlog (art pass after integration)
 
-Compared with manual figure 4-1 at 3x, round 1 matches the band layout, palette and signal-bar structure. Open items:
+Compared with manual figure 4-1 at 3x, round 1 matches the band layout, palette and signal-bar structure. Status after the round-2 art pass (`done` items are in the tree):
 
-1. Signal card body uses `#2A353D`; the manual's card body is the bar color `#323F48`. Align.
-2. The manual separates toolbar groups with black gaps (Undo/Help/Screenshot | Annotate/Preset/Zoom/Measure | zone trigger/Stopped/Run single/Spectrum). Group the 10 buttons the same way with 6 px gaps.
-3. Status header value text in the manual is 1 size smaller than its title strip text. Check ratio at scale 0.75.
-4. Overlapping zero-level flags (C1/C2/C3 at 0 V in an overlay diagram) should stack with 22 px steps so all stay readable.
+1. ~~Signal card body uses `#2A353D`~~ **done**: card body is Deep Slate `#323F48`.
+2. The manual separates toolbar groups with black gaps (Undo/Help/Screenshot | Annotate/Preset/Zoom/Measure | zone trigger/Stopped/Run single/Spectrum). Group the 10 buttons the same way with 6 px gaps. **open**: buttons are still contiguous; the band itself now fills edge to edge.
+3. ~~Status header value text is 1 size smaller than its title strip~~ **done**: title Small, values Tiny, title strip 22 px.
+4. ~~Overlapping zero-level flags stack with 22 px steps~~ **done**.
 5. On-screen keyboard (manual p80): dark bar, 4 key rows on `#435561` keys, language key, Enter key; opens on double tap of a Text tile (Label). Keyboard nav item turns blue while enabled.
-6. Spectrum diagram: dBV vertical axis, frequency horizontal axis, same dotted grid and channel-colored labels, peak marker as a small triangle with value tag.
-7. Zoom diagram: placed above the main diagram with a thin blue frame and `Zoom` caption, main diagram shows a translucent window with two grips.
-8. Result table: add the Measure / Statistics tabs of figure 4-5 (`Measure`, `Statistics`), 24 px tab strip, values in Medium, invalid values as `---` in Fog.
-9. Notification count in the Info cell opens a list; badge color follows severity (blue info, amber warning).
-10. Screens still to design: Display settings page (intensity sliders), Save/Recall slot list, Autoset confirmation toast.
+6. ~~Spectrum diagram~~ **done**: real FFT from the model, 20 dBV dotted grid, frequency axis, peak marker with a `kHz / dBV` tag.
+7. Zoom diagram: **partial**: a magnified pane is drawn at the bottom of the first diagram with a Pale Steel frame, corner grips and a `ns/div` caption; the translucent window over the main trace is still shown.
+8. ~~Result table tabs~~ **done**: 24 px Measure / Statistics strip, clickable; invalid values render `---` in Fog.
+9. Info notification list and severity badge: **open**. The model reports no notifications yet.
+10. Screens still to design: Display settings page (intensity sliders), Save/Recall slot list, Autoset confirmation toast. **partial**: the Settings page has stepper tiles and `gridIntensity` / `intensity` now drive the drawing, but there are no sliders and no slot list.
 
 ## 6. Banned
 
