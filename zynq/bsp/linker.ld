@@ -1,10 +1,17 @@
 MEMORY
 {
     ddr (rwx) : ORIGIN = 0x00100000, LENGTH = 0x0ff00000
-    ocm (rwx) : ORIGIN = 0x00000000, LENGTH = 0x00040000
+    /* Only the first 192 KB of OCM is decoded at the low alias. */
+    ocm (rwx) : ORIGIN = 0x00000000, LENGTH = 0x00030000
 }
 
-__stack_top = 0x0003f000;
+/* Stack lives in DDR, not in the low OCM alias.
+   A first hardware run placed it at 0x0003f000 and took a data abort:
+   DFSR 0x1808 (write, synchronous external abort) and DFAR 0x0003efdc.
+   The 256 KB OCM is split 192 KB at 0x00000000 and 64 KB at 0xFFFC0000, so
+   0x00030000..0x0003FFFF is not decoded.  DDR is initialized by ps_init.elf
+   before this image is loaded, and the text already runs from 0x00100000. */
+__stack_top = 0x00200000;
 
 SECTIONS
 {

@@ -22,7 +22,7 @@ DDR 理论峰值带宽按 `400 MHz × DDR 双沿 × 16 bit / 8` 计算为 **1.6 
 - 既有 DDR 实测程序明确写出在 OCM 执行，MMU、I-cache、D-cache 关闭，测试覆盖 `0x00100000–0x1FFFFFFF`。证据为 `freesdr-fw/docs/hwtest/DDR3与AD9361实测-2026-10-28.md:7-16`。
 - 本基准的启动代码把向量表放在 DDR `0x00100000`，启动后只设置 Cortex-A9 I-cache、D-cache 和 branch prediction 位，没有建立页表，因此 MMU 保持关闭。缓存清理使用 CP15 `DCCMVAC`，代码在 `bsp/cache.c`。
 - 用户的无串口芯片探针文档固定 OCM 结果区为 `0x00020000`、长度 `0x1000`，并说明程序和栈位于低地址 OCM。证据为 `freesdr-fw/docs/JTAG无串口芯片检测.md:88`。本工程沿用 `0x00020000` 结果地址，最终 ELF 代码位于 DDR `0x00100000` 以上。
-- Zynq OCM 总容量和实际地址译码范围没有在当前导出的 `ps7_parameters.xml` 或文档中找到独立数值。当前只把 `0x00020000` 结果区和 `0x0003f000` 栈顶作为已约束地址，完整 OCM 容量列入未知项。
+- Zynq-7000 的 OCM 为 256 KB，分 192 KB（`0x00000000`）和 64 KB（`0xFFFC0000`）两段。此前文档未给出该数值；2026-11-30 的首次硬件运行证实了低地址别名只覆盖前 192 KB：栈顶设为 `0x0003f000` 时，`0x0003efdc` 的写入触发数据中止（`DFSR 0x1808`、`DFAR 0x0003efdc`）。结果区 `0x00020000` 位于 192 KB 以内，仍有效；栈已改为 DDR `0x00200000`。
 - `ps7_init.h:97-101` 给出全局计时器寄存器 `0xF8F00200/204/208`。全局计时器按 CPU 频率的一半计数，本工程使用 `333333343 Hz`，每帧同时记录 GTC 周期和换算后的微秒。
 
 ## PS 外设和 MIO
@@ -93,7 +93,7 @@ MIO boot pins 0xF8000258 = 0x00400002
 | CMake/Ninja | CMake 3.29.3，Ninja 1.12.1 |
 | Python/PIL | Python 3.11.9，Pillow 10.4.0 |
 
-ARM 构建使用 `-mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -O2`，并支持同一脚本的 `-O3`、`-Os` 比较，另有 `-fno-exceptions -fno-rtti -ffreestanding -fno-builtin`。代码链接起点为 DDR `0x00100000`，结果区为 OCM `0x00020000`，framebuffer 约定为 4 KiB 对齐的 DDR `0x10000000`。证据为 `bsp/linker.ld`、`scripts/build.ps1` 和构建产物 `build/arm/benchmark.elf`。
+ARM 构建使用 `-mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -O2`，并支持同一脚本的 `-O3`、`-Os` 比较，另有 `-fno-exceptions -fno-rtti -ffreestanding -fno-builtin`。代码链接起点为 DDR `0x00100000`，结果区为 OCM `0x00020000`，栈顶为 DDR `0x00200000`，framebuffer 约定为 4 KiB 对齐的 DDR `0x10000000`。证据为 `bsp/linker.ld`、`scripts/build.ps1` 和构建产物 `build/arm/benchmark.elf`。
 
 工具版本原始输出保存在 `build/toolchain-versions.txt`。
 

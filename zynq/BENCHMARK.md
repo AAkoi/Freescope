@@ -17,6 +17,22 @@
 | animated_multi_widget | `0xcd1a06b4` | `0xd4a1d9a0` |
 | scope（等效波形+网格） | `0x9da9a1f1` | `0x5cca1ffb` |
 
+## 硬件运行记录
+
+### 2026-11-30 第一次运行（用户执行）：在栈上数据中止，无数据
+
+JTAG 链、halt、`ps_init.elf` 与 `benchmark.elf` 的加载都已完成，目标进入 Abort 模式：
+
+```text
+[zynq.cpu0] target halted in ARM state due to debug-request, current mode: Abort
+cpsr: 0x80000197 pc: 0x001017a4
+[zynq.cpu0] Data fault registers        DFSR: 00001808, DFAR: 0003efdc
+```
+
+`DFSR 0x1808` 表示写访问引起的同步外部中止，`DFAR 0x0003efdc` 紧邻当时的栈顶 `0x0003f000`。Zynq-7000 的 256 KB OCM 分为 192 KB（`0x00000000`）和 64 KB（`0xFFFC0000`），低地址别名的高 64 KB 没有存储体，因此栈落在未译码区间。日志见 `build/hardware-run/run-1/openocd.log`。
+
+本次没有产出 `results.bin`，也没有任何帧时间数据。已把栈顶改到 DDR `0x00200000`（`bsp/linker.ld`），并重新构建 `benchmark.elf`，等待再次运行。
+
 ## 硬件结果
 
 本轮没有硬件表。JTAG TAP 扫描实际成功，但启动模式寄存器读为 `0x00000005`，不满足 FreeSDR 文档规定的冷启动 JTAG 低四位为 0。后续 DAP 读回又得到 `AHB AP IDR=0x00000000`，所以没有执行 PS 初始化、ELF 下载或结果区回读。
