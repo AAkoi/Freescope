@@ -1,0 +1,22 @@
+# build and tool output
+build*/
+**/build*/
+tmp/
+tools/stitch-skills/
+G:/
+**/G:/
+*.obj
+*.o
+*.bmp
+*.log
+*.jou
+__pycache__/
+
+# third-party vendor documents are not redistributed
+MXO5_UserManual_en_15.pdf
+
+# early screenshots kept locally only
+simulator/ui-*.png
+simulator/audit.png
+simulator/nav-audit.png
+simulator/run-err.txt
