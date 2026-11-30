@@ -9,6 +9,13 @@ option(BUILD_ARM "Build the Cortex-A9 ELF images" ON)
 
 set(FREESCOPE_APP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/app")
 set(FREESCOPE_BSP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/bsp")
+set(FREESCOPE_LVGL_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../simulator/build-pc2/_deps/lvgl-src" CACHE PATH
+    "Read-only LVGL 9.3 source used by the optional lvgl_port")
+if(EXISTS "${FREESCOPE_LVGL_SOURCE_DIR}/lv_version.h")
+    message(STATUS "Using read-only LVGL source at ${FREESCOPE_LVGL_SOURCE_DIR}")
+else()
+    message(WARNING "LVGL 9.3 source was not found at ${FREESCOPE_LVGL_SOURCE_DIR}")
+endif()
 
 if(BUILD_ARM)
     add_executable(benchmark.elf
@@ -21,8 +28,10 @@ if(BUILD_ARM)
         bsp/startup.S
         bsp/timer.c
         bsp/vectors.S
+        lvgl_port/lvgl_port.c
     )
-    target_include_directories(benchmark.elf PRIVATE "${FREESCOPE_APP_DIR}" "${FREESCOPE_BSP_DIR}")
+    target_include_directories(benchmark.elf PRIVATE "${FREESCOPE_APP_DIR}" "${FREESCOPE_BSP_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/lvgl_port")
     target_compile_options(benchmark.elf PRIVATE
         -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
         -${FREESCOPE_OPTIMIZATION} -ffreestanding -fno-builtin

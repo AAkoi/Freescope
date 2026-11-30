@@ -60,10 +60,14 @@ static void run_scene(volatile FreescopeResults *results,
                       uint32_t timer_hz)
 {
     uint32_t render_samples[FREESCOPE_BENCHMARK_FRAMES];
+    uint32_t framebuffer_samples[FREESCOPE_BENCHMARK_FRAMES];
     uint64_t render_sum = 0u;
     uint64_t flush_sum = 0u;
+    uint64_t framebuffer_sum = 0u;
     uint32_t render_min = 0xffffffffu;
     uint32_t render_max = 0u;
+    uint32_t framebuffer_min = 0xffffffffu;
+    uint32_t framebuffer_max = 0u;
     for (uint32_t frame = 0; frame < FREESCOPE_BENCHMARK_FRAMES; ++frame) {
         uint64_t render_start = freescope_timer_cycles();
         freescope_render_scene(scene, frame, FREESCOPE_BENCHMARK_FRAMES, format, framebuffer, stride);
@@ -72,32 +76,50 @@ static void run_scene(volatile FreescopeResults *results,
         freescope_cache_clean_range(framebuffer, freescope_framebuffer_bytes(format));
         uint64_t flush_end = freescope_timer_cycles();
         uint32_t render_cycles = (uint32_t)(render_end - render_start);
+        uint32_t framebuffer_cycles = (uint32_t)(flush_end - render_start);
         render_samples[frame] = render_cycles;
+        framebuffer_samples[frame] = framebuffer_cycles;
         render_sum += render_cycles;
         flush_sum += flush_end - flush_start;
+        framebuffer_sum += framebuffer_cycles;
         if (render_cycles < render_min) {
             render_min = render_cycles;
         }
         if (render_cycles > render_max) {
             render_max = render_cycles;
         }
+        if (framebuffer_cycles < framebuffer_min) {
+            framebuffer_min = framebuffer_cycles;
+        }
+        if (framebuffer_cycles > framebuffer_max) {
+            framebuffer_max = framebuffer_cycles;
+        }
     }
     FreescopeSceneResult *entry = (FreescopeSceneResult *)&results->scenes[scene];
     entry->frames = FREESCOPE_BENCHMARK_FRAMES;
     entry->render_cycles = render_sum;
     entry->flush_cycles = flush_sum;
-    entry->min_cycles = render_min;
-    entry->max_cycles = render_max;
-    entry->p95_cycles = percentile95(render_samples, FREESCOPE_BENCHMARK_FRAMES);
-    entry->mean_us = cycles_to_us(render_sum / FREESCOPE_BENCHMARK_FRAMES, timer_hz);
-    entry->min_us = cycles_to_us(render_min, timer_hz);
-    entry->max_us = cycles_to_us(render_max, timer_hz);
-    entry->p95_us = cycles_to_us(entry->p95_cycles, timer_hz);
+    entry->mean_render_cycles = (uint32_t)(render_sum / FREESCOPE_BENCHMARK_FRAMES);
+    entry->min_render_cycles = render_min;
+    entry->max_render_cycles = render_max;
+    entry->p95_render_cycles = percentile95(render_samples, FREESCOPE_BENCHMARK_FRAMES);
+    entry->mean_framebuffer_cycles = (uint32_t)(framebuffer_sum / FREESCOPE_BENCHMARK_FRAMES);
+    entry->min_framebuffer_cycles = framebuffer_min;
+    entry->max_framebuffer_cycles = framebuffer_max;
+    entry->p95_framebuffer_cycles = percentile95(framebuffer_samples, FREESCOPE_BENCHMARK_FRAMES);
+    entry->mean_render_us = cycles_to_us(entry->mean_render_cycles, timer_hz);
+    entry->min_render_us = cycles_to_us(render_min, timer_hz);
+    entry->max_render_us = cycles_to_us(render_max, timer_hz);
+    entry->p95_render_us = cycles_to_us(entry->p95_render_cycles, timer_hz);
+    entry->mean_framebuffer_us = cycles_to_us(entry->mean_framebuffer_cycles, timer_hz);
+    entry->min_framebuffer_us = cycles_to_us(framebuffer_min, timer_hz);
+    entry->max_framebuffer_us = cycles_to_us(framebuffer_max, timer_hz);
+    entry->p95_framebuffer_us = cycles_to_us(entry->p95_framebuffer_cycles, timer_hz);
     entry->render_fps_milli = fps_milli(FREESCOPE_BENCHMARK_FRAMES, render_sum, timer_hz);
-    entry->framebuffer_fps_milli = fps_milli(FREESCOPE_BENCHMARK_FRAMES, render_sum + flush_sum, timer_hz);
+    entry->framebuffer_fps_milli = fps_milli(FREESCOPE_BENCHMARK_FRAMES, framebuffer_sum, timer_hz);
     entry->crc32 = freescope_crc32(framebuffer, freescope_framebuffer_bytes(format));
     entry->heap_bytes = 0u;
-    entry->pool_bytes = 256u * 1024u;
+    entry->pool_bytes = 0u;
     entry->crc_pass = freescope_expected_crc[format][scene] == entry->crc32 ? 1u : 0u;
 }
 

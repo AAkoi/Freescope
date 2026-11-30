@@ -244,8 +244,10 @@ void freescope_render_scene(FreescopeScene scene,
         clear(framebuffer, stride_bytes, format, color_xrgb(24, 30, 40));
         for (uint32_t row = 0; row < 9u; ++row) {
             for (uint32_t column = 0; column < 18u; ++column) {
-                uint32_t background = color_xrgb(22u + column * 4u, 32u + row * 5u, 52u);
-                uint32_t foreground = color_xrgb(230u, 80u + row * 11u, 70u + column * 7u);
+                uint32_t background = color_xrgb((uint8_t)(22u + column * 4u),
+                                                  (uint8_t)(32u + row * 5u), 52u);
+                uint32_t foreground = color_xrgb(230u, (uint8_t)(80u + row * 11u),
+                                                  (uint8_t)(70u + column * 7u));
                 fill_rect(framebuffer, stride_bytes, format, column * 120u, 90u + row * 100u,
                           108u, 78u, blend(background, foreground, 40u + ((row + column) * 17u) % 200u));
             }

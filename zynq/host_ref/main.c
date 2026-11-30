@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void emit_header(const char *path, const uint32_t crc[2][FREESCOPE_SCENE_COUNT])
+static void emit_header(const char *path, uint32_t crc[2][FREESCOPE_SCENE_COUNT])
 {
     FILE *stream = fopen(path, "w");
     if (stream == NULL) {
@@ -25,7 +25,19 @@ static void emit_header(const char *path, const uint32_t crc[2][FREESCOPE_SCENE_
 
 int main(int argc, char **argv)
 {
-    const unsigned int frames = 12u;
+    unsigned int frames = 12u;
+    const char *header_path = NULL;
+    for (int argument = 1; argument < argc; ++argument) {
+        if (strcmp(argv[argument], "--frames") == 0 && argument + 1 < argc) {
+            frames = (unsigned int)strtoul(argv[++argument], NULL, 10);
+        } else if (strcmp(argv[argument], "--emit-header") == 0 && argument + 1 < argc) {
+            header_path = argv[++argument];
+        }
+    }
+    if (frames == 0u || frames > 64u) {
+        fprintf(stderr, "frames must be in the range 1..64\n");
+        return 2;
+    }
     uint32_t crc[2][FREESCOPE_SCENE_COUNT] = {{0u}};
     for (unsigned int format = 0; format < 2u; ++format) {
         FreescopePixelFormat pixel_format = (FreescopePixelFormat)format;
@@ -48,8 +60,8 @@ int main(int argc, char **argv)
         }
         free(framebuffer);
     }
-    if (argc == 3 && strcmp(argv[1], "--emit-header") == 0) {
-        emit_header(argv[2], crc);
+    if (header_path != NULL) {
+        emit_header(header_path, crc);
     }
     return 0;
 }

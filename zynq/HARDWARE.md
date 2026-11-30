@@ -81,6 +81,8 @@ JTAG tap: zynq.cpu tap/device found: 0x4ba00477 (ARM, part 0xba00, version 0x4)
 
 ARM 构建使用 `-mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -O2`，并支持同一脚本的 `-O3`、`-Os` 比较，另有 `-fno-exceptions -fno-rtti -ffreestanding -fno-builtin`。代码链接起点为 DDR `0x00100000`，结果区为 OCM `0x00020000`，framebuffer 约定为 4 KiB 对齐的 DDR `0x10000000`。证据为 `bsp/linker.ld`、`scripts/build.ps1` 和构建产物 `build/arm/benchmark.elf`。
 
+工具版本原始输出保存在 `build/toolchain-versions.txt`。
+
 ## Unknown, needs the user
 
 - 启动绑带的物理开关/电阻位置和当前低四位之外的完整采样值。当前寄存器读数为 `0x5`，文档只记录用户平时使用 QSPI，不能代替对绑带的目视确认。

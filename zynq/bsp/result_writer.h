@@ -12,15 +12,25 @@
 
 typedef struct {
     uint32_t frames;
+    uint32_t reserved;
     uint64_t render_cycles;
     uint64_t flush_cycles;
-    uint32_t min_cycles;
-    uint32_t max_cycles;
-    uint32_t p95_cycles;
-    uint32_t mean_us;
-    uint32_t min_us;
-    uint32_t max_us;
-    uint32_t p95_us;
+    uint32_t mean_render_cycles;
+    uint32_t min_render_cycles;
+    uint32_t max_render_cycles;
+    uint32_t p95_render_cycles;
+    uint32_t mean_framebuffer_cycles;
+    uint32_t min_framebuffer_cycles;
+    uint32_t max_framebuffer_cycles;
+    uint32_t p95_framebuffer_cycles;
+    uint32_t mean_render_us;
+    uint32_t min_render_us;
+    uint32_t max_render_us;
+    uint32_t p95_render_us;
+    uint32_t mean_framebuffer_us;
+    uint32_t min_framebuffer_us;
+    uint32_t max_framebuffer_us;
+    uint32_t p95_framebuffer_us;
     uint32_t render_fps_milli;
     uint32_t framebuffer_fps_milli;
     uint32_t crc32;

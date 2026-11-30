@@ -17,7 +17,7 @@ $fontHeader = Join-Path $root 'app\barlow_font_generated.h'
 $hostBuild = Join-Path $root 'build\host'
 & $cmake -S $root -B $hostBuild -G Ninja -DBUILD_ARM=OFF
 & $cmake --build $hostBuild --target host_ref
-& (Join-Path $hostBuild 'host_ref.exe') --emit-header (Join-Path $root 'app\expected_crc.h')
+& (Join-Path $hostBuild 'host_ref.exe') --frames $Frames --emit-header (Join-Path $root 'app\expected_crc.h')
 
 $armBuild = Join-Path $root 'build\arm'
 $formatDefine = if ($PixelFormat -eq 'RGB565') { '1' } else { '0' }

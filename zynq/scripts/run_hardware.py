@@ -78,9 +78,14 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=Path("build/hardware-run"))
     parser.add_argument("--repeats", type=int, default=2)
     args = parser.parse_args()
-    for repeat in range(args.repeats):
-        run_once(args.arm_build, args.output / f"run-{repeat + 1}")
-        print(f"completed volatile run {repeat + 1}/{args.repeats}")
+    try:
+        for repeat in range(args.repeats):
+            run_once(args.arm_build, args.output / f"run-{repeat + 1}")
+            print(f"completed volatile run {repeat + 1}/{args.repeats}")
+    except Exception as error:
+        print(f"hardware run blocked: {error}", file=sys.stderr)
+        print("No ELF or PL bitstream was downloaded and no persistent storage was touched.", file=sys.stderr)
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":
