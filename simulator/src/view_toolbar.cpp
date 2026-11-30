@@ -28,9 +28,20 @@ constexpr ToolSpec kTools[] = {
 };
 
 constexpr int kGearW = 56;
+constexpr int kToolbarGroupGap = 6;
+constexpr std::array<std::size_t, 4> kGroupStarts{{2, 6, 8, 10}};
 
 /* The toolbar surface ends where the status header begins. */
 constexpr int kToolbarWidth = kStatusX;
+
+constexpr int toolbarItemX(std::size_t index)
+{
+    int x = static_cast<int>(index) * kToolButtonW;
+    for(const std::size_t groupStart : kGroupStarts) {
+        if(index >= groupStart) x += kToolbarGroupGap;
+    }
+    return x;
+}
 
 } // namespace
 
@@ -44,11 +55,16 @@ void ScopeView::drawToolbar(lv_layer_t* layer)
 {
     toolbarHits_.clear();
     const lv_font_t* caption = font(FontSize::Tiny);
-    /* The band is filled first so any slack right of the gear stays Slate
-       Steel: panels meet edge to edge and never show black. */
+    /* The band is filled first so the unused tail beside the status header
+       stays Slate Steel. */
     fillRect(layer, 0, 0, kToolbarWidth - 1, kToolbarH - 1, slateSteel());
-    int x = 0;
-    for(const ToolSpec& tool : kTools) {
+    for(const std::size_t groupStart : kGroupStarts) {
+        const int gapX = toolbarItemX(groupStart) - kToolbarGroupGap;
+        fillRect(layer, gapX, 0, gapX + kToolbarGroupGap - 1, kToolbarH - 1, hex(0x000000));
+    }
+    for(std::size_t index = 0; index < std::size(kTools); ++index) {
+        const ToolSpec& tool = kTools[index];
+        const int x = toolbarItemX(index);
         const ToolbarItemState state = model_.toolbarState(tool.command);
         const bool pressed = pressedToolbar_ == static_cast<int>(tool.command);
         const lv_color_t fill = pressed ? pressedBlue() : (state.active && tool.command != ToolbarCommand::RunStop ? accent() : slateSteel());
@@ -68,9 +84,9 @@ void ScopeView::drawToolbar(lv_layer_t* layer)
                  ink, LV_TEXT_ALIGN_CENTER);
         toolbarHits_.push_back({{x, 0, x + kToolButtonW - 1, kToolbarH - 1},
                                 static_cast<int>(tool.command), state.enabled ? 1 : 0, 0});
-        x += kToolButtonW;
     }
 
+    const int x = toolbarItemX(std::size(kTools));
     const bool gearPressed = pressedToolbar_ == static_cast<int>(ToolbarCommand::Settings);
     const bool gearOn = model_.toolbarState(ToolbarCommand::Settings).active;
     fillRect(layer, x, 0, x + kGearW - 1, kToolbarH / 2 - 1,

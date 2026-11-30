@@ -21,7 +21,13 @@ double clampFraction(double value, double low, double high)
 void ScopeView::diagramInput(lv_event_t* event)
 {
     auto* view = static_cast<ScopeView*>(lv_event_get_user_data(event));
-    view->onDiagramInput(lv_event_get_code(event), pointerOf(event));
+    const lv_event_code_t code = lv_event_get_code(event);
+    if(code == LV_EVENT_KEY) {
+        view->onKeyboardInput(code, pointerOf(event), lv_event_get_key(event));
+    }
+    else {
+        view->onDiagramInput(code, pointerOf(event));
+    }
 }
 
 int ScopeView::paneAt(const DiagramGeometry& g, const lv_point_t& p) const
@@ -39,6 +45,17 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
 {
     const DiagramGeometry g = computeGeometry();
     const lv_area_t& b = g.bounds;
+
+    if(code == LV_EVENT_RELEASED) {
+        HitRegion* overlay = hitAt(diagramHits_, p);
+        if(overlay != nullptr && overlay->kind == HitInfoClear) {
+            model_.clearNotifications();
+            lv_obj_invalidate(diagram_);
+            refresh();
+            return;
+        }
+        if(overlay != nullptr && (overlay->kind == HitInfoPanel || overlay->kind == HitToast)) return;
+    }
 
     if(code == LV_EVENT_PRESSED) {
         dragStart_ = dragNow_ = p;
@@ -61,6 +78,10 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
             }
         }
         if(HitRegion* hit = hitAt(diagramHits_, p)) {
+            if(hit->kind == HitInfoPanel || hit->kind == HitInfoClear || hit->kind == HitToast) {
+                drag_ = DragNone;
+                return;
+            }
             drag_ = DragNone;
             if(hit->kind == 1) {
                 model_.dispatch(UiAction::SelectDiagramSet, hit->a);
@@ -75,15 +96,39 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
             return;
         }
         drag_ = DragPan;
-        if(g.count >= 2 && std::abs(p.x - g.splitX) <= kSeamGrab) {
+        int zoomPaneTop = 0;
+        const bool inPrimaryPane = paneAt(g, p) == 0;
+        if(model_.zoomState().active && inPrimaryPane) {
+            const lv_area_t& primary = g.areas[0];
+            const int paneHeight = (primary.y2 - primary.y1) * 30 / 100;
+            zoomPaneTop = primary.y2 - paneHeight;
+            if(p.y >= zoomPaneTop) {
+                drag_ = DragZoomPane;
+            }
+            else {
+                const ZoomState& zoom = model_.zoomState();
+                const double width = static_cast<double>(primary.x2 - primary.x1);
+                const double centerX = primary.x1 + zoom.centerFraction * width;
+                const double halfWidth = zoom.widthFraction * width * 0.5;
+                const double leftEdge = centerX - halfWidth;
+                const double rightEdge = centerX + halfWidth;
+                if(std::abs(p.x - leftEdge) <= 18) drag_ = DragZoomLeft;
+                else if(std::abs(p.x - rightEdge) <= 18) drag_ = DragZoomRight;
+                else if(p.x >= leftEdge && p.x <= rightEdge) drag_ = DragZoomCenter;
+                else drag_ = DragZoomCenter;
+            }
+        }
+        if(drag_ == DragZoomPane || drag_ == DragZoomLeft || drag_ == DragZoomRight ||
+           drag_ == DragZoomCenter) {
+            dragZoomCenter_ = model_.zoomState().centerFraction;
+            dragZoomWidth_ = model_.zoomState().widthFraction;
+        }
+        else if(g.count >= 2 && std::abs(p.x - g.splitX) <= kSeamGrab) {
             drag_ = DragSplitX;
         }
         else if(g.count >= 3 && std::abs(p.y - g.splitY) <= kSeamGrab &&
                 (p.x < g.splitX || g.count >= 4)) {
             drag_ = DragSplitY;
-        }
-        else if(model_.zoomState().active) {
-            drag_ = DragZoom;
         }
         else if(model_.cursorsEnabled()) {
             const int slot = std::max(0, paneAt(g, p));
@@ -116,10 +161,32 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
             case DragSplitY:
                 horizontalSplit_ = clampFraction((p.y - b.y1) / static_cast<double>(b.y2 - b.y1), 0.25, 0.75);
                 break;
-            case DragZoom:
-                model_.setZoomWindow(clampFraction((p.x - a.x1) / w, 0.0, 1.0),
-                                     model_.zoomState().widthFraction);
+            case DragZoomCenter:
+                dragMoved_ = std::hypot(dx, dy) > kMoveThreshold;
+                if(dragMoved_) {
+                    model_.setZoomWindow(dragZoomCenter_ + dx / w, dragZoomWidth_);
+                }
                 break;
+            case DragZoomLeft: {
+                dragMoved_ = std::hypot(dx, dy) > kMoveThreshold;
+                if(dragMoved_) {
+                    model_.setZoomWindow(dragZoomCenter_ + dx / (2.0 * w), dragZoomWidth_ - dx / w);
+                }
+                break;
+            }
+            case DragZoomRight:
+                dragMoved_ = std::hypot(dx, dy) > kMoveThreshold;
+                if(dragMoved_) {
+                    model_.setZoomWindow(dragZoomCenter_ + dx / (2.0 * w), dragZoomWidth_ + dx / w);
+                }
+                break;
+            case DragZoomPane: {
+                dragMoved_ = std::hypot(dx, dy) > kMoveThreshold;
+                if(dragMoved_) {
+                    model_.setZoomWindow(dragZoomCenter_ + dx / w * dragZoomWidth_, dragZoomWidth_);
+                }
+                break;
+            }
             case DragCursor:
                 model_.setCursorFraction(dragChannel_, clampFraction((p.x - a.x1) / w, 0.02, 0.98));
                 break;
@@ -150,7 +217,20 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
         return;
     }
 
-    if(code == LV_EVENT_RELEASED && drag_ == DragPan && !dragMoved_) {
+    if(code == LV_EVENT_RELEASED && drag_ == DragZoomCenter && !dragMoved_) {
+        const int slot = std::max(0, paneAt(g, dragStart_));
+        const lv_area_t& area = g.areas[static_cast<std::size_t>(slot)];
+        const double width = std::max(1, area.x2 - area.x1);
+        model_.setZoomWindow((p.x - area.x1) / width, dragZoomWidth_);
+    }
+    else if(code == LV_EVENT_RELEASED && drag_ == DragZoomPane && !dragMoved_) {
+        const int slot = std::max(0, paneAt(g, dragStart_));
+        const lv_area_t& area = g.areas[static_cast<std::size_t>(slot)];
+        const double width = std::max(1, area.x2 - area.x1);
+        const double fraction = clampFraction((p.x - area.x1) / width, 0.0, 1.0);
+        model_.setZoomWindow(dragZoomCenter_ + (fraction - 0.5) * dragZoomWidth_, dragZoomWidth_);
+    }
+    else if(code == LV_EVENT_RELEASED && drag_ == DragPan && !dragMoved_) {
         const int slot = paneAt(g, p);
         if(slot >= 0) {
             const std::uint32_t mask = g.masks[static_cast<std::size_t>(slot)];

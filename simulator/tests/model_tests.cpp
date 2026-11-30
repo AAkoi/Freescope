@@ -426,15 +426,15 @@ void testAxisAndOtherPages()
     assert(tile(model, "X2").value == "90 ns");
 
     open(model, MenuPage::SaveRecall);
-    assert(!tile(model, "Recall setup").enabled);
-    edit(model, "Save setup");
+    assert(!tile(model, "Slot 1").on);
+    edit(model, "Slot 1", -1);
     model.setHorizontalPositionDivisions(0.0);
-    edit(model, "Recall setup");
+    edit(model, "Slot 1", 1);
     assert(model.horizontalPositionDivisions() == 1.0);
     toolbar(model, ToolbarCommand::Undo);
     assert(model.horizontalPositionDivisions() == 0.0);
-    edit(model, "Preset slot");
-    assert(!tile(model, "Recall setup").enabled);
+    edit(model, "Slot 1", 1);
+    assert(model.unreadNotificationCount() > 0);
 }
 
 void testRevisionSemantics()
@@ -689,6 +689,11 @@ void testCursorAutosetMathAndZoom()
     assert(tile(model, "Zoom timebase").kind == TileKind::Value);
     edit(model, "Zoom timebase", 1);
     assert(model.zoomSecondsPerDivision() > previousZoomScale);
+    const double selectedWindowSeconds = model.zoomState().widthFraction * model.secondsPerDivision();
+    assert(near(model.zoomScreenTime(1.0) - model.zoomScreenTime(0.0), 10.0 * selectedWindowSeconds));
+    edit(model, "Timebase", 1);
+    assert(near(model.zoomScreenTime(1.0) - model.zoomScreenTime(0.0),
+                10.0 * model.zoomState().widthFraction * model.secondsPerDivision()));
 }
 
 void testSettingsSerializationAndCsv()
@@ -722,9 +727,8 @@ void testSettingsSerializationAndCsv()
     const auto selectedHistory = model.historyIndex();
 
     open(model, MenuPage::SaveRecall);
-    edit(model, "Preset slot", 9);
-    edit(model, "Save setup");
-    assert(tile(model, "Recall setup").enabled);
+    edit(model, "Slot 1", -1);
+    assert(tile(model, "Slot 1").on);
     const double savedTriggerLevel = model.triggerLevelVolts();
     model.setTriggerLevelVolts(0.4);
     assert(model.triggerLevelVolts() == 0.4);
@@ -855,7 +859,7 @@ void testSettingsSerializationAndCsv()
         assert(restored.toolbarState(toolbarCommand).enabled == model.toolbarState(toolbarCommand).enabled);
         assert(restored.toolbarState(toolbarCommand).active == model.toolbarState(toolbarCommand).active);
     }
-    assert(tile(restored, "Recall setup").enabled == tile(model, "Recall setup").enabled);
+    assert(tile(restored, "Slot 1").on == tile(model, "Slot 1").on);
     assert(std::abs(restored.sampleVoltage(0, 0.15e-6) - model.sampleVoltage(0, 0.15e-6)) < 1e-12);
     assert(restored.sampleVoltage(1, 0.15e-6) == model.sampleVoltage(1, 0.15e-6));
     assert(restored.displayDivisions(0, 0.1) == model.displayDivisions(0, 0.1));
@@ -863,7 +867,7 @@ void testSettingsSerializationAndCsv()
     assert(restored.horizontalTickLabel(3) == model.horizontalTickLabel(3));
 
     restored.setTriggerLevelVolts(-0.3);
-    edit(restored, "Recall setup");
+    edit(restored, "Slot 1", 1);
     assert(restored.triggerLevelVolts() == savedTriggerLevel);
 
     bytes[byteCount / 2] ^= 0x80U;
@@ -874,6 +878,87 @@ void testSettingsSerializationAndCsv()
     assert(std::string_view(csv.bytes, csv.size).find("Time (s),CH1 (V)") == 0);
     assert(std::string_view(csv.bytes, csv.size).find(",M1 (V)") != std::string_view::npos);
     assert(!restored.exportCsv(0.0, 0.0, 3, appendCsv, &csv));
+}
+
+void testNotificationsToastAndSaveRecallSlots()
+{
+    ScopeModel model;
+    assert(model.notifications().empty());
+    assert(model.unreadNotificationCount() == 0);
+    assert(!model.toastState().visible);
+    for(const auto& slot : model.saveRecallSlots()) assert(!slot.saved);
+
+    model.dispatch(UiAction::AutoSetup);
+    assert(model.notifications().back().text == "Autoset complete");
+    assert(model.notifications().back().severity == NotificationSeverity::Info);
+    assert(model.statusHeader().notificationCount == 1);
+    assert(model.toastState().visible && near(model.toastState().remainingSeconds, 2.0));
+    model.dispatch(UiAction::RunStop);
+    model.advance(1.9);
+    assert(model.toastState().visible);
+    model.advance(0.11);
+    assert(!model.toastState().visible && model.toastState().text.empty());
+
+    open(model, MenuPage::SaveRecall);
+    edit(model, "Slot 2", 1);
+    assert(model.notifications().back().severity == NotificationSeverity::Warning);
+    assert(model.notifications().back().text == "Selected slot is empty");
+    assert(model.statusHeader().notificationSeverity == NotificationSeverity::Warning);
+    model.markNotificationsRead();
+    assert(model.unreadNotificationCount() == 0);
+    assert(model.statusHeader().notificationCount == 0);
+
+    edit(model, "Slot 2", -1);
+    const auto& slots = model.saveRecallSlots();
+    assert(slots[1].saved);
+    assert(slots[1].summary.view().find("C1") != std::string_view::npos);
+    assert(slots[1].summary.view().find("/div") != std::string_view::npos);
+    const double savedPosition = model.horizontalPositionDivisions();
+    model.setHorizontalPositionDivisions(savedPosition + 1.0);
+    edit(model, "Slot 2", 1);
+    assert(model.horizontalPositionDivisions() == savedPosition);
+    assert(model.notifications().back().text == "Setup recalled");
+    assert(model.toastState().visible);
+
+    for(int index = 0; index < 20; ++index) model.dispatch(UiAction::AutoSetup);
+    assert(model.notifications().size() == kNotificationCapacity);
+    assert(model.unreadNotificationCount() == kNotificationCapacity);
+    model.clearNotifications();
+    assert(model.notifications().empty() && model.unreadNotificationCount() == 0);
+
+    gAllocationCount = 0;
+    gCountAllocations = true;
+    for(int index = 0; index < 64; ++index) {
+        model.dispatch(UiAction::AutoSetup);
+        model.advance(0.033);
+        (void)model.notifications();
+        (void)model.unreadNotificationCount();
+        (void)model.statusHeader();
+        (void)model.toastState();
+        (void)model.saveRecallSlots();
+    }
+    gCountAllocations = false;
+    assert(gAllocationCount == 0);
+
+    ScopeModel single;
+    single.setTriggerLevelVolts(2.0);
+    single.dispatch(UiAction::Single);
+    assert(single.notifications().back().text == "Single trigger armed");
+    single.advance(0.016);
+    single.setTriggerLevelVolts(-0.1);
+    single.advance(0.016);
+    assert(!single.isRunning());
+    assert(single.notifications().back().text == "Single trigger captured");
+
+    std::array<std::uint8_t, kSettingsBufferCapacity> bytes{};
+    const std::size_t byteCount = model.saveSettings(bytes.data(), bytes.size());
+    assert(byteCount > 0);
+    ScopeModel loaded;
+    assert(loaded.loadSettings(bytes.data(), byteCount));
+    assert(loaded.notifications().back().text == "Settings loaded");
+    assert(!loaded.loadSettings(nullptr, 0));
+    assert(loaded.notifications().back().severity == NotificationSeverity::Error);
+    assert(loaded.notifications().back().text == "Settings load failed");
 }
 
 void testZeroAllocationsAndModelSize()
@@ -889,6 +974,10 @@ void testZeroAllocationsAndModelSize()
     (void)model.signalCards();
     (void)model.navItems();
     (void)model.resultTable();
+    (void)model.notifications();
+    (void)model.unreadNotificationCount();
+    (void)model.toastState();
+    (void)model.saveRecallSlots();
 
     gAllocationCount = 0;
     gCountAllocations = true;
@@ -963,6 +1052,10 @@ void testZeroAllocationsAndModelSize()
         (void)model.waveformRevision();
         (void)model.resultTable();
         (void)model.zoomState();
+        (void)model.notifications();
+        (void)model.unreadNotificationCount();
+        (void)model.toastState();
+        (void)model.saveRecallSlots();
         (void)model.fftMagnitudes(bins.data(), bins.size(), axis);
     }
     gCountAllocations = false;
@@ -985,6 +1078,7 @@ int main()
     testAcquisitionAndMeasurementFeatures();
     testCursorAutosetMathAndZoom();
     testSettingsSerializationAndCsv();
+    testNotificationsToastAndSaveRecallSlots();
     testZeroAllocationsAndModelSize();
     std::cout << "All ScopeModel tests passed.\n";
 }

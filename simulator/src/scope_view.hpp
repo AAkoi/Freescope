@@ -7,6 +7,7 @@
 #include "lvgl.h"
 #include "scope_model.hpp"
 #include "scope_ui_state.hpp"
+#include "fixed.hpp"
 #include "ui_theme.hpp"
 
 namespace freescope {
@@ -18,6 +19,9 @@ struct HitRegion {
     int a;
     int b;
 };
+
+enum DiagramHitKind { HitDiagramSelect = 1, HitDiagramClose = 2, HitDiagramAdd = 3,
+                      HitInfoPanel = 10, HitInfoClear = 11, HitToast = 12 };
 
 struct DiagramGeometry {
     std::array<lv_area_t, 4> areas{};
@@ -39,7 +43,8 @@ public:
     void countDrawTasks(std::uint64_t& counter);
 
 private:
-    enum DragKind { DragNone, DragSplitX, DragSplitY, DragPan, DragChannelCard, DragZoom, DragCursor };
+    enum DragKind { DragNone, DragSplitX, DragSplitY, DragPan, DragChannelCard,
+                    DragZoomCenter, DragZoomLeft, DragZoomRight, DragZoomPane, DragCursor };
 
     /* widgets, created in scope_view.cpp */
     lv_obj_t* createSurface(int x, int y, int w, int h, lv_event_cb_t draw, lv_event_cb_t input);
@@ -51,9 +56,11 @@ private:
 
     /* toolbar and status header, view_toolbar.cpp */
     static void toolbarInput(lv_event_t* event);
+    static void statusInput(lv_event_t* event);
     void drawToolbar(lv_layer_t* layer);
     void drawStatus(lv_layer_t* layer);
     void onToolbarInput(lv_event_code_t code, const lv_point_t& point);
+    void onStatusInput(lv_event_code_t code, const lv_point_t& point);
 
     /* diagrams, view_diagrams.cpp / view_traces.cpp / view_interact.cpp */
     static void diagramInput(lv_event_t* event);
@@ -68,6 +75,8 @@ private:
     void drawSpectrumPane(lv_layer_t* layer, const lv_area_t& area);
     void drawTabs(lv_layer_t* layer, const DiagramGeometry& geometry);
     void drawResultTable(lv_layer_t* layer);
+    void drawNotificationPopover(lv_layer_t* layer);
+    void drawToast(lv_layer_t* layer);
     void drawDropPreview(lv_layer_t* layer, const DiagramGeometry& geometry);
     void onDiagramInput(lv_event_code_t code, const lv_point_t& point);
     int paneAt(const DiagramGeometry& geometry, const lv_point_t& point) const;
@@ -81,10 +90,18 @@ private:
     /* menu overlay, view_menu.cpp */
     static void navInput(lv_event_t* event);
     static void dialogInput(lv_event_t* event);
+    static void keyboardInput(lv_event_t* event);
     void drawNav(lv_layer_t* layer);
     void drawDialog(lv_layer_t* layer);
+    void drawKeyboard(lv_layer_t* layer);
     void onNavInput(lv_event_code_t code, const lv_point_t& point);
     void onDialogInput(lv_event_code_t code, const lv_point_t& point);
+    void updateDialogSlider(int tileIndex, int pointerX);
+    void onKeyboardInput(lv_event_code_t code, const lv_point_t& point, std::uint32_t key);
+    void toggleKeyboard();
+    void openKeyboard(int tileIndex);
+    void closeKeyboard(bool commit);
+    void appendKeyboardText(char value);
 
     ScopeModel& model_;
     lv_group_t* inputGroup_;
@@ -94,6 +111,7 @@ private:
     lv_obj_t* signalBar_ = nullptr;
     lv_obj_t* nav_ = nullptr;
     lv_obj_t* dialog_ = nullptr;
+    lv_obj_t* keyboard_ = nullptr;
 
     std::vector<HitRegion> toolbarHits_;
     std::vector<HitRegion> diagramHits_;
@@ -113,6 +131,7 @@ private:
     int pressedTile_ = -1;
     int pressedNav_ = -1;
     int pressedSignal_ = -1;
+    int sliderDrag_ = -1;
 
     std::uint64_t revision_ = 0;
     std::uint64_t waveformRevision_ = 0;
@@ -120,12 +139,21 @@ private:
     std::array<int, 4> pressed_{{-1, -1, -1, -1}};
     bool wasDragging_ = false;
     bool statisticsTab_ = false;
+    bool infoOpen_ = false;
+    bool keyboardOpen_ = false;
+    bool keyboardCaps_ = false;
+    int keyboardTileIndex_ = -1;
+    int lastTextTapTile_ = -1;
+    std::uint32_t lastTextTapTick_ = 0;
+    Text64 keyboardBuffer_;
 
     DragKind drag_ = DragNone;
     lv_point_t dragStart_{0, 0};
     lv_point_t dragNow_{0, 0};
     double dragOrigin_ = 0.0;
     double dragOriginV_ = 0.0;
+    double dragZoomCenter_ = 0.5;
+    double dragZoomWidth_ = 0.2;
     int dragAxis_ = 0;
     int dragChannel_ = -1;
     bool dragMoved_ = false;

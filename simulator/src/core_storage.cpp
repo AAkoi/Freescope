@@ -367,7 +367,8 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
        snapshot.zoom.centerFraction < 0.0 || snapshot.zoom.centerFraction > 1.0) {
         return false;
     }
-    snapshot.zoom.secondsPerDivision = kSerializedTimebases[static_cast<std::size_t>(snapshot.zoomTimebaseIndex)];
+    snapshot.zoom.secondsPerDivision = snapshot.zoom.widthFraction *
+        kSerializedTimebases[static_cast<std::size_t>(snapshot.timebaseIndex)];
     return snapshot.triggerSource < kChannelCount && snapshot.averageCount >= 2 && snapshot.averageCount <= 64 &&
         snapshot.presetSlot >= 0 && static_cast<std::size_t>(snapshot.presetSlot) < kSettingsSlotCount &&
         snapshot.measurementSource < kTraceCount &&
@@ -511,6 +512,14 @@ std::size_t ScopeModel::saveSettings(std::uint8_t* buffer, std::size_t capacity)
 }
 
 bool ScopeModel::loadSettings(const std::uint8_t* buffer, std::size_t size)
+{
+    const bool loaded = loadSettingsData(buffer, size);
+    addNotification(loaded ? NotificationSeverity::Info : NotificationSeverity::Error,
+                    loaded ? "Settings loaded" : "Settings load failed");
+    return loaded;
+}
+
+bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
 {
     if(buffer == nullptr || size < 8) {
         return false;
@@ -747,7 +756,8 @@ bool ScopeModel::loadSettings(const std::uint8_t* buffer, std::size_t size)
             }
         }
     }
-    restored.zoom.secondsPerDivision = kSerializedTimebases[static_cast<std::size_t>(restored.zoomTimebaseIndex)];
+    restored.zoom.secondsPerDivision = restored.zoom.widthFraction *
+        kSerializedTimebases[static_cast<std::size_t>(restored.timebaseIndex)];
     auto previous = settings_;
     settings_ = restored;
     savedSetups_ = restoredSavedSetups;

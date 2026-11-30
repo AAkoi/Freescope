@@ -234,7 +234,6 @@ void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
     constexpr double kTopDb = 0.0;
     constexpr double kBottomDb = -140.0;
     const auto width = static_cast<double>(iw);
-    const auto height = static_cast<double>(ih);
     const int plotTop = top + 18;
     const int plotBottom = top + ih - 18;
     const auto dbToY = [&](double db) {

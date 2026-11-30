@@ -28,6 +28,8 @@ struct ToolbarItemState {
     bool active = false;
 };
 
+enum class NotificationSeverity { Info, Warning, Error };
+
 struct StatusHeaderState {
     std::size_t triggerChannel = 0;
     Text16 triggerType;
@@ -43,6 +45,7 @@ struct StatusHeaderState {
     Text24 acquisitionMode;
     Text16 history;
     int notificationCount = 0;
+    NotificationSeverity notificationSeverity = NotificationSeverity::Info;
     Text16 date;
     Text16 time;
 };
@@ -74,7 +77,25 @@ struct DiagramSetState {
 };
 
 enum class DropZone { Overlay, Left, Right, Above, Below };
-enum class TileKind { Toggle, Value, Dropdown, Text, Action };
+enum class TileKind { Toggle, Value, Slider, Dropdown, Text, Action, Slot };
+
+struct NotificationItem {
+    NotificationSeverity severity = NotificationSeverity::Info;
+    double timestampSeconds = 0.0;
+    Text64 text;
+    bool unread = true;
+};
+
+struct ToastState {
+    Text64 text;
+    double remainingSeconds = 0.0;
+    bool visible = false;
+};
+
+struct SaveRecallSlotState {
+    bool saved = false;
+    Text48 summary;
+};
 
 struct DialogTile {
     Text32 title;
@@ -85,6 +106,7 @@ struct DialogTile {
     int column = 0;
     int row = 0;
     int columnSpan = 1;
+    int valuePercent = -1;
 };
 
 struct DialogState {

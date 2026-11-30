@@ -80,15 +80,23 @@ void ScopeView::build()
     lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
 
     diagram_ = createSurface(0, kDiagramY, kScreenW, kDiagramH, drawSurface<&ScopeView::drawDiagrams>, diagramInput);
+    lv_obj_add_event_cb(diagram_, diagramInput, LV_EVENT_KEY, this);
     toolbar_ = createSurface(0, 0, kStatusX, kToolbarH, drawSurface<&ScopeView::drawToolbar>, toolbarInput);
     status_ = createSurface(kStatusX, 0, kScreenW - kStatusX, kToolbarH,
-                            drawSurface<&ScopeView::drawStatus>, nullptr);
+                            drawSurface<&ScopeView::drawStatus>, statusInput);
     signalBar_ = createSurface(0, kSignalBarY, kScreenW, kSignalBarH, drawSurface<&ScopeView::drawSignalBar>, signalInput);
     nav_ = createSurface(kNavArea.x1, kMenuTop, kNavW, kSignalBarY - kMenuTop,
                          drawSurface<&ScopeView::drawNav>, navInput);
     dialog_ = createSurface(kDialogArea.x1, kMenuTop, kDialogW,
                             kSignalBarY - kMenuTop, drawSurface<&ScopeView::drawDialog>, dialogInput);
-    (void)inputGroup_;
+    keyboard_ = createSurface(0, kDiagramY, kScreenW, kDiagramH,
+                              drawSurface<&ScopeView::drawKeyboard>, keyboardInput);
+    lv_obj_add_flag(keyboard_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(keyboard_, keyboardInput, LV_EVENT_KEY, this);
+    if(inputGroup_ != nullptr) {
+        lv_group_add_obj(inputGroup_, diagram_);
+        lv_group_add_obj(inputGroup_, keyboard_);
+    }
 
     clockTick_ = lv_tick_get();
     syncMenuVisibility();
@@ -108,6 +116,11 @@ bool ScopeView::syncMenuVisibility()
         else {
             lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
         }
+    }
+    if(!open && keyboardOpen_) {
+        keyboardOpen_ = false;
+        keyboardTileIndex_ = -1;
+        lv_obj_add_flag(keyboard_, LV_OBJ_FLAG_HIDDEN);
     }
     return true;
 }
@@ -129,6 +142,7 @@ void ScopeView::refresh()
     if(stateChanged || waveform != waveformRevision_ || dragging || wasDragging_) {
         lv_obj_invalidate(diagram_);
     }
+    if(stateChanged && keyboardOpen_) lv_obj_invalidate(keyboard_);
 
     const bool visibilityChanged = stateChanged && syncMenuVisibility();
     const std::array<lv_obj_t*, 4> chrome{{toolbar_, signalBar_, nav_, dialog_}};

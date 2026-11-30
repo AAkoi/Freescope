@@ -159,6 +159,10 @@ public:
     FixedString<63> horizontalTickLabel(int tick) const;
 
     const StatusHeaderState& statusHeader() const;
+    const StaticVector<NotificationItem, kNotificationCapacity>& notifications() const;
+    std::size_t unreadNotificationCount() const;
+    const ToastState& toastState() const;
+    const std::array<SaveRecallSlotState, kVisibleSettingsSlotCount>& saveRecallSlots() const;
     ToolbarItemState toolbarState(ToolbarCommand command) const;
     const StaticVector<SignalCardState, kTraceCount>& signalCards() const;
     const StaticVector<ActivatorState, kActivatorCapacity>& activators() const;
@@ -185,6 +189,9 @@ public:
     void setTriggerLevelVolts(double volts);
     void setHorizontalPositionDivisions(double divisions);
     void setTileText(int index, std::string_view value);
+    void setDisplayIntensity(bool grid, int percentage);
+    void markNotificationsRead();
+    void clearNotifications();
     void setAcquisitionMode(AcquisitionMode mode, std::size_t averageCount = 2);
     void configureTrigger(TriggerType type, TriggerSlope slope, PulseCondition condition,
                          double pulseWidthSeconds, bool noiseReject);
@@ -299,6 +306,7 @@ private:
     void stepScale(int steps);
     void stepTimebase(int steps);
     void stepSpectrumSpan(int steps);
+    void addNotification(NotificationSeverity severity, std::string_view text, bool showToast = false);
     double cursorDeltaSeconds() const;
     static Text8 channelLabel(std::size_t ch);
     static std::string_view pageName(MenuPage page);
@@ -310,6 +318,10 @@ private:
     StaticVector<Settings, kUndoCapacity> undo_;
     StaticVector<Settings, kRedoCapacity> redo_;
     std::array<std::optional<Settings>, kSettingsSlotCount> savedSetups_;
+    StaticVector<NotificationItem, kNotificationCapacity> notifications_;
+    std::size_t unreadNotificationCount_ = 0;
+    ToastState toastState_;
+    double elapsedSeconds_ = 0.0;
     std::size_t selectedChannel_ = 0;
     MenuPage page_ = MenuPage::Vertical;
     bool menuOpen_ = false;
@@ -330,15 +342,18 @@ private:
     mutable DialogState dialogCache_;
     mutable StaticVector<NavItemState, kNavItemCapacity> navItemsCache_;
     mutable ResultTableState resultTableCache_;
+    mutable std::array<SaveRecallSlotState, kVisibleSettingsSlotCount> saveRecallSlotsCache_{};
 
     void refreshCachedState() const;
     void buildCachedStatusHeader() const;
     void buildCachedResultTable() const;
+    void buildCachedSaveRecallSlots() const;
     void markRevisionChanged();
     std::size_t encodeSettingsSnapshot(const Settings& settings, std::uint8_t* buffer,
                                        std::size_t capacity) const;
     bool decodeSettingsSnapshot(Settings& settings, const std::uint8_t* buffer,
                                 std::size_t size) const;
+    bool loadSettingsData(const std::uint8_t* buffer, std::size_t size);
 };
 
 } // namespace freescope

@@ -11,6 +11,7 @@ namespace {
 
 constexpr int kRow1 = kStatusHeaderH + 6;
 constexpr int kRow2 = kStatusHeaderH + 32;
+constexpr int kInfoCellX = kStatusX + 330 + 170 + 330;
 
 /* Draws a cell: title strip, body and a seam on the right edge. */
 void drawCell(lv_layer_t* layer, int x, int width, const char* title)
@@ -38,6 +39,23 @@ void drawSlope(lv_layer_t* layer, int x, int y, bool rising, lv_color_t color)
 }
 
 } // namespace
+
+void ScopeView::statusInput(lv_event_t* event)
+{
+    auto* view = static_cast<ScopeView*>(lv_event_get_user_data(event));
+    view->onStatusInput(lv_event_get_code(event), pointerOf(event));
+}
+
+void ScopeView::onStatusInput(lv_event_code_t code, const lv_point_t& point)
+{
+    if(code == LV_EVENT_RELEASED && point.x >= kInfoCellX && point.x < kInfoCellX + 100 &&
+       point.y >= 0 && point.y < kToolbarH) {
+        infoOpen_ = !infoOpen_;
+        if(infoOpen_) model_.markNotificationsRead();
+        lv_obj_invalidate(diagram_);
+    }
+    refresh();
+}
 
 void ScopeView::drawStatus(lv_layer_t* layer)
 {
@@ -81,8 +99,12 @@ void ScopeView::drawStatus(lv_layer_t* layer)
     drawCell(layer, x, 100, "Info");
     drawIcon(layer, Icon::Bell, x + 44, kRow1 + 22, textSecondary(), 0.9);
     if(s.notificationCount > 0) {
-        fillRect(layer, x + 58, kRow1 + 2, x + 80, kRow1 + 22, accent());
-        drawText(layer, std::to_string(s.notificationCount), x + 58, kRow1 + 2, 23, tiny, ink,
+        const lv_color_t badge = s.notificationSeverity == NotificationSeverity::Error ? stopRed() :
+            (s.notificationSeverity == NotificationSeverity::Warning ? hex(0xFFEB00) : accent());
+        const lv_color_t badgeInk = s.notificationSeverity == NotificationSeverity::Warning ?
+            hex(0x000000) : textPrimary();
+        fillRect(layer, x + 58, kRow1 + 2, x + 82, kRow1 + 22, badge);
+        drawText(layer, std::to_string(s.notificationCount), x + 58, kRow1 + 2, 25, tiny, badgeInk,
                  LV_TEXT_ALIGN_CENTER);
     }
     x += 100;

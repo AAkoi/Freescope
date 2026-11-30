@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "scope_format.hpp"
 #include "ui_draw.hpp"
 
 namespace freescope {
@@ -83,6 +84,68 @@ void ScopeView::drawDiagrams(lv_layer_t* layer)
     drawTabs(layer, g);
     drawDropPreview(layer, g);
     drawResultTable(layer);
+    drawToast(layer);
+    drawNotificationPopover(layer);
+}
+
+void ScopeView::drawToast(lv_layer_t* layer)
+{
+    const ToastState& toast = model_.toastState();
+    if(!toast.visible) return;
+    constexpr int width = 560;
+    constexpr int height = 48;
+    const int x = (kScreenW - width) / 2;
+    const int y = kDiagramY + 14;
+    fillRect(layer, x, y, x + width - 1, y + height - 1, deepSlate());
+    fillRect(layer, x, y, x + 5, y + height - 1, accent());
+    drawText(layer, toast.text, x + 20, y + 13, width - 40, font(FontSize::Small), textPrimary());
+    diagramHits_.push_back({{x, y, x + width - 1, y + height - 1}, HitToast, 0, 0});
+}
+
+void ScopeView::drawNotificationPopover(lv_layer_t* layer)
+{
+    if(!infoOpen_) return;
+    constexpr int width = 420;
+    constexpr int headerHeight = 42;
+    constexpr int rowHeight = 48;
+    const int x = kStatusX + 330 + 170 + 330 + 100 - width;
+    const int y = kDiagramY;
+    const auto& items = model_.notifications();
+    const std::size_t visible = std::min<std::size_t>(items.size(), 6);
+    const int height = headerHeight + std::max(1, static_cast<int>(visible)) * rowHeight;
+    fillRect(layer, x, y, x + width - 1, y + height - 1, wellSlate());
+    strokeRect(layer, x, y, x + width - 1, y + height - 1, deepSlate(), 1);
+    fillRect(layer, x, y, x + width - 1, y + headerHeight - 1, deepSlate());
+    drawText(layer, "Notifications", x + 16, y + 11, 220, font(FontSize::Small, true), textPrimary());
+    const int clearX = x + width - 94;
+    fillRect(layer, clearX, y + 6, x + width - 7, y + headerHeight - 7, slateSteel());
+    drawText(layer, "Clear", clearX, y + 10, 87, font(FontSize::Tiny), textPrimary(), LV_TEXT_ALIGN_CENTER);
+    diagramHits_.push_back({{x, y, x + width - 1, y + height - 1}, HitInfoPanel, 0, 0});
+    diagramHits_.push_back({{clearX, y + 6, x + width - 7, y + headerHeight - 7}, HitInfoClear, 0, 0});
+
+    if(items.empty()) {
+        drawText(layer, "No notifications", x + 16, y + headerHeight + 16, width - 32,
+                 font(FontSize::Small), textSecondary());
+        return;
+    }
+    for(std::size_t row = 0; row < visible; ++row) {
+        const NotificationItem& item = items[items.size() - 1 - row];
+        const int rowY = y + headerHeight + static_cast<int>(row) * rowHeight;
+        const lv_color_t severityColor = item.severity == NotificationSeverity::Error ? stopRed() :
+            (item.severity == NotificationSeverity::Warning ? hex(0xFFEB00) : accent());
+        const std::string_view severityLabel = item.severity == NotificationSeverity::Error ? "Error" :
+            (item.severity == NotificationSeverity::Warning ? "Warn" : "Info");
+        fillRect(layer, x + 10, rowY + 8, x + 13, rowY + rowHeight - 9, severityColor);
+        drawText(layer, severityLabel, x + 20, rowY + 15, 42, font(FontSize::Tiny), textSecondary());
+        char timestamp[24]{};
+        std::snprintf(timestamp, sizeof(timestamp), "%.0f s", item.timestampSeconds);
+        drawText(layer, timestamp, x + 64, rowY + 15, 54, font(FontSize::Tiny), textSecondary());
+        drawText(layer, item.text, x + 126, rowY + 13, width - 138, font(FontSize::Small), textPrimary());
+        if(row + 1 < visible) {
+            drawLine(layer, x + 14, rowY + rowHeight - 1, x + width - 14,
+                     rowY + rowHeight - 1, deepSlate(), 1);
+        }
+    }
 }
 
 void ScopeView::drawDiagramPane(lv_layer_t* layer, const DiagramGeometry& g, int slot)
@@ -135,7 +198,21 @@ void ScopeView::drawDiagramPane(lv_layer_t* layer, const DiagramGeometry& g, int
        Pale Steel with corner grips.  The trace is re-rasterised against
        zoomScreenTime(), so the zoomed view is real data, not a stretched blit. */
     if(slot == 0 && model_.zoomState().active) {
-        const ZoomState zoom = model_.zoomState();
+        const double mainT0 = model_.screenTime(0.0);
+        const double mainSpan = model_.screenTime(1.0) - mainT0;
+        const double zoomStartFraction = (model_.zoomScreenTime(0.0) - mainT0) / mainSpan;
+        const double zoomEndFraction = (model_.zoomScreenTime(1.0) - mainT0) / mainSpan;
+        const int windowLeft = a.x1 + static_cast<int>(std::lround(zoomStartFraction * (a.x2 - a.x1)));
+        const int windowRight = a.x1 + static_cast<int>(std::lround(zoomEndFraction * (a.x2 - a.x1)));
+        fillRect(layer, windowLeft, a.y1 + 1, windowRight, a.y2 - 1, cursorSteel(),
+                 static_cast<lv_opa_t>(64));
+        drawLine(layer, windowLeft, a.y1 + 1, windowLeft, a.y2 - 1, cursorSteel(), 2,
+                 static_cast<lv_opa_t>(192));
+        drawLine(layer, windowRight, a.y1 + 1, windowRight, a.y2 - 1, cursorSteel(), 2,
+                 static_cast<lv_opa_t>(192));
+        fillRect(layer, windowLeft - 5, a.y1 + 12, windowLeft + 5, a.y1 + 28, cursorSteel());
+        fillRect(layer, windowRight - 5, a.y1 + 12, windowRight + 5, a.y1 + 28, cursorSteel());
+
         const int paneH = (a.y2 - a.y1) * 30 / 100;
         lv_area_t z{a.x1, a.y2 - paneH, a.x2, a.y2};
         fillRect(layer, z.x1, z.y1, z.x2, z.y2, hex(0x000000));
@@ -156,26 +233,19 @@ void ScopeView::drawDiagramPane(lv_layer_t* layer, const DiagramGeometry& g, int
             const int gy = (corner & 2) == 0 ? z.y1 : z.y2;
             fillRect(layer, gx - 3, gy - 3, gx + 3, gy + 3, cursorSteel());
         }
-        const std::size_t zoomChannel = primaryChannel(model_, mask);
         /* Magnify the visible window: the zoom pane spans the selected
            widthFraction of the main trace, so it always shows fewer cycles. */
-        const double mainT0 = model_.screenTime(0.0);
-        const double mainSpan = model_.screenTime(1.0) - mainT0;
-        const double windowSpan = mainSpan * std::max(0.02, zoom.widthFraction);
-        const double zT0 = mainT0 + (zoom.centerFraction * mainSpan - windowSpan * 0.5);
         const double rows = static_cast<double>(zh);
         for(std::uint32_t ch = 0; ch < kChannelCount; ++ch) {
             if((mask & (1U << ch)) == 0U || !model_.channels()[ch].enabled) {
                 continue;
             }
             const lv_color_t color = channelColor(ch);
-            const std::uint32_t rgb = (static_cast<std::uint32_t>(color.red) << 16) |
-                                      (static_cast<std::uint32_t>(color.green) << 8) | color.blue;
             int previousX = -1;
             int previousY = 0;
             for(int px = 0; px <= zw; px += 2) {
                 const double fraction = static_cast<double>(px) / static_cast<double>(zw);
-                const double volts = model_.sampleVoltage(ch, zT0 + fraction * windowSpan);
+                const double volts = model_.sampleVoltage(ch, model_.zoomScreenTime(fraction));
                 const double row = (0.5 - model_.displayDivisions(ch, volts) * 0.1) * rows;
                 const int y = z.y1 + static_cast<int>(std::clamp(row, 2.0, rows - 2.0));
                 const int x = z.x1 + px;
@@ -186,11 +256,20 @@ void ScopeView::drawDiagramPane(lv_layer_t* layer, const DiagramGeometry& g, int
                 previousY = y;
             }
         }
-        const double spanNs = windowSpan * 1.0e9;
-        char label[48];
-        std::snprintf(label, sizeof(label), "Zoom  %.1f ns/div  C%u",
-                      spanNs / 10.0, static_cast<unsigned>(zoomChannel + 1));
-        drawText(layer, label, z.x1 + 8, z.y1 + 3, 240, font(FontSize::Tiny), cursorSteel());
+        FixedString<63> label("Zoom ");
+        label.append(format::time(model_.zoomSecondsPerDivision()));
+        label.append("/div  Pos ");
+        label.append(format::time(model_.zoomScreenTime(0.5)));
+        drawText(layer, label, z.x1 + 8, z.y1 + 3, 360, font(FontSize::Tiny), cursorSteel());
+        for(int tick = 0; tick <= 10; tick += 2) {
+            const double fraction = static_cast<double>(tick) / 10.0;
+            const auto time = format::time(model_.zoomScreenTime(fraction));
+            const int tickX = z.x1 + tick * zw / 10;
+            drawLine(layer, tickX, z.y2 - 31, tickX, z.y2 - 26, gridAxis(), 1);
+            const int labelX = std::clamp(tickX - 52, z.x1, z.x2 - 103);
+            drawText(layer, time, labelX, z.y2 - 25, 104, font(FontSize::Tiny), textSecondary(),
+                     LV_TEXT_ALIGN_CENTER);
+        }
     }
 
     /* SmartGrid grip on the seam to the right of this pane. */

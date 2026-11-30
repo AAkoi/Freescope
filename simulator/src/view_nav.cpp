@@ -62,8 +62,11 @@ void ScopeView::drawNav(lv_layer_t* layer)
 
     const int bottom = o.y2 - 84;
     const int half = (o.x2 - o.x1) / 2;
-    drawIcon(layer, Icon::Keyboard, o.x1 + half / 2, bottom + 28, textSecondary(), 0.7);
+    if(keyboardOpen_) fillRect(layer, o.x1 + 1, bottom + 6, o.x1 + half - 1, bottom + 76, accent());
+    const lv_color_t keyboardInk = keyboardOpen_ ? textPrimary() : textSecondary();
+    drawIcon(layer, Icon::Keyboard, o.x1 + half / 2, bottom + 28, keyboardInk, 0.7);
     drawText(layer, "Keyboard", o.x1, bottom + 50, half, font(FontSize::Tiny), textPrimary(), LV_TEXT_ALIGN_CENTER);
+    navHits_.push_back({{o.x1, bottom + 6, o.x1 + half - 1, bottom + 76}, 2, -2, 0});
     drawIcon(layer, Icon::Power, o.x1 + half + half / 2, bottom + 28, textSecondary(), 0.7);
     drawText(layer, "Power", o.x1 + half, bottom + 50, half, font(FontSize::Tiny), textPrimary(), LV_TEXT_ALIGN_CENTER);
 }
@@ -72,12 +75,15 @@ void ScopeView::onNavInput(lv_event_code_t code, const lv_point_t& p)
 {
     HitRegion* hit = hitAt(navHits_, p);
     if(code == LV_EVENT_PRESSED) {
-        pressedNav_ = hit != nullptr ? hit->a : -1;
+        pressedNav_ = hit != nullptr ? (hit->kind == 2 ? -2 : hit->a) : -1;
     }
     else if(code == LV_EVENT_RELEASED) {
         const int pressed = pressedNav_;
         pressedNav_ = -1;
-        if(hit != nullptr && hit->a == pressed && hit->b >= 0) {
+        if(hit != nullptr && hit->kind == 2 && pressed == -2) {
+            toggleKeyboard();
+        }
+        else if(hit != nullptr && hit->kind == 1 && hit->a == pressed && hit->b >= 0) {
             model_.dispatch(UiAction::SelectPage, hit->b);
         }
     }

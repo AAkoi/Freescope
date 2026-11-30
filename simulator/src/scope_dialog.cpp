@@ -80,7 +80,8 @@ enum class ScopeModel::TileControl {
     Delay, Reference, TriggerSource, Slope, Level, Mode, Holdoff, Run, History,
     MeasureFrequency, MeasurePeakToPeak, MeasureRms, MeasureMean, AddMeasurement,
     ShowCursor, CursorX1, CursorX2, CursorY1, CursorY2, ShowSpectrum, Span, Window,
-    Language, Brightness, Save, Recall, PresetSlot, AcquisitionMode, AverageCount,
+    Language, Brightness, Save, Recall, PresetSlot, SaveRecallSlot0, SaveRecallSlot1,
+    SaveRecallSlot2, AcquisitionMode, AverageCount,
     TriggerType, TriggerSlope, PulseCondition, PulseWidth, NoiseReject,
     MeasurementSource, MeasurementType, CursorTrack, CursorTrackSource,
     MathEnable, MathOperation, MathSourceA, MathSourceB, ZoomTimebase,
@@ -267,21 +268,45 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
             grid.format("%d%%", displaySettings().gridIntensity);
             FixedString<63> backlight;
             backlight.format("%d%%", displaySettings().backlight);
-            add(Control::DisplayIntensity, "Waveform intensity", intensity, Kind::Value, 0, 2);
+            add(Control::DisplayIntensity, "Waveform intensity", intensity, Kind::Slider, 0, 2);
+            state.tiles.back().valuePercent = displaySettings().intensity;
             add(Control::Persistence, "Persistence", kPersistenceNames[static_cast<std::size_t>(displaySettings().persistence)],
                 Kind::Dropdown, 1, 2);
-            add(Control::GridIntensity, "Grid intensity", grid, Kind::Value, 0, 3);
+            add(Control::GridIntensity, "Grid intensity", grid, Kind::Slider, 0, 3);
+            state.tiles.back().valuePercent = displaySettings().gridIntensity;
             add(Control::TraceStyle, "Trace style", displaySettings().traceStyle == TraceStyle::Dots ? "Dots" : "Vectors",
                 Kind::Dropdown, 1, 3);
             add(Control::Backlight, "Backlight", backlight, Kind::Value, 0, 4);
             break;
         }
         case MenuPage::SaveRecall: {
-            action(Control::Save, "Save setup", 0, 0);
-            action(Control::Recall, "Recall setup", 1, 0, savedSetups_[static_cast<std::size_t>(settings_.presetSlot)].has_value());
-            FixedString<63> slot;
-            slot.format("%d", settings_.presetSlot + 1);
-            add(Control::PresetSlot, "Preset slot", slot, Kind::Dropdown, 0, 1);
+            constexpr std::array<Control, kVisibleSettingsSlotCount> slotControls{
+                Control::SaveRecallSlot0, Control::SaveRecallSlot1, Control::SaveRecallSlot2,
+            };
+            for(std::size_t slotIndex = 0; slotIndex < kVisibleSettingsSlotCount; ++slotIndex) {
+                const int row = static_cast<int>(slotIndex);
+                FixedString<24> title;
+                title.format("Slot %u", static_cast<unsigned>(slotIndex + 1));
+                const auto& saved = savedSetups_[slotIndex];
+                FixedString<63> value("Empty");
+                if(saved) {
+                    value.clear();
+                    bool first = true;
+                    for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+                        if(saved->channels[ch].enabled) {
+                            if(!first) value.append(" ");
+                            value.append(channelLabel(ch));
+                            first = false;
+                        }
+                    }
+                    if(first) value.append("No active channels");
+                    value.append(" | ");
+                    value.append(format::time(kDialogTimebases[static_cast<std::size_t>(saved->timebaseIndex)]));
+                    value.append("/div");
+                }
+                add(slotControls[slotIndex], title, value, Kind::Slot, 0, row, 2,
+                    saved.has_value());
+            }
             break;
         }
     }
@@ -301,7 +326,7 @@ void ScopeModel::editTile(int index, int steps)
     }
     activeTile_ = index;
     const auto kind = state.tiles[static_cast<std::size_t>(index)].kind;
-    if(kind == TileKind::Text || (kind == TileKind::Value && steps == 0) ||
+    if(kind == TileKind::Text || ((kind == TileKind::Value || kind == TileKind::Slider) && steps == 0) ||
        (kind == TileKind::Action && steps != 0) || (kind == TileKind::Toggle && steps != 0 && steps % 2 == 0)) {
         return;
     }
@@ -449,9 +474,38 @@ void ScopeModel::editTile(int index, int steps)
             break;
         case Control::Save:
             savedSetups_[static_cast<std::size_t>(settings_.presetSlot)] = settings_;
-            markRevisionChanged();
+            addNotification(NotificationSeverity::Info, "Setup saved", true);
             break;
-        case Control::Recall: settings_ = *savedSetups_[static_cast<std::size_t>(settings_.presetSlot)]; break;
+        case Control::Recall:
+            if(savedSetups_[static_cast<std::size_t>(settings_.presetSlot)]) {
+                settings_ = *savedSetups_[static_cast<std::size_t>(settings_.presetSlot)];
+                addNotification(NotificationSeverity::Info, "Setup recalled", true);
+            }
+            else {
+                addNotification(NotificationSeverity::Warning, "Selected slot is empty", true);
+            }
+            break;
+        case Control::SaveRecallSlot0:
+        case Control::SaveRecallSlot1:
+        case Control::SaveRecallSlot2: {
+            const std::size_t slot = static_cast<std::size_t>(
+                static_cast<int>(controls[static_cast<std::size_t>(index)]) -
+                static_cast<int>(Control::SaveRecallSlot0));
+            if(steps < 0) {
+                savedSetups_[slot] = settings_;
+                settings_.presetSlot = static_cast<int>(slot);
+                addNotification(NotificationSeverity::Info, "Setup saved", true);
+            }
+            else if(savedSetups_[slot]) {
+                settings_ = *savedSetups_[slot];
+                settings_.presetSlot = static_cast<int>(slot);
+                addNotification(NotificationSeverity::Info, "Setup recalled", true);
+            }
+            else {
+                addNotification(NotificationSeverity::Warning, "Selected slot is empty", true);
+            }
+            break;
+        }
         case Control::PresetSlot:
             settings_.presetSlot = cycleIndex(settings_.presetSlot, steps,
                                                static_cast<int>(savedSetups_.size()));
@@ -548,12 +602,15 @@ void ScopeModel::editTile(int index, int steps)
                 }
                 settings_.zoomTimebaseIndex = nearestIndex;
             }
-            settings_.zoom.secondsPerDivision = zoomSecondsPerDivision();
+            settings_.zoom.secondsPerDivision = settings_.zoom.widthFraction * secondsPerDivision();
             break;
         case Control::ZoomTimebase:
             settings_.zoomTimebaseIndex = std::clamp(settings_.zoomTimebaseIndex + steps, 0,
                 static_cast<int>(kTimebaseCount - 1));
-            settings_.zoom.secondsPerDivision = zoomSecondsPerDivision();
+            settings_.zoom.secondsPerDivision = kDialogTimebases[static_cast<std::size_t>(settings_.zoomTimebaseIndex)];
+            settings_.zoom.widthFraction = std::clamp(settings_.zoom.secondsPerDivision / secondsPerDivision(), 0.01, 1.0);
+            settings_.zoom.centerFraction = std::clamp(settings_.zoom.centerFraction,
+                settings_.zoom.widthFraction * 0.5, 1.0 - settings_.zoom.widthFraction * 0.5);
             break;
         case Control::None:
         case Control::Label:

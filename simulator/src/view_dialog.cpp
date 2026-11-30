@@ -9,12 +9,24 @@ using namespace ui;
 
 namespace {
 
-enum DialogHit { HitClose = 1, HitChannelTab = 2, HitSection = 3, HitStep = 4, HitTile = 5 };
+enum DialogHit { HitClose = 1, HitChannelTab = 2, HitSection = 3, HitStep = 4,
+                 HitTile = 5, HitSlider = 6, HitSlotSave = 7, HitSlotRecall = 8 };
 
 constexpr int kTabRowH = 62;
 constexpr int kTileH = 80;
 constexpr int kTileGap = 8;
 constexpr int kSectionH = 66;
+
+struct SliderTrack {
+    int left;
+    int right;
+    int centerY;
+};
+
+SliderTrack sliderTrack(int x, int y, int width)
+{
+    return {x + 18, x + width - 94, y + 57};
+}
 
 int tileToken(int tile, int direction)
 {
@@ -114,7 +126,7 @@ void ScopeView::drawDialog(lv_layer_t* layer)
             drawText(layer, t.title, x + 12, y + 5, w - 24, font(FontSize::Tiny), textSecondary());
         }
         const int cy = y + 55;
-        if(t.enabled) {
+        if(t.enabled && t.kind != TileKind::Slot) {
             dialogHits_.push_back({{x, y, x + w - 1, y + kTileH - 1}, HitTile, idx, 0});
         }
         switch(t.kind) {
@@ -136,6 +148,21 @@ void ScopeView::drawDialog(lv_layer_t* layer)
                                            s == 0 ? -1 : 1});
                 }
                 break;
+            case TileKind::Slider: {
+                const SliderTrack track = sliderTrack(x, y, w);
+                const int percentage = std::clamp(t.valuePercent, 0, 100);
+                const int thumbX = track.left + (track.right - track.left) * percentage / 100;
+                drawLine(layer, track.left, track.centerY, track.right, track.centerY, slateSteel(), 5);
+                drawLine(layer, track.left, track.centerY, thumbX, track.centerY, accent(), 5);
+                fillRect(layer, thumbX - 6, track.centerY - 10, thumbX + 6, track.centerY + 10, accent());
+                drawText(layer, t.value, x + w - 88, cy - 14, 76, font(FontSize::Body, true), ink,
+                         LV_TEXT_ALIGN_RIGHT);
+                if(t.enabled) {
+                    dialogHits_.push_back({{track.left - 10, y + 34, track.right + 10, y + kTileH - 5},
+                                           HitSlider, idx, 0});
+                }
+                break;
+            }
             case TileKind::Dropdown:
                 fillRect(layer, x + w - 44, y + 30, x + w - 1, y + kTileH - 1, slateSteel());
                 drawIcon(layer, Icon::Chevron, x + w - 22, cy, ink, 0.8);
@@ -151,6 +178,24 @@ void ScopeView::drawDialog(lv_layer_t* layer)
                          x, y + kTileH / 2 - 14, w,
                          font(FontSize::Body, true), ink, LV_TEXT_ALIGN_CENTER);
                 break;
+            case TileKind::Slot: {
+                const int buttonY = y + 37;
+                const int saveX = x + w - 214;
+                const int recallX = x + w - 108;
+                drawText(layer, t.value, x + 12, y + 43, w - 238, font(FontSize::Small),
+                         t.on ? textPrimary() : textSecondary());
+                fillRect(layer, saveX, buttonY, saveX + 96, buttonY + 32,
+                         pressedTile_ == tileToken(idx, -1) ? accent() : slateSteel());
+                fillRect(layer, recallX, buttonY, recallX + 96, buttonY + 32,
+                         pressedTile_ == tileToken(idx, 1) ? accent() : (t.on ? slateSteel() : deepSlate()));
+                drawText(layer, "Save", saveX, buttonY + 8, 97, font(FontSize::Small),
+                         textPrimary(), LV_TEXT_ALIGN_CENTER);
+                drawText(layer, "Recall", recallX, buttonY + 8, 97, font(FontSize::Small),
+                         t.on ? textPrimary() : textDisabled(), LV_TEXT_ALIGN_CENTER);
+                dialogHits_.push_back({{saveX, buttonY, saveX + 96, buttonY + 32}, HitSlotSave, idx, -1});
+                dialogHits_.push_back({{recallX, buttonY, recallX + 96, buttonY + 32}, HitSlotRecall, idx, 1});
+                break;
+            }
         }
     }
 }
@@ -159,13 +204,29 @@ void ScopeView::onDialogInput(lv_event_code_t code, const lv_point_t& p)
 {
     HitRegion* hit = hitAt(dialogHits_, p);
     if(code == LV_EVENT_PRESSED) {
-        pressedTile_ = (hit != nullptr && (hit->kind == HitTile || hit->kind == HitStep))
+        pressedTile_ = (hit != nullptr && (hit->kind == HitTile || hit->kind == HitStep ||
+                                            hit->kind == HitSlotSave || hit->kind == HitSlotRecall))
                            ? tileToken(hit->a, hit->kind == HitStep ? hit->b : 0) : -1;
+        if(hit != nullptr && (hit->kind == HitSlotSave || hit->kind == HitSlotRecall)) {
+            pressedTile_ = tileToken(hit->a, hit->b);
+        }
+        if(hit != nullptr && hit->kind == HitSlider) {
+            sliderDrag_ = hit->a;
+            model_.dispatch(UiAction::TileActivate, hit->a, 0);
+            updateDialogSlider(sliderDrag_, p.x);
+        }
         if(hit != nullptr && hit->kind == HitStep) {
             model_.dispatch(UiAction::TileActivate, hit->a, hit->b);
         }
     }
+    else if(code == LV_EVENT_PRESSING && sliderDrag_ >= 0) {
+        updateDialogSlider(sliderDrag_, p.x);
+    }
     else if(code == LV_EVENT_RELEASED && hit != nullptr) {
+        if(sliderDrag_ >= 0) {
+            updateDialogSlider(sliderDrag_, p.x);
+            sliderDrag_ = -1;
+        }
         const int pressed = pressedTile_;
         pressedTile_ = -1;
         switch(hit->kind) {
@@ -174,16 +235,60 @@ void ScopeView::onDialogInput(lv_event_code_t code, const lv_point_t& p)
             case HitSection: model_.dispatch(UiAction::SelectSection, hit->a); break;
             case HitTile:
                 if(pressed == tileToken(hit->a, 0)) {
-                    model_.dispatch(UiAction::TileActivate, hit->a, 0);
+                    const auto& dialog = model_.dialog();
+                    const bool textTile = hit->a >= 0 &&
+                        static_cast<std::size_t>(hit->a) < dialog.tiles.size() &&
+                        dialog.tiles[static_cast<std::size_t>(hit->a)].kind == TileKind::Text;
+                    if(textTile) {
+                        const std::uint32_t now = lv_tick_get();
+                        if(lastTextTapTile_ == hit->a && now - lastTextTapTick_ <= 500U) {
+                            lastTextTapTile_ = -1;
+                            openKeyboard(hit->a);
+                        }
+                        else {
+                            lastTextTapTile_ = hit->a;
+                            lastTextTapTick_ = now;
+                        }
+                    }
+                    else {
+                        lastTextTapTile_ = -1;
+                        model_.dispatch(UiAction::TileActivate, hit->a, 0);
+                    }
+                }
+                break;
+            case HitSlotSave:
+            case HitSlotRecall:
+                if(pressed == tileToken(hit->a, hit->b)) {
+                    model_.dispatch(UiAction::TileActivate, hit->a, hit->b);
                 }
                 break;
             default: break;
         }
     }
     else if(code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        sliderDrag_ = -1;
         pressedTile_ = -1;
     }
     refresh();
+}
+
+void ScopeView::updateDialogSlider(int tileIndex, int pointerX)
+{
+    const auto& dialog = model_.dialog();
+    if(tileIndex < 0 || static_cast<std::size_t>(tileIndex) >= dialog.tiles.size()) return;
+    const DialogTile& tile = dialog.tiles[static_cast<std::size_t>(tileIndex)];
+    const int railWidth = dialog.sections.empty() ? 0 : kSectionRailW;
+    const int gridX = kDialogArea.x1 + railWidth + 18;
+    const int gridWidth = kDialogArea.x2 - 18 - gridX + 1;
+    const int columnWidth = (gridWidth - 14) / 2;
+    const int x = gridX + tile.column * (columnWidth + 14);
+    const int width = tile.columnSpan >= 2 ? gridWidth : columnWidth;
+    const int y = kDialogArea.y1 + kDialogHeaderH +
+        (dialog.channelTabs.empty() ? 0 : kTabRowH) + 3 + 12 + tile.row * (kTileH + kTileGap);
+    const SliderTrack track = sliderTrack(x, y, width);
+    const int clampedX = std::clamp(pointerX, track.left, track.right);
+    const int percentage = (clampedX - track.left) * 100 / std::max(1, track.right - track.left);
+    model_.setDisplayIntensity(tile.title == "Grid intensity", percentage);
 }
 
 } // namespace freescope

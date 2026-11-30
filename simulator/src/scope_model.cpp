@@ -42,6 +42,20 @@ constexpr std::array<std::pair<MenuPage, std::string_view>, 10> kPages{{
     {MenuPage::Settings, "Settings"}, {MenuPage::SaveRecall, "Save/Recall"},
 }};
 
+int nearestTimebaseIndex(double seconds)
+{
+    int closest = 0;
+    double closestError = std::numeric_limits<double>::infinity();
+    for(std::size_t i = 0; i < kSecondsPerDivision.size(); ++i) {
+        const double error = std::abs(std::log(kSecondsPerDivision[i] / seconds));
+        if(error < closestError) {
+            closest = static_cast<int>(i);
+            closestError = error;
+        }
+    }
+    return closest;
+}
+
 } // namespace
 
 std::string_view ScopeModel::pageName(MenuPage page)
@@ -178,7 +192,9 @@ ScopeModel::Settings::Settings()
            false, false, false, false, 0.0, false, {}, 0.0, Coupling::DC, Bandwidth::Full},
       }}
 {
-    zoom.secondsPerDivision = kSecondsPerDivision[static_cast<std::size_t>(zoomTimebaseIndex)];
+    zoom.secondsPerDivision = zoom.widthFraction *
+        kSecondsPerDivision[static_cast<std::size_t>(timebaseIndex)];
+    zoomTimebaseIndex = nearestTimebaseIndex(zoom.secondsPerDivision);
     DiagramSetState initial;
     initial.name = "Diagram Set";
     initial.masks.push_back(2U);
@@ -271,7 +287,8 @@ std::size_t ScopeModel::mathSourceA() const { return settings_.mathSourceA; }
 std::size_t ScopeModel::mathSourceB() const { return settings_.mathSourceB; }
 double ScopeModel::zoomSecondsPerDivision() const
 {
-    return kSecondsPerDivision[static_cast<std::size_t>(settings_.zoomTimebaseIndex)];
+    return settings_.zoom.secondsPerDivision > 0.0 ? settings_.zoom.secondsPerDivision :
+        kSecondsPerDivision[static_cast<std::size_t>(settings_.zoomTimebaseIndex)];
 }
 double ScopeModel::zoomScreenTime(double fraction) const
 {
@@ -507,9 +524,19 @@ void ScopeModel::updateTriggerState()
 
 void ScopeModel::advance(double elapsedSeconds)
 {
-    if(!isRunning() || !std::isfinite(elapsedSeconds) || elapsedSeconds <= 0.0) {
+    if(!std::isfinite(elapsedSeconds) || elapsedSeconds <= 0.0) {
         return;
     }
+    elapsedSeconds_ += elapsedSeconds;
+    if(toastState_.visible) {
+        toastState_.remainingSeconds = std::max(0.0, toastState_.remainingSeconds - elapsedSeconds);
+        if(toastState_.remainingSeconds == 0.0) {
+            toastState_.visible = false;
+            toastState_.text.clear();
+            markRevisionChanged();
+        }
+    }
+    if(!isRunning()) return;
     const auto previousHistory = historyIndex();
     const auto previousState = triggerState_;
     const bool wasRunning = isRunning();
@@ -521,6 +548,7 @@ void ScopeModel::advance(double elapsedSeconds)
             capture(*crossing);
             triggerElapsed_ = 0.0;
             if(captureMode() == CaptureMode::Single) {
+                addNotification(NotificationSeverity::Info, "Single trigger captured");
                 settings_.running = false;
                 triggerState_ = TriggerState::Stop;
             }
@@ -546,6 +574,7 @@ void ScopeModel::forceTrigger()
     capture(autoTime_);
     triggerElapsed_ = 0.0;
     if(captureMode() == CaptureMode::Single) {
+        addNotification(NotificationSeverity::Info, "Single trigger captured");
         settings_.running = false;
     }
     triggerState_ = isRunning() ? TriggerState::Triggered : TriggerState::Stop;
@@ -569,6 +598,7 @@ void ScopeModel::setCaptureMode(CaptureMode mode)
     settings_.captureMode = mode;
     settings_.running = true;
     updateTriggerState();
+    if(mode == CaptureMode::Single) addNotification(NotificationSeverity::Info, "Single trigger armed");
 }
 
 void ScopeModel::toggleRunning()
@@ -747,6 +777,16 @@ void ScopeModel::buildCachedStatusHeader() const
             break;
     }
     state.history.format("Hist %llu", static_cast<unsigned long long>(historyIndex()));
+    state.notificationCount = static_cast<int>(std::min<std::size_t>(unreadNotificationCount_, 99));
+    state.notificationSeverity = NotificationSeverity::Info;
+    for(const auto& item : notifications_) {
+        if(!item.unread) continue;
+        if(item.severity == NotificationSeverity::Error ||
+           (item.severity == NotificationSeverity::Warning &&
+            state.notificationSeverity == NotificationSeverity::Info)) {
+            state.notificationSeverity = item.severity;
+        }
+    }
 }
 
 void ScopeModel::refreshCachedState() const
@@ -804,7 +844,31 @@ void ScopeModel::refreshCachedState() const
         navItemsCache_.push_back(item);
     }
     buildCachedResultTable();
+    buildCachedSaveRecallSlots();
     cachedRevision_ = revision_;
+}
+
+void ScopeModel::buildCachedSaveRecallSlots() const
+{
+    for(std::size_t slotIndex = 0; slotIndex < kVisibleSettingsSlotCount; ++slotIndex) {
+        auto& state = saveRecallSlotsCache_[slotIndex];
+        state = {};
+        if(!savedSetups_[slotIndex]) continue;
+        state.saved = true;
+        const Settings& saved = *savedSetups_[slotIndex];
+        bool first = true;
+        for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+            if(saved.channels[ch].enabled) {
+                if(!first) state.summary.append(" ");
+                state.summary.append(channelLabel(ch));
+                first = false;
+            }
+        }
+        if(first) state.summary.append("No active channels");
+        state.summary.append(" | ");
+        state.summary.append(format::time(kSecondsPerDivision[static_cast<std::size_t>(saved.timebaseIndex)]));
+        state.summary.append("/div");
+    }
 }
 
 const StatusHeaderState& ScopeModel::statusHeader() const
@@ -819,6 +883,63 @@ const StatusHeaderState& ScopeModel::statusHeader() const
         statusHeaderCache_.time = buffer;
     }
     return statusHeaderCache_;
+}
+
+const StaticVector<NotificationItem, kNotificationCapacity>& ScopeModel::notifications() const
+{
+    return notifications_;
+}
+
+std::size_t ScopeModel::unreadNotificationCount() const
+{
+    return unreadNotificationCount_;
+}
+
+const ToastState& ScopeModel::toastState() const
+{
+    return toastState_;
+}
+
+const std::array<SaveRecallSlotState, kVisibleSettingsSlotCount>& ScopeModel::saveRecallSlots() const
+{
+    refreshCachedState();
+    return saveRecallSlotsCache_;
+}
+
+void ScopeModel::markNotificationsRead()
+{
+    if(unreadNotificationCount_ == 0) return;
+    for(auto& item : notifications_) item.unread = false;
+    unreadNotificationCount_ = 0;
+    markRevisionChanged();
+}
+
+void ScopeModel::clearNotifications()
+{
+    if(notifications_.empty()) return;
+    notifications_.clear();
+    unreadNotificationCount_ = 0;
+    markRevisionChanged();
+}
+
+void ScopeModel::addNotification(NotificationSeverity severity, std::string_view text, bool showToast)
+{
+    if(notifications_.full()) {
+        if(notifications_.front().unread && unreadNotificationCount_ > 0) --unreadNotificationCount_;
+        notifications_.erase(std::size_t{0});
+    }
+    NotificationItem item;
+    item.severity = severity;
+    item.timestampSeconds = elapsedSeconds_;
+    item.text = text;
+    notifications_.push_back(item);
+    ++unreadNotificationCount_;
+    if(showToast) {
+        toastState_.text = text;
+        toastState_.remainingSeconds = 2.0;
+        toastState_.visible = true;
+    }
+    markRevisionChanged();
 }
 
 Text8 ScopeModel::channelLabel(std::size_t ch)
@@ -1087,6 +1208,14 @@ void ScopeModel::setChannelOffsetDivisions(std::size_t ch, double divisions)
     }
 }
 
+void ScopeModel::setDisplayIntensity(bool grid, int percentage)
+{
+    auto previous = settings_;
+    int& value = grid ? settings_.display.gridIntensity : settings_.display.intensity;
+    value = std::clamp(percentage, 0, 100);
+    commit(std::move(previous));
+}
+
 void ScopeModel::setCursorFraction(int which, double fraction)
 {
     if((which == 0 || which == 1) && std::isfinite(fraction)) {
@@ -1104,18 +1233,8 @@ void ScopeModel::setZoomWindow(double centerFraction, double widthFraction)
         zoom.widthFraction = std::clamp(widthFraction, 0.01, 1.0);
         const double halfWidth = zoom.widthFraction * 0.5;
         zoom.centerFraction = std::clamp(centerFraction, halfWidth, 1.0 - halfWidth);
-        const double desiredScale = zoom.widthFraction * secondsPerDivision();
-        int closest = 0;
-        double closestError = std::numeric_limits<double>::infinity();
-        for(std::size_t i = 0; i < kSecondsPerDivision.size(); ++i) {
-            const double error = std::abs(std::log(kSecondsPerDivision[i] / desiredScale));
-            if(error < closestError) {
-                closest = static_cast<int>(i);
-                closestError = error;
-            }
-        }
-        settings_.zoomTimebaseIndex = closest;
-        settings_.zoom.secondsPerDivision = zoomSecondsPerDivision();
+        settings_.zoom.secondsPerDivision = zoom.widthFraction * secondsPerDivision();
+        settings_.zoomTimebaseIndex = nearestTimebaseIndex(settings_.zoom.secondsPerDivision);
         commit(std::move(previous));
     }
 }
@@ -1127,7 +1246,10 @@ void ScopeModel::setZoomTimebaseIndex(int index)
     }
     auto previous = settings_;
     settings_.zoomTimebaseIndex = index;
-    settings_.zoom.secondsPerDivision = zoomSecondsPerDivision();
+    settings_.zoom.secondsPerDivision = kSecondsPerDivision[static_cast<std::size_t>(index)];
+    settings_.zoom.widthFraction = std::clamp(settings_.zoom.secondsPerDivision / secondsPerDivision(), 0.01, 1.0);
+    settings_.zoom.centerFraction = std::clamp(settings_.zoom.centerFraction,
+        settings_.zoom.widthFraction * 0.5, 1.0 - settings_.zoom.widthFraction * 0.5);
     commit(std::move(previous));
 }
 
@@ -1244,6 +1366,8 @@ void ScopeModel::stepTimebase(int steps)
     if(oldScale == secondsPerDivision()) {
         return;
     }
+    settings_.zoom.secondsPerDivision = settings_.zoom.widthFraction * secondsPerDivision();
+    settings_.zoomTimebaseIndex = nearestTimebaseIndex(settings_.zoom.secondsPerDivision);
     const double referenceDiv = (settings_.horizontalReference - 1) * (kHorizontalDivisions / 2);
     const double referenceTime = (referenceDiv + horizontalPositionDivisions()) * oldScale;
     settings_.horizontalPosition = std::clamp(referenceTime / secondsPerDivision() - referenceDiv, -5.0, 5.0);
@@ -1295,8 +1419,11 @@ void ScopeModel::autoset()
     settings_.triggerType = TriggerType::Edge;
     settings_.triggerLevel = measurements(selectedChannel_).meanVolts;
     setCaptureMode(CaptureMode::Auto);
-    settings_.zoomTimebaseIndex = timebase;
-    settings_.zoom.secondsPerDivision = kSecondsPerDivision[static_cast<std::size_t>(timebase)];
+    settings_.zoom.widthFraction = 0.2;
+    settings_.zoom.centerFraction = 0.5;
+    settings_.zoom.secondsPerDivision = 0.2 * secondsPerDivision();
+    settings_.zoomTimebaseIndex = nearestTimebaseIndex(settings_.zoom.secondsPerDivision);
+    addNotification(NotificationSeverity::Info, "Autoset complete", true);
 }
 
 void ScopeModel::dispatch(UiAction action, int index, int direction)
@@ -1408,6 +1535,7 @@ void ScopeModel::useToolbar(ToolbarCommand command)
             section_ = 0;
             activeTile_ = 0;
             menuOpen_ = false;
+            addNotification(NotificationSeverity::Info, "Preset restored", true);
             break;
         case ToolbarCommand::Settings: selectPage(MenuPage::Settings); break;
         case ToolbarCommand::Undo:
