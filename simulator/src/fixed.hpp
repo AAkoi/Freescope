@@ -38,7 +38,9 @@ public:
     void assign(std::string_view text)
     {
         size_ = text.size() < N ? text.size() : N;
-        std::memcpy(data_, text.data(), size_);
+        if(size_ > 0) {
+            std::memcpy(data_, text.data(), size_);
+        }
         data_[size_] = '\0';
     }
 
@@ -52,7 +54,9 @@ public:
     {
         const std::size_t room = N - size_;
         const std::size_t count = text.size() < room ? text.size() : room;
-        std::memcpy(data_ + size_, text.data(), count);
+        if(count > 0) {
+            std::memcpy(data_ + size_, text.data(), count);
+        }
         size_ += count;
         data_[size_] = '\0';
     }

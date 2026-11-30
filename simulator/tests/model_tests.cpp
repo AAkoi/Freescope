@@ -504,6 +504,20 @@ void testAcquisitionAndMeasurementFeatures()
     open(model, MenuPage::Acquisition);
     assert(tile(model, "Acquisition mode").value == "Peak Detect");
 
+    ScopeModel peakDetect;
+    peakDetect.dispatch(UiAction::SelectChannel, 2);
+    std::array<double, 10000> sampledPulse{};
+    for(std::size_t i = 0; i < sampledPulse.size(); ++i) {
+        sampledPulse[i] = peakDetect.sampleVoltage(2, static_cast<double>(i) * 0.2e-9);
+    }
+    peakDetect.setAcquisitionMode(AcquisitionMode::PeakDetect);
+    bool recoveredNarrowPeak = false;
+    for(std::size_t i = 0; i < sampledPulse.size(); ++i) {
+        const double detected = peakDetect.sampleVoltage(2, static_cast<double>(i) * 0.2e-9);
+        recoveredNarrowPeak = recoveredNarrowPeak || std::abs(detected - sampledPulse[i]) > 0.1;
+    }
+    assert(recoveredNarrowPeak);
+
     constexpr std::array<MeasurementType, 8> types{
         MeasurementType::Frequency, MeasurementType::Period, MeasurementType::PeakToPeak,
         MeasurementType::Maximum, MeasurementType::Minimum, MeasurementType::Amplitude,
@@ -537,6 +551,8 @@ void testAcquisitionAndMeasurementFeatures()
     assert(model.statusHeader().triggerSlope == "Both");
     model.advance(0.016);
     assert(model.statusHeader().triggerState == "Trig'd");
+    edit(model, "Noise reject");
+    assert(!model.triggerNoiseReject());
     model.configureTrigger(TriggerType::PulseWidth, TriggerSlope::Falling, PulseCondition::Greater,
                            2.0e-6, true);
     model.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::Trigger));
@@ -556,6 +572,18 @@ void testAcquisitionAndMeasurementFeatures()
     model.dispatch(UiAction::Force);
     assert(!model.isRunning() && model.statusHeader().triggerState == "Stop");
     assert(model.historyIndex() == singleHistory + 1);
+
+    ScopeModel holdoff;
+    open(holdoff, MenuPage::Trigger);
+    edit(holdoff, "Source", 2);
+    edit(holdoff, "Holdoff", 50);
+    assert(holdoff.triggerSource() == 2 && holdoff.triggerNoiseReject() == false);
+    holdoff.dispatch(UiAction::Force);
+    const auto afterForce = holdoff.historyIndex();
+    holdoff.advance(0.5e-6);
+    assert(holdoff.historyIndex() == afterForce);
+    holdoff.advance(0.6e-6);
+    assert(holdoff.historyIndex() == afterForce + 1);
 
     ScopeModel allTypes;
     for(std::size_t index = 0; index < 8; ++index) {
@@ -610,6 +638,28 @@ void testCursorAutosetMathAndZoom()
     assert((model.diagramSets()[0].masks.back() & (std::uint32_t{1} << kChannelCount)) != 0U);
     const double time = 0.123e-6;
     assert(near(model.sampleVoltage(kChannelCount, time), model.sampleVoltage(0, time) + model.sampleVoltage(1, time)));
+    assert(near(model.displayDivisions(kChannelCount, model.sampleVoltage(kChannelCount, time)),
+                model.sampleVoltage(kChannelCount, time) /
+                    std::max(model.channels()[0].voltsPerDivision, model.channels()[1].voltsPerDivision)));
+    model.configureMath(true, MathOperation::Subtract, 0, 1);
+    assert(near(model.sampleVoltage(kChannelCount, time), model.sampleVoltage(0, time) - model.sampleVoltage(1, time)));
+    model.configureMath(true, MathOperation::Multiply, 0, 1);
+    assert(near(model.sampleVoltage(kChannelCount, time), model.sampleVoltage(0, time) * model.sampleVoltage(1, time)));
+    model.configureMath(true, MathOperation::Invert, 0, 1);
+    assert(near(model.sampleVoltage(kChannelCount, time), -model.sampleVoltage(0, time)));
+    model.configureMath(true, MathOperation::Add, 0, 1);
+    open(model, MenuPage::Measurement);
+    edit(model, "Source", 4);
+    assert(tile(model, "Source").value == "M1");
+    edit(model, "Add measurement");
+    assert(model.measurementResults().back().source == kChannelCount);
+    model.dispatch(UiAction::Force);
+    assert(model.measurementResults().back().valid);
+    open(model, MenuPage::Cursor);
+    model.setCursorTracking(true, kChannelCount);
+    assert(model.cursorTrackChannel() == kChannelCount);
+    assert(near(model.cursorYVolts(0), model.sampleVoltage(kChannelCount, model.screenTime(model.cursorOneFraction()))));
+    model.configureMath(true, MathOperation::Add, 0, 1);
 
     open(model, MenuPage::Horizontal);
     edit(model, "Timebase", 1);
@@ -632,7 +682,7 @@ void testCursorAutosetMathAndZoom()
     const auto& zoom = model.zoomState();
     assert(zoom.active && zoom.secondsPerDivision == model.zoomSecondsPerDivision());
     const double previousZoomScale = zoom.secondsPerDivision;
-    assert(near(model.zoomScreenTime(0.5), model.screenTime(0.6)));
+    assert(near(model.zoomScreenTime(0.0), model.screenTime(0.5)));
     assert(near(model.zoomScreenTime(1.0) - model.zoomScreenTime(0.0),
                 10.0 * model.zoomSecondsPerDivision()));
     open(model, MenuPage::Horizontal);
@@ -665,13 +715,19 @@ void testSettingsSerializationAndCsv()
     assert(model.displaySettings().traceStyle == TraceStyle::Dots);
     assert(model.displaySettings().backlight == 80);
 
+    model.dispatch(UiAction::Force);
+    model.dispatch(UiAction::Force);
+    open(model, MenuPage::Acquisition);
+    edit(model, "History frame", -1);
+    const auto selectedHistory = model.historyIndex();
+
     open(model, MenuPage::SaveRecall);
     edit(model, "Preset slot", 9);
     edit(model, "Save setup");
     assert(tile(model, "Recall setup").enabled);
+    const double savedTriggerLevel = model.triggerLevelVolts();
     model.setTriggerLevelVolts(0.4);
-    edit(model, "Recall setup");
-    assert(model.triggerLevelVolts() != 0.4);
+    assert(model.triggerLevelVolts() == 0.4);
 
     std::array<std::uint8_t, kSettingsBufferCapacity> bytes{};
     const auto byteCount = model.saveSettings(bytes.data(), bytes.size());
@@ -688,7 +744,7 @@ void testSettingsSerializationAndCsv()
     assert(restored.triggerDelaySeconds() == model.triggerDelaySeconds());
     assert(restored.secondsPerDivision() == model.secondsPerDivision());
     assert(restored.horizontalPositionDivisions() == model.horizontalPositionDivisions());
-    assert(restored.historyIndex() == model.historyIndex());
+    assert(restored.historyIndex() == model.historyIndex() && restored.historyIndex() == selectedHistory);
     assert(restored.measurements().frequencyHz == model.measurements().frequencyHz);
     assert(restored.measurements().peakToPeakVolts == model.measurements().peakToPeakVolts);
     assert(restored.measurements().rmsVolts == model.measurements().rmsVolts);
@@ -719,7 +775,9 @@ void testSettingsSerializationAndCsv()
     assert(restored.displaySettings() == model.displaySettings());
     assert(restored.measurementResults() == model.measurementResults());
     assert(restored.diagramSets().size() == model.diagramSets().size());
-    assert(restored.diagramSets()[0] == model.diagramSets()[0]);
+    for(std::size_t i = 0; i < model.diagramSets().size(); ++i) {
+        assert(restored.diagramSets()[i] == model.diagramSets()[i]);
+    }
     assert(restored.activeDiagramSet() == model.activeDiagramSet());
     assert(restored.signalCards().size() == model.signalCards().size());
     assert(restored.activators().size() == model.activators().size());
@@ -730,6 +788,14 @@ void testSettingsSerializationAndCsv()
         assert(restored.signalCards()[i].scale == model.signalCards()[i].scale);
         assert(restored.signalCards()[i].offset == model.signalCards()[i].offset);
         assert(restored.signalCards()[i].enabled == model.signalCards()[i].enabled);
+        assert(restored.signalCards()[i].selected == model.signalCards()[i].selected);
+        assert(restored.signalCards()[i].bandwidth == model.signalCards()[i].bandwidth);
+        assert(restored.signalCards()[i].coupling == model.signalCards()[i].coupling);
+    }
+    for(std::size_t i = 0; i < model.activators().size(); ++i) {
+        assert(restored.activators()[i].label == model.activators()[i].label);
+        assert(restored.activators()[i].plus == model.activators()[i].plus);
+        assert(restored.activators()[i].active == model.activators()[i].active);
     }
     for(std::size_t i = 0; i < model.navItems().size(); ++i) {
         assert(restored.navItems()[i].label == model.navItems()[i].label);
@@ -737,6 +803,32 @@ void testSettingsSerializationAndCsv()
         assert(restored.navItems()[i].enabled == model.navItems()[i].enabled);
         assert(restored.navItems()[i].selected == model.navItems()[i].selected);
     }
+    assert(restored.dialog().title == model.dialog().title);
+    assert(restored.dialog().activeSection == model.dialog().activeSection);
+    assert(restored.dialog().activeChannelTab == model.dialog().activeChannelTab);
+    assert(restored.dialog().channelTabs.size() == model.dialog().channelTabs.size());
+    assert(restored.dialog().channelTabEnabled.size() == model.dialog().channelTabEnabled.size());
+    assert(restored.dialog().sections.size() == model.dialog().sections.size());
+    for(std::size_t i = 0; i < model.dialog().channelTabs.size(); ++i) {
+        assert(restored.dialog().channelTabs[i] == model.dialog().channelTabs[i]);
+        assert(restored.dialog().channelTabEnabled[i] == model.dialog().channelTabEnabled[i]);
+    }
+    for(std::size_t i = 0; i < model.dialog().sections.size(); ++i) {
+        assert(restored.dialog().sections[i] == model.dialog().sections[i]);
+    }
+    assert(restored.dialog().tiles.size() == model.dialog().tiles.size());
+    for(std::size_t i = 0; i < model.dialog().tiles.size(); ++i) {
+        assert(restored.dialog().tiles[i].title == model.dialog().tiles[i].title);
+        assert(restored.dialog().tiles[i].value == model.dialog().tiles[i].value);
+        assert(restored.dialog().tiles[i].kind == model.dialog().tiles[i].kind);
+        assert(restored.dialog().tiles[i].on == model.dialog().tiles[i].on);
+        assert(restored.dialog().tiles[i].enabled == model.dialog().tiles[i].enabled);
+        assert(restored.dialog().tiles[i].column == model.dialog().tiles[i].column);
+        assert(restored.dialog().tiles[i].row == model.dialog().tiles[i].row);
+        assert(restored.dialog().tiles[i].columnSpan == model.dialog().tiles[i].columnSpan);
+    }
+    assert(restored.resultTable().visible == model.resultTable().visible);
+    assert(restored.resultTable().title == model.resultTable().title);
     assert(restored.resultTable().cells.size() == model.resultTable().cells.size());
     for(std::size_t i = 0; i < model.resultTable().cells.size(); ++i) {
         assert(restored.resultTable().cells[i].first == model.resultTable().cells[i].first);
@@ -744,8 +836,17 @@ void testSettingsSerializationAndCsv()
     }
     assert(restored.statusHeader().triggerState == model.statusHeader().triggerState);
     assert(restored.statusHeader().triggerMode == model.statusHeader().triggerMode);
+    assert(restored.statusHeader().triggerType == model.statusHeader().triggerType);
+    assert(restored.statusHeader().triggerLevel == model.statusHeader().triggerLevel);
+    assert(restored.statusHeader().triggerSlope == model.statusHeader().triggerSlope);
     assert(restored.statusHeader().acquisitionMode == model.statusHeader().acquisitionMode);
     assert(restored.statusHeader().history == model.statusHeader().history);
+    assert(restored.statusHeader().timePerDiv == model.statusHeader().timePerDiv);
+    assert(restored.statusHeader().horizontalPos == model.statusHeader().horizontalPos);
+    assert(restored.statusHeader().sampleRate == model.statusHeader().sampleRate);
+    assert(restored.statusHeader().recordLength == model.statusHeader().recordLength);
+    assert(restored.statusHeader().date.size() == model.statusHeader().date.size());
+    assert(restored.statusHeader().time.size() == model.statusHeader().time.size());
     assert(restored.toolbarState(ToolbarCommand::Undo).enabled == model.toolbarState(ToolbarCommand::Undo).enabled);
     assert(restored.toolbarState(ToolbarCommand::Redo).enabled == model.toolbarState(ToolbarCommand::Redo).enabled);
     for(int command = static_cast<int>(ToolbarCommand::Undo);
@@ -760,6 +861,10 @@ void testSettingsSerializationAndCsv()
     assert(restored.displayDivisions(0, 0.1) == model.displayDivisions(0, 0.1));
     assert(restored.verticalTickLabel(0, 2) == model.verticalTickLabel(0, 2));
     assert(restored.horizontalTickLabel(3) == model.horizontalTickLabel(3));
+
+    restored.setTriggerLevelVolts(-0.3);
+    edit(restored, "Recall setup");
+    assert(restored.triggerLevelVolts() == savedTriggerLevel);
 
     bytes[byteCount / 2] ^= 0x80U;
     assert(!restored.loadSettings(bytes.data(), byteCount));
@@ -858,6 +963,7 @@ void testZeroAllocationsAndModelSize()
         (void)model.waveformRevision();
         (void)model.resultTable();
         (void)model.zoomState();
+        (void)model.fftMagnitudes(bins.data(), bins.size(), axis);
     }
     gCountAllocations = false;
     assert(gAllocationCount == 0);

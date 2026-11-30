@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <limits>
 
 namespace freescope {
 namespace {
@@ -15,6 +17,10 @@ constexpr std::array<std::string_view, 4> kMeasurementNames{"Frequency", "Peak-t
 constexpr std::array<std::string_view, 4> kAcquisitionModeNames{"Sample", "Peak Detect", "High Res", "Average"};
 constexpr std::array<std::string_view, 5> kMathOperationNames{"Add", "Subtract", "Multiply", "Invert", "FFT"};
 constexpr std::array<std::string_view, 3> kPersistenceNames{"Off", "Short", "Infinite"};
+constexpr std::array<double, kTimebaseCount> kDialogTimebases{
+    20e-9, 50e-9, 100e-9, 200e-9, 500e-9, 1e-6,
+    2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 100e-6,
+};
 constexpr int kCaptureModeCount = 3;
 
 int cycleIndex(int index, int steps, int count)
@@ -117,6 +123,12 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
         add(control, title, "", Kind::Action, column, row, 1, false, enabled);
     };
     const auto mode = modeName(captureMode());
+    const auto traceLabel = [](std::size_t source) {
+        if(source == kChannelCount) {
+            return Text8("M1");
+        }
+        return ScopeModel::channelLabel(source);
+    };
 
     switch(page_) {
         case MenuPage::Vertical:
@@ -204,7 +216,7 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
             add(Control::History, "History frame", numberText(historyIndex()), Kind::Value, 0, 2);
             break;
         case MenuPage::Measurement:
-            add(Control::MeasurementSource, "Source", channelLabel(settings_.measurementSource), Kind::Dropdown, 0, 0);
+            add(Control::MeasurementSource, "Source", traceLabel(settings_.measurementSource), Kind::Dropdown, 0, 0);
             add(Control::MeasurementType, "Type", measurementTypeName(settings_.measurementType), Kind::Dropdown, 1, 0);
             action(Control::AddMeasurement, "Add measurement", 0, 1, !settings_.measurementResults.full());
             info("Configured", numberText(settings_.measurementResults.size()), 2);
@@ -223,7 +235,7 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
             add(Control::CursorY1, "Y1", format::voltage(cursorYVolts(0)), Kind::Value, 0, 2);
             add(Control::CursorY2, "Y2", format::voltage(cursorYVolts(1)), Kind::Value, 1, 2);
             toggle(Control::CursorTrack, "Track waveform", cursorTracksWaveform(), 0, 3);
-            add(Control::CursorTrackSource, "Track source", channelLabel(cursorTrackChannel()), Kind::Dropdown, 1, 3);
+            add(Control::CursorTrackSource, "Track source", traceLabel(cursorTrackChannel()), Kind::Dropdown, 1, 3);
             FixedString<63> delta = format::time(cursorDeltaSeconds());
             delta.append(" / ");
             delta.append(format::voltage(yDelta));
@@ -299,6 +311,49 @@ void ScopeModel::editTile(int index, int steps)
 
     auto& channel = settings_.channels[selectedChannel_];
     const double delayStep = secondsPerDivision() * 0.1;
+    const auto editTrigger = [this](TriggerType type, TriggerSlope slope, PulseCondition condition,
+                                    double width, bool noiseReject) {
+        if(!std::isfinite(width) || width <= 0.0) {
+            return;
+        }
+        settings_.triggerType = type;
+        settings_.triggerSlope = slope;
+        settings_.triggerRising = slope != TriggerSlope::Falling;
+        settings_.pulseCondition = condition;
+        settings_.pulseWidthSeconds = std::clamp(width, 1e-9, 1.0);
+        settings_.triggerNoiseReject = noiseReject;
+    };
+    const auto editMath = [this](bool enabled, MathOperation operation, std::size_t sourceA, std::size_t sourceB) {
+        if(sourceA >= kChannelCount || sourceB >= kChannelCount ||
+           (enabled && !settings_.mathEnabled && settings_.analysis.full())) {
+            return;
+        }
+        const bool changedEnabled = enabled != settings_.mathEnabled;
+        settings_.mathEnabled = enabled;
+        settings_.mathOperation = operation;
+        settings_.mathSourceA = sourceA;
+        settings_.mathSourceB = sourceB;
+        if(changedEnabled) {
+            if(enabled) {
+                settings_.analysis.push_back({AnalysisKind::Math, 0});
+            }
+            else {
+                for(std::size_t item = 0; item < settings_.analysis.size(); ++item) {
+                    if(settings_.analysis[item].kind == AnalysisKind::Math) {
+                        settings_.analysis.erase(item);
+                        break;
+                    }
+                }
+                if(settings_.measurementSource == kChannelCount) {
+                    settings_.measurementSource = 0;
+                }
+                if(settings_.cursorTrackChannel == kChannelCount) {
+                    settings_.cursorTrackChannel = 0;
+                }
+            }
+            reflowDiagrams(kChannelCount);
+        }
+    };
     switch(controls[static_cast<std::size_t>(index)]) {
         case Control::ShowChannel: toggleChannel(selectedChannel_); break;
         case Control::Scale: stepScale(steps); break;
@@ -402,58 +457,59 @@ void ScopeModel::editTile(int index, int steps)
                                                static_cast<int>(savedSetups_.size()));
             break;
         case Control::AcquisitionMode:
-            setAcquisitionMode(static_cast<AcquisitionMode>(cycleIndex(
-                static_cast<int>(acquisitionMode()), steps, static_cast<int>(kAcquisitionModeNames.size()))),
-                averageCount());
+            settings_.acquisitionMode = static_cast<AcquisitionMode>(cycleIndex(
+                static_cast<int>(acquisitionMode()), steps, static_cast<int>(kAcquisitionModeNames.size())));
             break;
         case Control::AverageCount:
-            setAcquisitionMode(acquisitionMode(), static_cast<std::size_t>(std::clamp(
-                static_cast<int>(averageCount()) + steps, 2, 64)));
+            settings_.averageCount = static_cast<std::size_t>(std::clamp(
+                static_cast<int>(averageCount()) + steps, 2, 64));
             break;
         case Control::TriggerType:
-            configureTrigger(static_cast<TriggerType>(cycleIndex(static_cast<int>(triggerType()), steps, 2)),
+            editTrigger(static_cast<TriggerType>(cycleIndex(static_cast<int>(triggerType()), steps, 2)),
                 triggerSlope(), pulseCondition(), pulseWidthSeconds(), triggerNoiseReject());
             break;
         case Control::TriggerSlope:
-            configureTrigger(triggerType(), static_cast<TriggerSlope>(cycleIndex(
+            editTrigger(triggerType(), static_cast<TriggerSlope>(cycleIndex(
                 static_cast<int>(triggerSlope()), steps, 3)), pulseCondition(), pulseWidthSeconds(), triggerNoiseReject());
             break;
         case Control::PulseCondition:
-            configureTrigger(triggerType(), triggerSlope(), static_cast<PulseCondition>(cycleIndex(
+            editTrigger(triggerType(), triggerSlope(), static_cast<PulseCondition>(cycleIndex(
                 static_cast<int>(pulseCondition()), steps, 3)), pulseWidthSeconds(), triggerNoiseReject());
             break;
         case Control::PulseWidth:
-            configureTrigger(triggerType(), triggerSlope(), pulseCondition(),
+            editTrigger(triggerType(), triggerSlope(), pulseCondition(),
                 pulseWidthSeconds() + secondsPerDivision() * 0.1 * steps, triggerNoiseReject());
             break;
         case Control::NoiseReject:
-            configureTrigger(triggerType(), triggerSlope(), pulseCondition(), pulseWidthSeconds(), !triggerNoiseReject());
+            editTrigger(triggerType(), triggerSlope(), pulseCondition(), pulseWidthSeconds(), !triggerNoiseReject());
             break;
         case Control::MeasurementSource:
             settings_.measurementSource = static_cast<std::size_t>(cycleIndex(
-                static_cast<int>(settings_.measurementSource), steps, static_cast<int>(kChannelCount)));
+                static_cast<int>(settings_.measurementSource), steps,
+                static_cast<int>(kChannelCount + (mathEnabled() ? 1U : 0U))));
             break;
         case Control::MeasurementType:
             settings_.measurementType = static_cast<MeasurementType>(cycleIndex(
                 static_cast<int>(settings_.measurementType), steps, 12));
             break;
-        case Control::CursorTrack: setCursorTracking(!cursorTracksWaveform(), cursorTrackChannel()); break;
+        case Control::CursorTrack: settings_.cursorTrackWaveform = !cursorTracksWaveform(); break;
         case Control::CursorTrackSource:
-            setCursorTracking(cursorTracksWaveform(), static_cast<std::size_t>(cycleIndex(
-                static_cast<int>(cursorTrackChannel()), steps, static_cast<int>(kChannelCount))));
+            settings_.cursorTrackChannel = static_cast<std::size_t>(cycleIndex(
+                static_cast<int>(cursorTrackChannel()), steps,
+                static_cast<int>(kChannelCount + (mathEnabled() ? 1U : 0U))));
             break;
-        case Control::MathEnable: configureMath(!mathEnabled(), mathOperation(), mathSourceA(), mathSourceB()); break;
+        case Control::MathEnable: editMath(!mathEnabled(), mathOperation(), mathSourceA(), mathSourceB()); break;
         case Control::MathOperation:
-            configureMath(mathEnabled(), static_cast<MathOperation>(cycleIndex(
+            editMath(mathEnabled(), static_cast<MathOperation>(cycleIndex(
                 static_cast<int>(mathOperation()), steps, static_cast<int>(kMathOperationNames.size()))),
                 mathSourceA(), mathSourceB());
             break;
         case Control::MathSourceA:
-            configureMath(mathEnabled(), mathOperation(), static_cast<std::size_t>(cycleIndex(
+            editMath(mathEnabled(), mathOperation(), static_cast<std::size_t>(cycleIndex(
                 static_cast<int>(mathSourceA()), steps, static_cast<int>(kChannelCount))), mathSourceB());
             break;
         case Control::MathSourceB:
-            configureMath(mathEnabled(), mathOperation(), mathSourceA(), static_cast<std::size_t>(cycleIndex(
+            editMath(mathEnabled(), mathOperation(), mathSourceA(), static_cast<std::size_t>(cycleIndex(
                 static_cast<int>(mathSourceB()), steps, static_cast<int>(kChannelCount))));
             break;
         case Control::DisplayIntensity:
@@ -476,11 +532,28 @@ void ScopeModel::editTile(int index, int steps)
             settings_.zoom.active = !settings_.zoom.active;
             break;
         case Control::ZoomWindow:
-            setZoomWindow(zoomState().centerFraction, zoomState().widthFraction + 0.01 * steps);
+            settings_.zoom.widthFraction = std::clamp(zoomState().widthFraction + 0.01 * steps, 0.01, 1.0);
+            settings_.zoom.centerFraction = std::clamp(zoomState().centerFraction,
+                settings_.zoom.widthFraction * 0.5, 1.0 - settings_.zoom.widthFraction * 0.5);
+            {
+                const double desiredScale = settings_.zoom.widthFraction * secondsPerDivision();
+                int nearestIndex = 0;
+                double nearestError = std::numeric_limits<double>::infinity();
+                for(std::size_t timebaseIndex = 0; timebaseIndex < kTimebaseCount; ++timebaseIndex) {
+                    const double error = std::abs(std::log(kDialogTimebases[timebaseIndex] / desiredScale));
+                    if(error < nearestError) {
+                        nearestIndex = static_cast<int>(timebaseIndex);
+                        nearestError = error;
+                    }
+                }
+                settings_.zoomTimebaseIndex = nearestIndex;
+            }
+            settings_.zoom.secondsPerDivision = zoomSecondsPerDivision();
             break;
         case Control::ZoomTimebase:
-            setZoomTimebaseIndex(std::clamp(settings_.zoomTimebaseIndex + steps, 0,
-                                            static_cast<int>(kTimebaseCount - 1)));
+            settings_.zoomTimebaseIndex = std::clamp(settings_.zoomTimebaseIndex + steps, 0,
+                static_cast<int>(kTimebaseCount - 1));
+            settings_.zoom.secondsPerDivision = zoomSecondsPerDivision();
             break;
         case Control::None:
         case Control::Label:

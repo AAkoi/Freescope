@@ -2,7 +2,6 @@
 
 #include <cmath>
 #include <array>
-#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <type_traits>
@@ -268,7 +267,6 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
            !readBool(channel.bandwidthLimit) || !reader.value(channel.offsetVolts) ||
            !readBool(channel.invert) || !readString(reader, channel.label) ||
            !reader.value(channel.skewSeconds) || !readEnum(channel.coupling, 2) || !readEnum(channel.bandwidth, 2)) {
-            std::fprintf(stderr, "channel decode failed\n");
             return false;
         }
     }
@@ -285,7 +283,6 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
        !readBool(snapshot.zoom.active) || !reader.value(snapshot.zoom.centerFraction) ||
        !reader.value(snapshot.zoom.widthFraction) || !reader.value(snapshot.zoomTimebaseIndex) ||
        !readBool(hasHistoryFrame)) {
-        std::fprintf(stderr, "base settings decode failed\n");
         return false;
     }
     if(hasHistoryFrame) {
@@ -297,7 +294,6 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
     }
     std::size_t diagramCount = 0;
     if(!readSizeValue(diagramCount) || diagramCount == 0 || diagramCount > kDiagramSetCapacity) {
-        std::fprintf(stderr, "trace decode failed\n");
         return false;
     }
     snapshot.diagramSets.clear();
@@ -330,7 +326,6 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
        !readEnum(snapshot.triggerSlope, 2) || !readEnum(snapshot.pulseCondition, 2) ||
        !reader.value(snapshot.pulseWidthSeconds) || !readBool(snapshot.triggerNoiseReject) ||
        !readSizeValue(measurementCount) || measurementCount > kMeasurementCapacity) {
-        std::fprintf(stderr, "diagram count decode failed\n");
         return false;
     }
     snapshot.measurementResults.clear();
@@ -351,26 +346,32 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
        !reader.value(snapshot.display.intensity) || !readEnum(snapshot.display.persistence, 2) ||
        !reader.value(snapshot.display.gridIntensity) || !readEnum(snapshot.display.traceStyle, 1) ||
        !reader.value(snapshot.display.backlight)) {
-        std::fprintf(stderr, "settings metadata decode failed\n");
         return false;
     }
     std::size_t analysisCount = 0;
     if(!readSizeValue(analysisCount) || analysisCount > kAnalysisCapacity) {
-        std::fprintf(stderr, "measurement config decode failed\n");
         return false;
     }
     snapshot.analysis.clear();
     for(std::size_t i = 0; i < analysisCount; ++i) {
         AnalysisObject item{};
-        if(!readEnum(item.kind, static_cast<int>(AnalysisKind::Math)) || !readSizeValue(item.index)) {
-            std::fprintf(stderr, "measurement entry decode failed\n");
+        if(!readEnum(item.kind, static_cast<int>(AnalysisKind::ConfiguredMeasurement)) || !readSizeValue(item.index)) {
             return false;
         }
         snapshot.analysis.push_back(item);
     }
-    return reader.position() == size && snapshot.activeDiagramSet < snapshot.diagramSets.size() &&
-        snapshot.triggerSource < kChannelCount && snapshot.averageCount >= 2 && snapshot.averageCount <= 64 &&
+    if(reader.position() != size || snapshot.activeDiagramSet >= snapshot.diagramSets.size() ||
+       snapshot.timebaseIndex < 0 || static_cast<std::size_t>(snapshot.timebaseIndex) >= kSerializedTimebases.size() ||
+       snapshot.zoomTimebaseIndex < 0 || static_cast<std::size_t>(snapshot.zoomTimebaseIndex) >= kSerializedTimebases.size() ||
+       snapshot.zoom.widthFraction <= 0.0 || snapshot.zoom.widthFraction > 1.0 ||
+       snapshot.zoom.centerFraction < 0.0 || snapshot.zoom.centerFraction > 1.0) {
+        return false;
+    }
+    snapshot.zoom.secondsPerDivision = kSerializedTimebases[static_cast<std::size_t>(snapshot.zoomTimebaseIndex)];
+    return snapshot.triggerSource < kChannelCount && snapshot.averageCount >= 2 && snapshot.averageCount <= 64 &&
         snapshot.presetSlot >= 0 && static_cast<std::size_t>(snapshot.presetSlot) < kSettingsSlotCount &&
+        snapshot.measurementSource < kTraceCount &&
+        (snapshot.measurementSource != kChannelCount || snapshot.mathEnabled) &&
         snapshot.mathSourceA < kChannelCount && snapshot.mathSourceB < kChannelCount &&
         snapshot.cursorTrackChannel < kTraceCount;
 }
@@ -423,10 +424,23 @@ std::size_t ScopeModel::saveSettings(std::uint8_t* buffer, std::size_t capacity)
        !writer.value(section_) || !writer.value(activeTile_) ||
        !writeEnum(triggerState_) || !writer.value(autoTime_) || !writer.value(triggerElapsed_) ||
        !writeBool(!undo_.empty()) || !writeBool(!redo_.empty()) ||
-       !writer.value(currentTrace().index) || !writer.value(currentTrace().time) ||
-       !writer.bytes(currentTrace().coupling.data(), sizeof(currentTrace().coupling)) ||
-       !writer.bytes(currentTrace().skew.data(), sizeof(currentTrace().skew)) ||
-       !writeSize(writer, settings_.diagramSets.size())) {
+       !writeBool(settings_.historyFrame.has_value())) {
+        return 0;
+    }
+    if(settings_.historyFrame.has_value() && !writer.value(*settings_.historyFrame)) {
+        return 0;
+    }
+    if(!writeSize(writer, traces_.size())) {
+        return 0;
+    }
+    for(const auto& trace : traces_) {
+        if(!writer.value(trace.index) || !writer.value(trace.time) ||
+           !writer.bytes(trace.coupling.data(), sizeof(trace.coupling)) ||
+           !writer.bytes(trace.skew.data(), sizeof(trace.skew))) {
+            return 0;
+        }
+    }
+    if(!writeSize(writer, settings_.diagramSets.size())) {
         return 0;
     }
     for(std::size_t i = 0; i < settings_.diagramSets.size(); ++i) {
@@ -499,13 +513,11 @@ std::size_t ScopeModel::saveSettings(std::uint8_t* buffer, std::size_t capacity)
 bool ScopeModel::loadSettings(const std::uint8_t* buffer, std::size_t size)
 {
     if(buffer == nullptr || size < 8) {
-        std::fprintf(stderr, "settings tail decode failed\n");
         return false;
     }
     std::uint32_t expected = 0;
     std::memcpy(&expected, buffer + size - sizeof(expected), sizeof(expected));
     if(crc32(buffer, size - sizeof(expected)) != expected) {
-        std::fprintf(stderr, "analysis count decode failed\n");
         return false;
     }
     Reader reader(buffer, size - sizeof(expected));
@@ -517,7 +529,6 @@ bool ScopeModel::loadSettings(const std::uint8_t* buffer, std::size_t size)
     const auto readBool = [&reader](bool& value) {
         std::uint8_t stored = 0;
         if(!reader.value(stored) || stored > 1U) {
-            std::fprintf(stderr, "analysis entry decode failed\n");
             return false;
         }
         value = stored != 0U;
@@ -568,15 +579,34 @@ bool ScopeModel::loadSettings(const std::uint8_t* buffer, std::size_t size)
     double restoredTriggerElapsed = 0.0;
     bool hadUndo = false;
     bool hadRedo = false;
-    Trace restoredTrace{};
+    bool hasHistoryFrame = false;
+    std::size_t traceCount = 0;
     if(!readSize(reader, restoredSelectedChannel) || !readEnum(restoredPage, static_cast<int>(MenuPage::Math)) ||
        !readBool(restoredMenuOpen) || !reader.value(restoredSection) || !reader.value(restoredActiveTile) ||
        !readEnum(restoredTriggerState, 3) || !reader.value(restoredAutoTime) ||
        !reader.value(restoredTriggerElapsed) || !readBool(hadUndo) || !readBool(hadRedo) ||
-       !reader.value(restoredTrace.index) || !reader.value(restoredTrace.time) ||
-       !reader.bytes(restoredTrace.coupling.data(), sizeof(restoredTrace.coupling)) ||
-       !reader.bytes(restoredTrace.skew.data(), sizeof(restoredTrace.skew))) {
+       !readBool(hasHistoryFrame)) {
         return false;
+    }
+    if(hasHistoryFrame) {
+        std::uint64_t frame = 0;
+        if(!reader.value(frame)) {
+            return false;
+        }
+        restored.historyFrame = frame;
+    }
+    if(!readSize(reader, traceCount) || traceCount == 0 || traceCount > kHistoryCapacity) {
+        return false;
+    }
+    StaticVector<Trace, kHistoryCapacity> restoredTraces;
+    for(std::size_t i = 0; i < traceCount; ++i) {
+        Trace trace{};
+        if(!reader.value(trace.index) || !reader.value(trace.time) ||
+           !reader.bytes(trace.coupling.data(), sizeof(trace.coupling)) ||
+           !reader.bytes(trace.skew.data(), sizeof(trace.skew))) {
+            return false;
+        }
+        restoredTraces.push_back(trace);
     }
     std::size_t diagramCount = 0;
     if(!readSize(reader, diagramCount) || diagramCount == 0 || diagramCount > kDiagramSetCapacity) {
@@ -623,7 +653,6 @@ bool ScopeModel::loadSettings(const std::uint8_t* buffer, std::size_t size)
             if(!reader.value(snapshotSize) || snapshotSize == 0 || snapshotSize > snapshotBytes.size() ||
                !reader.bytes(snapshotBytes.data(), snapshotSize) ||
                !decodeSettingsSnapshot(snapshot, snapshotBytes.data(), snapshotSize)) {
-                std::fprintf(stderr, "snapshot load failed size %u\n", static_cast<unsigned>(snapshotSize));
                 return false;
             }
             saved = snapshot;
@@ -661,25 +690,22 @@ bool ScopeModel::loadSettings(const std::uint8_t* buffer, std::size_t size)
     }
     restored.analysis.clear();
     for(std::size_t i = 0; i < analysisCount; ++i) {
-        int kind = 0;
         AnalysisObject item{};
-        if(!reader.value(kind) || kind < 0 || kind > static_cast<int>(AnalysisKind::Math) ||
-           !readSize(reader, item.index)) {
+        if(!readEnum(item.kind, static_cast<int>(AnalysisKind::ConfiguredMeasurement)) || !readSize(reader, item.index)) {
             return false;
         }
-        item.kind = static_cast<AnalysisKind>(kind);
         restored.analysis.push_back(item);
     }
     if(reader.position() != size - sizeof(expected)) {
-        std::fprintf(stderr, "outer reader mismatch %zu != %zu\n", reader.position(), size - sizeof(expected));
         return false;
     }
     if(restored.zoom.widthFraction <= 0.0 || restored.zoom.widthFraction > 1.0 ||
        restored.zoom.centerFraction < 0.0 || restored.zoom.centerFraction > 1.0 ||
        restored.activeDiagramSet >= restored.diagramSets.size() ||
-       restored.triggerSource >= kChannelCount || restored.measurementSource >= kChannelCount ||
+       restored.triggerSource >= kChannelCount || restored.measurementSource >= kTraceCount ||
        restored.cursorTrackChannel >= kTraceCount || restored.mathSourceA >= kChannelCount ||
-       restored.mathSourceB >= kChannelCount || restored.timebaseIndex < 0 ||
+       restored.mathSourceB >= kChannelCount || (restored.measurementSource == kChannelCount && !restored.mathEnabled) ||
+       restored.timebaseIndex < 0 ||
        static_cast<std::size_t>(restored.timebaseIndex) >= kSerializedTimebases.size() ||
        restored.zoomTimebaseIndex < 0 || static_cast<std::size_t>(restored.zoomTimebaseIndex) >= kSerializedTimebases.size() ||
        restored.averageCount < 2 || restored.averageCount > 64 || restored.brightness < 0 || restored.brightness > 100 ||
@@ -689,9 +715,11 @@ bool ScopeModel::loadSettings(const std::uint8_t* buffer, std::size_t size)
         return false;
     }
     if(restoredSelectedChannel >= kChannelCount || restoredSection < 0 || restoredSection >= 5 ||
-       restoredActiveTile < 0 || restoredTrace.index == 0 || !std::isfinite(restoredTrace.time) ||
+       restoredActiveTile < 0 || restoredTraces.empty() ||
        !std::isfinite(restoredAutoTime) || !std::isfinite(restoredTriggerElapsed) ||
        (restoredPage == MenuPage::Math && !restored.mathEnabled) ||
+       (restored.historyFrame.has_value() &&
+        (*restored.historyFrame < restoredTraces.front().index || *restored.historyFrame > restoredTraces.back().index)) ||
        static_cast<std::size_t>(restored.presetSlot) >= kSettingsSlotCount || restored.presetSlot < 0 ||
        restored.horizontalReference < 0 || restored.horizontalReference > 2 ||
        restored.spectrumSpanIndex < 0 || static_cast<std::size_t>(restored.spectrumSpanIndex) >= 7U) {
@@ -707,9 +735,16 @@ bool ScopeModel::loadSettings(const std::uint8_t* buffer, std::size_t size)
             return false;
         }
     }
-    for(const auto coupling : restoredTrace.coupling) {
-        if(static_cast<int>(coupling) < 0 || static_cast<int>(coupling) > 2) {
+    for(std::size_t i = 0; i < restoredTraces.size(); ++i) {
+        const auto& trace = restoredTraces[i];
+        if(trace.index == 0 || !std::isfinite(trace.time) ||
+           (i > 0 && trace.index != restoredTraces[i - 1].index + 1)) {
             return false;
+        }
+        for(const auto coupling : trace.coupling) {
+            if(static_cast<int>(coupling) < 0 || static_cast<int>(coupling) > 2) {
+                return false;
+            }
         }
     }
     restored.zoom.secondsPerDivision = kSerializedTimebases[static_cast<std::size_t>(restored.zoomTimebaseIndex)];
@@ -721,26 +756,19 @@ bool ScopeModel::loadSettings(const std::uint8_t* buffer, std::size_t size)
     menuOpen_ = restoredMenuOpen;
     section_ = restoredSection;
     activeTile_ = restoredActiveTile;
-    traces_.clear();
-    traces_.push_back(restoredTrace);
-    nextTraceIndex_ = restoredTrace.index + 1;
+    traces_ = restoredTraces;
+    nextTraceIndex_ = traces_.back().index + 1;
     autoTime_ = restoredAutoTime;
     triggerElapsed_ = restoredTriggerElapsed;
     triggerState_ = restoredTriggerState;
     undo_.clear();
     redo_.clear();
-    if(hadUndo) {
+    const bool settingsChanged = !(previous == settings_);
+    if(settingsChanged || hadUndo) {
         undo_.push_back(previous);
     }
     if(hadRedo) {
         redo_.push_back(previous);
-    }
-    if(!(previous == settings_)) {
-        if(undo_.full()) {
-            undo_.erase(std::size_t{0});
-        }
-        undo_.push_back(previous);
-        redo_.clear();
     }
     ++waveformRevision_;
     markRevisionChanged();

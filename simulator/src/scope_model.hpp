@@ -199,7 +199,7 @@ public:
     bool loadSettings(const std::uint8_t* buffer, std::size_t size);
 
 private:
-    enum class AnalysisKind { Measurement, Cursors, Spectrum, DiagramSet, Math };
+    enum class AnalysisKind { Measurement, Cursors, Spectrum, DiagramSet, Math, ConfiguredMeasurement };
     enum class DiagramArrangement { Auto, Overlay, Manual };
     enum class TriggerState { Stop, Triggered, Ready, Auto };
 

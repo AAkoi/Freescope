@@ -146,10 +146,13 @@ bool ChannelState::operator==(const ChannelState& other) const
 
 bool MeasurementResult::operator==(const MeasurementResult& other) const
 {
-    return std::tie(source, type, current, mean, minimum, maximum, standardDeviation, count, valid,
-                    sumSquaredDelta) ==
-        std::tie(other.source, other.type, other.current, other.mean, other.minimum, other.maximum,
-                 other.standardDeviation, other.count, other.valid, other.sumSquaredDelta);
+    const auto same = [](double lhs, double rhs) {
+        return lhs == rhs || (std::isnan(lhs) && std::isnan(rhs));
+    };
+    return source == other.source && type == other.type && same(current, other.current) &&
+        same(mean, other.mean) && same(minimum, other.minimum) && same(maximum, other.maximum) &&
+        same(standardDeviation, other.standardDeviation) && count == other.count && valid == other.valid &&
+        same(sumSquaredDelta, other.sumSquaredDelta);
 }
 
 bool DisplaySettingsState::operator==(const DisplaySettingsState& other) const
@@ -272,8 +275,8 @@ double ScopeModel::zoomSecondsPerDivision() const
 }
 double ScopeModel::zoomScreenTime(double fraction) const
 {
-    const double center = screenTime(settings_.zoom.centerFraction);
-    return center + (fraction * kHorizontalDivisions - kHorizontalDivisions / 2) * zoomSecondsPerDivision();
+    const double mainWindowStart = screenTime(settings_.zoom.centerFraction - settings_.zoom.widthFraction * 0.5);
+    return mainWindowStart + fraction * kHorizontalDivisions * zoomSecondsPerDivision();
 }
 const DisplaySettingsState& ScopeModel::displaySettings() const { return settings_.display; }
 const StaticVector<DiagramSetState, kDiagramSetCapacity>& ScopeModel::diagramSets() const
@@ -352,6 +355,14 @@ double ScopeModel::sampleAnalogVoltage(std::size_t ch, double t) const
 
 double ScopeModel::displayDivisions(std::size_t ch, double volts) const
 {
+    if(ch == kChannelCount && mathEnabled()) {
+        if(mathOperation() == MathOperation::Fft) {
+            return volts / 10.0;
+        }
+        const double scale = std::max(channels()[mathSourceA()].voltsPerDivision,
+                                      channels()[mathSourceB()].voltsPerDivision);
+        return volts / scale;
+    }
     if(ch >= kChannelCount) {
         return 0.0;
     }
@@ -362,6 +373,18 @@ double ScopeModel::displayDivisions(std::size_t ch, double volts) const
 
 FixedString<63> ScopeModel::verticalTickLabel(std::size_t ch, int divisionsFromCenter) const
 {
+    if(ch == kChannelCount && mathEnabled()) {
+        FixedString<63> label;
+        if(mathOperation() == MathOperation::Fft) {
+            label.format("%d dBV", divisionsFromCenter * 10);
+        }
+        else {
+            const double scale = std::max(channels()[mathSourceA()].voltsPerDivision,
+                                          channels()[mathSourceB()].voltsPerDivision);
+            label = format::voltage(static_cast<double>(divisionsFromCenter) * scale);
+        }
+        return label;
+    }
     if(ch >= kChannelCount) {
         return {};
     }
@@ -561,10 +584,24 @@ MeasurementValues ScopeModel::measurements(std::size_t ch) const
             return {};
         }
         const auto first = measurements(mathSourceA());
-        if(mathOperation() == MathOperation::Invert) {
-            return {first.frequencyHz, first.peakToPeakVolts, first.rmsVolts, -first.meanVolts};
+        const auto second = measurements(mathSourceB());
+        switch(mathOperation()) {
+            case MathOperation::Add:
+                return {first.frequencyHz, first.peakToPeakVolts + second.peakToPeakVolts,
+                        std::sqrt(first.rmsVolts * first.rmsVolts + second.rmsVolts * second.rmsVolts),
+                        first.meanVolts + second.meanVolts};
+            case MathOperation::Subtract:
+                return {first.frequencyHz, first.peakToPeakVolts + second.peakToPeakVolts,
+                        std::sqrt(first.rmsVolts * first.rmsVolts + second.rmsVolts * second.rmsVolts),
+                        first.meanVolts - second.meanVolts};
+            case MathOperation::Multiply:
+                return {first.frequencyHz, first.peakToPeakVolts * second.peakToPeakVolts * 0.5,
+                        first.rmsVolts * second.rmsVolts, first.meanVolts * second.meanVolts};
+            case MathOperation::Invert:
+                return {first.frequencyHz, first.peakToPeakVolts, first.rmsVolts, -first.meanVolts};
+            case MathOperation::Fft:
+                return {};
         }
-        return first;
     }
     if(ch >= kChannelCount) {
         return {};
@@ -603,6 +640,29 @@ double ScopeModel::measurementValue(std::size_t ch, MeasurementType type) const
         return std::numeric_limits<double>::quiet_NaN();
     }
     if(ch == kChannelCount) {
+        if(mathOperation() == MathOperation::Fft) {
+            return std::numeric_limits<double>::quiet_NaN();
+        }
+        const auto values = measurements(ch);
+        const auto& source = channels()[mathSourceA()];
+        switch(type) {
+            case MeasurementType::Frequency: return values.frequencyHz;
+            case MeasurementType::Period: return values.frequencyHz > 0.0 ? 1.0 / values.frequencyHz : 0.0;
+            case MeasurementType::PeakToPeak: return values.peakToPeakVolts;
+            case MeasurementType::Maximum: return values.meanVolts + values.peakToPeakVolts * 0.5;
+            case MeasurementType::Minimum: return values.meanVolts - values.peakToPeakVolts * 0.5;
+            case MeasurementType::Amplitude: return values.peakToPeakVolts * 0.5;
+            case MeasurementType::Rms: return values.rmsVolts;
+            case MeasurementType::Mean: return values.meanVolts;
+            case MeasurementType::RiseTime:
+                return source.waveform == Waveform::Pulse ? 0.02 / values.frequencyHz : 0.35 / values.frequencyHz;
+            case MeasurementType::FallTime:
+                return source.waveform == Waveform::Pulse ? 0.02 / values.frequencyHz : 0.35 / values.frequencyHz;
+            case MeasurementType::DutyCycle:
+                return source.waveform == Waveform::Pulse ? kSimulationPulseDuty : 0.5;
+            case MeasurementType::PulseWidth:
+                return (source.waveform == Waveform::Pulse ? kSimulationPulseDuty : 0.5) / values.frequencyHz;
+        }
         ch = mathSourceA();
     }
     const auto& channel = channels()[ch];
@@ -715,8 +775,16 @@ void ScopeModel::refreshCachedState() const
         mathCard.name = "M1";
         mathCard.enabled = true;
         mathCard.selected = false;
-        mathCard.scale = "10 dB/";
-        mathCard.offset = "0 dBV";
+        if(mathOperation() == MathOperation::Fft) {
+            mathCard.scale = "10 dB/";
+            mathCard.offset = "0 dBV";
+        }
+        else {
+            mathCard.scale = format::voltage(std::max(channels()[mathSourceA()].voltsPerDivision,
+                                                       channels()[mathSourceB()].voltsPerDivision));
+            mathCard.scale.append("/");
+            mathCard.offset = "0 V";
+        }
         mathCard.bandwidth = "Math";
         mathCard.coupling = "Math";
         signalCardsCache_.push_back(mathCard);
@@ -884,7 +952,7 @@ void ScopeModel::buildCachedResultTable() const
         state.cells.push_back(count);
     }
     if(cursors) {
-        state.title = measure ? "Measurement / Cursor" : "Cursor";
+        state.title = (measure || configuredMeasurements) ? "Measurement / Cursor" : "Cursor";
         const double x1 = screenTime(cursorOneFraction());
         const double x2 = screenTime(cursorTwoFraction());
         ResultCell xOne{"X1", format::time(x1)};
@@ -963,9 +1031,6 @@ void ScopeModel::commit(Settings previous)
         return;
     }
     refreshTriggerState(previous);
-    if(!undo_.empty() && undo_.back() == previous) {
-        return;
-    }
     if(undo_.full()) {
         undo_.erase(std::size_t{0});
     }
@@ -1101,7 +1166,7 @@ bool ScopeModel::addMeasurementItem(std::size_t source, MeasurementType type)
     result.source = source;
     result.type = type;
     settings_.measurementResults.push_back(result);
-    settings_.analysis.push_back({AnalysisKind::Measurement, source});
+    settings_.analysis.push_back({AnalysisKind::ConfiguredMeasurement, settings_.measurementResults.size() - 1});
     commit(std::move(previous));
     return true;
 }
@@ -1138,6 +1203,12 @@ void ScopeModel::configureMath(bool enabled, MathOperation operation, std::size_
                     settings_.analysis.erase(i);
                     break;
                 }
+            }
+            if(settings_.measurementSource == kChannelCount) {
+                settings_.measurementSource = 0;
+            }
+            if(settings_.cursorTrackChannel == kChannelCount) {
+                settings_.cursorTrackChannel = 0;
             }
         }
         reflowDiagrams(kChannelCount);
@@ -1394,10 +1465,13 @@ void ScopeModel::deleteAnalysis()
         settings_.mathEnabled = false;
         reflowDiagrams(kChannelCount);
     }
-    else {
-        if(object.kind == AnalysisKind::Measurement && !settings_.measurementResults.empty()) {
+    else if(object.kind == AnalysisKind::ConfiguredMeasurement) {
+        if(!settings_.measurementResults.empty()) {
             settings_.measurementResults.pop_back();
         }
+        settings_.analysis.pop_back();
+    }
+    else {
         settings_.analysis.pop_back();
     }
 }
@@ -1430,6 +1504,10 @@ void ScopeModel::reflowDiagrams(std::size_t changedChannel)
     const auto bit = channelBit(changedChannel);
     for(std::size_t set = 0; set < diagramSets().size(); ++set) {
         auto& masks = settings_.diagramSets[set].masks;
+        for(auto& mask : masks) {
+            mask &= ~(std::uint32_t{1} << kChannelCount);
+        }
+        masks.erase(std::remove(masks.begin(), masks.end(), 0U), masks.end());
         switch(settings_.diagramArrangements[set]) {
             case DiagramArrangement::Auto: masks = automatic; break;
             case DiagramArrangement::Overlay:
@@ -1439,7 +1517,12 @@ void ScopeModel::reflowDiagrams(std::size_t changedChannel)
                 }
                 break;
             case DiagramArrangement::Manual:
-                if(enabled & bit) {
+                if(changedChannel == kChannelCount) {
+                    if(mathEnabled() && !masks.empty()) {
+                        masks[0] |= channelBit(kChannelCount);
+                    }
+                }
+                else if(enabled & bit) {
                     masks.push_back(bit);
                 }
                 else {
