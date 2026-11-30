@@ -45,6 +45,12 @@ constexpr int kToolButtonW = 92;
 constexpr int kStatusHeaderH = 22;
 constexpr int kStatusX = 1020;
 
+/* Result table strip under the diagrams (DESIGN §7 item 8: 24 px tab strip). */
+constexpr int kResultTableH = 92;
+constexpr int kResultTabH = 24;
+constexpr int kResultTab1W = 240;
+constexpr int kResultTab2W = 200;
+
 /* Signal bar. */
 constexpr int kCardW = 290;
 constexpr int kCardHeaderH = 26;

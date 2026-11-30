@@ -44,6 +44,22 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
         dragStart_ = dragNow_ = p;
         dragMoved_ = false;
         dragAxis_ = 0;
+        /* Result-table tab strip: switch Measure / Statistics sheets. */
+        if(model_.resultTable().visible) {
+            const int stripTop = kDiagramY + kDiagramH - kResultTableH;
+            if(p.y >= stripTop && p.y < stripTop + kResultTabH) {
+                if(p.x < kResultTab1W) {
+                    statisticsTab_ = false;
+                    refresh();
+                    return;
+                }
+                if(p.x < kResultTab1W + kResultTab2W) {
+                    statisticsTab_ = true;
+                    refresh();
+                    return;
+                }
+            }
+        }
         if(HitRegion* hit = hitAt(diagramHits_, p)) {
             drag_ = DragNone;
             if(hit->kind == 1) {

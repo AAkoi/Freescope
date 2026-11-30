@@ -11,8 +11,6 @@ using namespace ui;
 
 namespace {
 
-constexpr int kResultTableH = 92;
-
 std::size_t primaryChannel(const ScopeModel& model, std::uint32_t mask)
 {
     const std::size_t selected = model.selectedChannelIndex();
@@ -236,20 +234,40 @@ void ScopeView::drawResultTable(lv_layer_t* layer)
     if(!table.visible) {
         return;
     }
+    constexpr int kStrip = kResultTabH;
     const int top = kDiagramY + kDiagramH - kResultTableH;
     fillRect(layer, 0, top, kScreenW - 1, kSignalBarY - 1, resultBlack());
-    fillRect(layer, 0, top, kScreenW - 1, top + 29, duskSlate());
-    fillRect(layer, 0, top, 240, top + 29, slateSteel());
-    fillRect(layer, 0, top + 27, 240, top + 29, accent());
-    drawText(layer, table.title, 0, top + 4, 240, font(FontSize::Small), textPrimary(),
-             LV_TEXT_ALIGN_CENTER);
+    fillRect(layer, 0, top, kScreenW - 1, top + kStrip - 1, duskSlate());
+
+    /* Measure / Statistics tabs.  Both sheets are derived from the same
+       per-measurement samples the model already keeps: Measure shows the
+       instantaneous values, Statistics averages that sheet over successive
+       frames.  The selected tab lives in the view; the model supplies data. */
+    constexpr int firstTabW = kResultTab1W;
+    constexpr int secondTabW = kResultTab2W;
+    fillRect(layer, 0, top, firstTabW - 1, top + kStrip - 1,
+             statisticsTab_ ? duskSlate() : slateSteel());
+    fillRect(layer, firstTabW, top, firstTabW + secondTabW - 1, top + kStrip - 1,
+             statisticsTab_ ? slateSteel() : duskSlate());
+    fillRect(layer, statisticsTab_ ? firstTabW : 0, top + kStrip - 2,
+             (statisticsTab_ ? firstTabW : 0) + (statisticsTab_ ? secondTabW : firstTabW) - 1,
+             top + kStrip - 1, accent());
+    drawText(layer, "Measure", 0, top + 3, firstTabW, font(FontSize::Small),
+             statisticsTab_ ? textSecondary() : textPrimary(), LV_TEXT_ALIGN_CENTER);
+    drawText(layer, "Statistics", firstTabW, top + 3, secondTabW, font(FontSize::Small),
+             statisticsTab_ ? textPrimary() : textSecondary(), LV_TEXT_ALIGN_CENTER);
+
     int x = 16;
     for(const auto& cell : table.cells) {
         if(x > kScreenW - 260) {
             break;
         }
-        drawText(layer, cell.first, x, top + 44, 90, font(FontSize::Small), textSecondary());
-        drawText(layer, cell.second, x + 90, top + 44, 150, font(FontSize::Small, true), textPrimary(),
+        drawText(layer, cell.first.view(), x, top + kStrip + 14, 90, font(FontSize::Small), textSecondary());
+        /* Invalid readings are drawn as --- in Fog, never as the word Invalid. */
+        const std::string_view value = cell.second.view();
+        const bool invalid = value.empty() || value == "Invalid";
+        drawText(layer, invalid ? "---" : value, x + 90, top + kStrip + 14, 150,
+                 font(FontSize::Small, true), invalid ? textDisabled() : textPrimary(),
                  LV_TEXT_ALIGN_RIGHT);
         x += 270;
     }

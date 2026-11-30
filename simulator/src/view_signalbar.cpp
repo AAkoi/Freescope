@@ -79,12 +79,17 @@ void ScopeView::drawSignalBar(lv_layer_t* layer)
                                static_cast<int>(ch), 0});
         ax += kActivatorW;
     }
-    drawActivator(layer, ax, mathTeal(), "+", "Math", false);
-    ax += kActivatorW;
-    drawActivator(layer, ax, refViolet(), "+", "Ref", false);
-    ax += kActivatorW;
-    drawActivator(layer, ax, specPink(), "+", "Spec", true);
-    signalHits_.push_back({{ax, kSignalBarY, ax + kActivatorW - 2, kScreenH - 1}, HitActivator, 2, 0});
+    /* Activator strip: state and labels come from the model so a lit Math or
+       Spec key reflects the instrument, and every key is clickable. */
+    const auto& activators = model_.activators();
+    static const lv_color_t strips[3] = {mathTeal(), refViolet(), specPink()};
+    for(std::size_t i = 0; i < activators.size() && i < 3; ++i) {
+        drawActivator(layer, ax, strips[i], activators[i].plus ? "+" : "", activators[i].label,
+                      activators[i].active);
+        signalHits_.push_back({{ax, kSignalBarY, ax + kActivatorW - 2, kScreenH - 1}, HitActivator,
+                               static_cast<int>(i), 0});
+        ax += kActivatorW;
+    }
 
     const bool open = model_.menuOpen();
     const bool pressed = pressedSignal_ == HitMenu * 100;
@@ -155,7 +160,17 @@ void ScopeView::onSignalInput(lv_event_code_t code, const lv_point_t& p)
                 model_.dispatch(UiAction::SelectChannel, hit->a);
             }
             else if(hit->kind == HitActivator) {
-                model_.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::AddSpectrum));
+                /* Math and Ref open their menu page; Spec toggles the spectrum. */
+                if(hit->a == 2) {
+                    model_.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::AddSpectrum));
+                }
+                else {
+                    model_.dispatch(UiAction::SelectPage,
+                                    static_cast<int>(hit->a == 0 ? MenuPage::Math : MenuPage::Vertical));
+                    if(!model_.menuOpen()) {
+                        model_.dispatch(UiAction::ToggleMenu);
+                    }
+                }
             }
             else {
                 model_.dispatch(UiAction::ToggleMenu);

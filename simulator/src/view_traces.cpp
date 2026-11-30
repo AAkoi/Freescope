@@ -127,11 +127,24 @@ void ScopeView::drawTraces(lv_layer_t* layer, int slot)
 
 void ScopeView::drawMarkers(lv_layer_t* layer, const lv_area_t& a, std::uint32_t mask)
 {
+    /* Zero-level flags from different channels often land on the same row.
+       DESIGN §7 item 4: stack colliding flags downward in 22 px steps so every
+       channel stays readable instead of painting over the previous flag. */
+    constexpr int kFlagStep = 22;
+    std::array<int, kChannelCount> flagRows{};
+    std::size_t flagCount = 0;
     for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
         if((mask & (1U << ch)) == 0U || !model_.channels()[ch].enabled) {
             continue;
         }
-        const int y = std::clamp(divisionToY(a, model_.displayDivisions(ch, 0.0)), a.y1 + 12, a.y2 - 12);
+        int y = std::clamp(divisionToY(a, model_.displayDivisions(ch, 0.0)), a.y1 + 12, a.y2 - 12);
+        for(std::size_t placed = 0; placed < flagCount; ++placed) {
+            if(std::abs(y - flagRows[placed]) < kFlagStep) {
+                y = flagRows[placed] + kFlagStep;
+            }
+        }
+        y = std::clamp(y, a.y1 + 12, a.y2 - 12);
+        flagRows[flagCount++] = y;
         drawLine(layer, a.x1, y, a.x2, y, channelColor(ch), 1, LV_OPA_50, 4, 8);
         drawFlag(layer, a.x1, y, true, "C" + std::to_string(ch + 1), channelColor(ch));
     }

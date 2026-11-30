@@ -119,6 +119,7 @@ private:
     std::uint32_t clockTick_ = 0;
     std::array<int, 4> pressed_{{-1, -1, -1, -1}};
     bool wasDragging_ = false;
+    bool statisticsTab_ = false;
 
     DragKind drag_ = DragNone;
     lv_point_t dragStart_{0, 0};
