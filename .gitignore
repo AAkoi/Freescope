@@ -20,3 +20,7 @@ simulator/ui-*.png
 simulator/audit.png
 simulator/nav-audit.png
 simulator/run-err.txt
+
+# local tooling and scratch images
+.mcp.json
+zz_*.png
