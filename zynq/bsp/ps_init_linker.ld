@@ -18,6 +18,12 @@ SECTIONS
         *(.rodata*)
     } > ocm
     .data : ALIGN(4) { *(.data*) } > ocm
-    .bss (NOLOAD) : ALIGN(4) { *(.bss*) *(COMMON) } > ocm
+    .bss (NOLOAD) : ALIGN(4)
+    {
+        __bss_start__ = .;
+        *(.bss*)
+        *(COMMON)
+        __bss_end__ = .;
+    } > ocm
     /DISCARD/ : { *(.comment) *(.note*) *(.ARM.attributes) }
 }

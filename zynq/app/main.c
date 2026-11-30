@@ -139,8 +139,9 @@ int main(void)
     for (uint32_t scene = 0; scene < FREESCOPE_SCENE_COUNT; ++scene) {
         run_scene(results, (FreescopeScene)scene, format, framebuffer, stride, freescope_timer_hz());
     }
-    freescope_cache_clean_range((const void *)results, sizeof(*results));
     freescope_results_store(results);
+    freescope_cache_clean_range((const void *)results, sizeof(*results));
+    __asm__ volatile("bkpt #0" ::: "memory");
     for (;;) {
         __asm__ volatile("wfe");
     }

@@ -8,7 +8,7 @@ void freescope_results_reset(FreescopeResults *results, FreescopePixelFormat for
     }
     results->magic = FREESCOPE_RESULT_MAGIC;
     results->version = FREESCOPE_RESULT_VERSION;
-    results->status = 1u;
+    results->status = 0u;
     results->pixel_format = (uint32_t)format;
     results->width = FREESCOPE_WIDTH;
     results->height = FREESCOPE_HEIGHT;
@@ -19,7 +19,6 @@ void freescope_results_reset(FreescopeResults *results, FreescopePixelFormat for
 
 void freescope_results_store(volatile FreescopeResults *results)
 {
-    __asm__ volatile("dsb sy" ::: "memory");
-    results->status = 0u;
+    results->status = 1u;
     __asm__ volatile("dsb sy" ::: "memory");
 }

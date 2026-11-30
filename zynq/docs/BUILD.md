@@ -23,7 +23,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\run_hardware.p
 结果读回后使用：
 
 ```powershell
-python .\scripts\parse_results.py .\build\hardware-run\run-1\results.bin .\BENCHMARK.md
+python .\scripts\parse_results.py .\build\hardware-run\run-1\results.bin .\BENCHMARK.md --repeat .\build\hardware-run\run-2\results.bin
 ```
 
 如果启动模式寄存器低四位非零，脚本会在下载前停止并把寄存器值写入错误信息。不要把 `host_ref` 的时间当作 ARM 或物理显示时间。
