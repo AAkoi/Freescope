@@ -1,0 +1,526 @@
+#include "scope_model.hpp"
+
+#include "scope_format.hpp"
+
+#include <algorithm>
+#include <array>
+
+namespace freescope {
+namespace {
+
+constexpr std::array<std::string_view, 4> kProbeRatios{"1X", "10X", "100X", "1000X"};
+constexpr std::array<std::string_view, 3> kReferences{"Left", "Center", "Right"};
+constexpr std::array<std::string_view, 4> kWindows{"Hann", "Hamming", "Rectangular", "Blackman"};
+constexpr std::array<std::string_view, 4> kMeasurementNames{"Frequency", "Peak-to-peak", "RMS", "Mean"};
+constexpr std::array<std::string_view, 4> kAcquisitionModeNames{"Sample", "Peak Detect", "High Res", "Average"};
+constexpr std::array<std::string_view, 5> kMathOperationNames{"Add", "Subtract", "Multiply", "Invert", "FFT"};
+constexpr std::array<std::string_view, 3> kPersistenceNames{"Off", "Short", "Infinite"};
+constexpr int kCaptureModeCount = 3;
+
+int cycleIndex(int index, int steps, int count)
+{
+    return (index + steps % count + count) % count;
+}
+
+std::string_view onOff(bool on)
+{
+    return on ? "On" : "Off";
+}
+
+FixedString<63> numberText(unsigned long long value)
+{
+    FixedString<63> result;
+    result.format("%llu", value);
+    return result;
+}
+
+std::string_view measurementTypeName(MeasurementType type)
+{
+    constexpr std::array<std::string_view, 12> names{
+        "Frequency", "Period", "Peak-to-peak", "Maximum", "Minimum", "Amplitude", "RMS", "Mean",
+        "Rise time", "Fall time", "Duty cycle", "Pulse width",
+    };
+    return names[static_cast<std::size_t>(type)];
+}
+
+FixedString<63> formatMeasurementValue(MeasurementType type, double value)
+{
+    switch(type) {
+        case MeasurementType::Frequency: return format::frequency(value);
+        case MeasurementType::Period:
+        case MeasurementType::RiseTime:
+        case MeasurementType::FallTime:
+        case MeasurementType::PulseWidth: return format::time(value);
+        case MeasurementType::DutyCycle: {
+            FixedString<63> output;
+            output.format("%.3f%%", value * 100.0);
+            return output;
+        }
+        case MeasurementType::PeakToPeak:
+        case MeasurementType::Maximum:
+        case MeasurementType::Minimum:
+        case MeasurementType::Amplitude:
+        case MeasurementType::Rms:
+        case MeasurementType::Mean: return format::voltage(value);
+    }
+    return {};
+}
+
+} // namespace
+
+enum class ScopeModel::TileControl {
+    None, ShowChannel, Scale, Offset, Position, Coupling, Termination, Invert, Label,
+    Skew, Bandwidth, BandwidthLimit, ProbeRatio, ZeroOffset, Timebase, HorizontalPosition,
+    Delay, Reference, TriggerSource, Slope, Level, Mode, Holdoff, Run, History,
+    MeasureFrequency, MeasurePeakToPeak, MeasureRms, MeasureMean, AddMeasurement,
+    ShowCursor, CursorX1, CursorX2, CursorY1, CursorY2, ShowSpectrum, Span, Window,
+    Language, Brightness, Save, Recall, PresetSlot, AcquisitionMode, AverageCount,
+    TriggerType, TriggerSlope, PulseCondition, PulseWidth, NoiseReject,
+    MeasurementSource, MeasurementType, CursorTrack, CursorTrackSource,
+    MathEnable, MathOperation, MathSourceA, MathSourceB, ZoomTimebase,
+    DisplayIntensity, Persistence, GridIntensity, TraceStyle, Backlight,
+    ZoomEnable, ZoomWindow,
+};
+
+DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacity>* controls) const
+{
+    using Control = TileControl;
+    using Kind = TileKind;
+    DialogState state;
+    state.title = pageName(page_);
+    const auto& channel = selectedChannel();
+
+    const auto add = [&](Control control, std::string_view title, std::string_view value, Kind kind,
+                         int column, int row, int span = 1, bool on = false, bool enabled = true) {
+        DialogTile tile;
+        tile.title = title;
+        tile.value = value;
+        tile.kind = kind;
+        tile.on = on;
+        tile.enabled = enabled;
+        tile.column = column;
+        tile.row = row;
+        tile.columnSpan = span;
+        state.tiles.push_back(tile);
+        if(controls) {
+            controls->push_back(control);
+        }
+    };
+    const auto toggle = [&](Control control, std::string_view title, bool on, int column, int row) {
+        add(control, title, onOff(on), Kind::Toggle, column, row, 1, on);
+    };
+    const auto info = [&](std::string_view title, std::string_view value, int row, int span = 1) {
+        add(Control::None, title, value, Kind::Text, 0, row, span, false, false);
+    };
+    const auto action = [&](Control control, std::string_view title, int column, int row,
+                            bool enabled = true) {
+        add(control, title, "", Kind::Action, column, row, 1, false, enabled);
+    };
+    const auto mode = modeName(captureMode());
+
+    switch(page_) {
+        case MenuPage::Vertical:
+            state.sections.push_back("Setup");
+            state.sections.push_back("Bandwidth");
+            state.sections.push_back("Probe");
+            state.sections.push_back("Probe Info");
+            state.sections.push_back("Other");
+            state.activeSection = section_;
+            state.activeChannelTab = static_cast<int>(selectedChannelIndex());
+            for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+                state.channelTabs.push_back(channelLabel(ch));
+                state.channelTabEnabled.push_back(channels()[ch].enabled);
+            }
+            switch(section_) {
+                case 0: {
+                    FixedString<63> scale = format::voltage(channel.voltsPerDivision);
+                    scale.append("/div");
+                    toggle(Control::ShowChannel, "Show channel", channel.enabled, 0, 0);
+                    add(Control::Scale, "Vertical scale", scale, Kind::Value, 0, 1);
+                    add(Control::Offset, "Offset", format::voltage(channel.offsetVolts), Kind::Value, 1, 1);
+                    add(Control::Position, "Position", format::divisions(channel.offsetDivisions), Kind::Value, 0, 2);
+                    add(Control::Coupling, "Coupling", couplingLabel(channel.coupling), Kind::Dropdown, 0, 3);
+                    add(Control::Termination, "Termination",
+                        channel.terminatedAtFiftyOhms ? u8"50 \u03A9" : u8"1 M\u03A9", Kind::Dropdown, 1, 3);
+                    toggle(Control::Invert, "Invert channel", channel.invert, 0, 4);
+                    add(Control::Label, "Label", channel.label, Kind::Text, 0, 5, 2);
+                    add(Control::Skew, "Skew", format::time(channel.skewSeconds), Kind::Value, 0, 6);
+                    break;
+                }
+                case 1:
+                    add(Control::Bandwidth, "Bandwidth", bandwidthLabel(channel.bandwidth), Kind::Dropdown, 0, 0);
+                    toggle(Control::BandwidthLimit, "Limit bandwidth", channel.bandwidthLimit, 0, 1);
+                    break;
+                case 2:
+                    add(Control::ProbeRatio, "Attenuation", kProbeRatios[static_cast<std::size_t>(channel.probeRatioIndex)],
+                        Kind::Dropdown, 0, 0);
+                    break;
+                case 3:
+                    info("Probe", "Simulated input", 0, 2);
+                    info("Attenuation", kProbeRatios[static_cast<std::size_t>(channel.probeRatioIndex)], 1);
+                    break;
+                case 4:
+                    info("Input", channel.name, 0);
+                    action(Control::ZeroOffset, "Zero offset", 0, 1);
+                    break;
+            }
+            break;
+        case MenuPage::Horizontal: {
+            FixedString<63> timebase = format::time(secondsPerDivision());
+            timebase.append("/div");
+            add(Control::Timebase, "Timebase", timebase, Kind::Value, 0, 0);
+            add(Control::HorizontalPosition, "Position", format::divisions(horizontalPositionDivisions()),
+                Kind::Value, 1, 0);
+            add(Control::Delay, "Delay", format::time(triggerDelaySeconds()), Kind::Value, 0, 1);
+            add(Control::Reference, "Reference", kReferences[static_cast<std::size_t>(settings_.horizontalReference)],
+                Kind::Dropdown, 1, 1);
+            toggle(Control::ZoomEnable, "Zoom diagram", zoomState().active, 0, 2);
+            FixedString<63> zoomWindow;
+            zoomWindow.format("center %.3f, width %.3f", zoomState().centerFraction, zoomState().widthFraction);
+            add(Control::ZoomWindow, "Zoom window", zoomWindow, Kind::Value, 1, 2);
+            add(Control::ZoomTimebase, "Zoom timebase", format::time(zoomSecondsPerDivision()), Kind::Value, 0, 3);
+            break;
+        }
+        case MenuPage::Trigger:
+            add(Control::TriggerSource, "Source", channelLabel(triggerSource()), Kind::Dropdown, 0, 0);
+            add(Control::TriggerType, "Type", triggerType() == TriggerType::Edge ? "Edge" : "Pulse width",
+                Kind::Dropdown, 1, 0);
+            add(Control::TriggerSlope, "Slope", triggerSlope() == TriggerSlope::Rising ? "Rising" :
+                (triggerSlope() == TriggerSlope::Falling ? "Falling" : "Both"), Kind::Dropdown, 0, 1);
+            add(Control::PulseCondition, "Pulse condition", pulseCondition() == PulseCondition::Less ? "<" :
+                (pulseCondition() == PulseCondition::Greater ? ">" : "="), Kind::Dropdown, 1, 1);
+            add(Control::Level, "Level", format::voltage(triggerLevelVolts()), Kind::Value, 0, 2);
+            add(Control::Mode, "Mode", mode, Kind::Dropdown, 1, 2);
+            add(Control::PulseWidth, "Pulse width", format::time(pulseWidthSeconds()), Kind::Value, 0, 3);
+            add(Control::Holdoff, "Holdoff", format::time(settings_.triggerHoldoff), Kind::Value, 1, 3);
+            toggle(Control::NoiseReject, "Noise reject", triggerNoiseReject(), 0, 4);
+            break;
+        case MenuPage::Acquisition:
+            add(Control::AcquisitionMode, "Acquisition mode",
+                kAcquisitionModeNames[static_cast<std::size_t>(acquisitionMode())], Kind::Dropdown, 0, 0);
+            toggle(Control::Run, "Run state", isRunning(), 1, 0);
+            add(Control::AverageCount, "Average count", numberText(averageCount()), Kind::Value, 0, 1);
+            add(Control::Mode, "Trigger mode", mode, Kind::Dropdown, 1, 1);
+            add(Control::History, "History frame", numberText(historyIndex()), Kind::Value, 0, 2);
+            break;
+        case MenuPage::Measurement:
+            add(Control::MeasurementSource, "Source", channelLabel(settings_.measurementSource), Kind::Dropdown, 0, 0);
+            add(Control::MeasurementType, "Type", measurementTypeName(settings_.measurementType), Kind::Dropdown, 1, 0);
+            action(Control::AddMeasurement, "Add measurement", 0, 1, !settings_.measurementResults.full());
+            info("Configured", numberText(settings_.measurementResults.size()), 2);
+            for(std::size_t i = 0; i < settings_.measurementResults.size() && i < 4; ++i) {
+                const auto& result = settings_.measurementResults[i];
+                const auto value = result.valid ? formatMeasurementValue(result.type, result.current) : FixedString<63>("Invalid");
+                add(Control::None, measurementTypeName(result.type), value, Kind::Text,
+                    static_cast<int>(i % 2), 3 + static_cast<int>(i / 2), 1, false, false);
+            }
+            break;
+        case MenuPage::Cursor: {
+            const double yDelta = cursorYVolts(1) - cursorYVolts(0);
+            toggle(Control::ShowCursor, "Show cursor", cursorsEnabled(), 0, 0);
+            add(Control::CursorX1, "X1", format::time(screenTime(cursorOneFraction())), Kind::Value, 0, 1);
+            add(Control::CursorX2, "X2", format::time(screenTime(cursorTwoFraction())), Kind::Value, 1, 1);
+            add(Control::CursorY1, "Y1", format::voltage(cursorYVolts(0)), Kind::Value, 0, 2);
+            add(Control::CursorY2, "Y2", format::voltage(cursorYVolts(1)), Kind::Value, 1, 2);
+            toggle(Control::CursorTrack, "Track waveform", cursorTracksWaveform(), 0, 3);
+            add(Control::CursorTrackSource, "Track source", channelLabel(cursorTrackChannel()), Kind::Dropdown, 1, 3);
+            FixedString<63> delta = format::time(cursorDeltaSeconds());
+            delta.append(" / ");
+            delta.append(format::voltage(yDelta));
+            info("Delta", delta, 3, 2);
+            break;
+        }
+        case MenuPage::Spectrum:
+            toggle(Control::ShowSpectrum, "Show spectrum", spectrumEnabled(), 0, 0);
+            add(Control::Span, "Span", format::frequency(spectrumSpanHz()), Kind::Value, 0, 1);
+            add(Control::Window, "Window", kWindows[static_cast<std::size_t>(spectrumWindow())], Kind::Dropdown, 1, 1);
+            break;
+        case MenuPage::Math:
+            toggle(Control::MathEnable, "Show math", mathEnabled(), 0, 0);
+            add(Control::MathOperation, "Operation", kMathOperationNames[static_cast<std::size_t>(mathOperation())],
+                Kind::Dropdown, 1, 0);
+            add(Control::MathSourceA, "Source A", channelLabel(mathSourceA()), Kind::Dropdown, 0, 1);
+            add(Control::MathSourceB, "Source B", channelLabel(mathSourceB()), Kind::Dropdown, 1, 1);
+            info("FFT", "1024-point, dBV", 2, 2);
+            break;
+        case MenuPage::Settings: {
+            info("Display mode", "Waveform", 0);
+            add(Control::Language, "Language", settings_.language, Kind::Text, 0, 1);
+            FixedString<63> brightness;
+            brightness.format("%d%%", settings_.brightness);
+            add(Control::Brightness, "Brightness", brightness, Kind::Value, 1, 1);
+            FixedString<63> intensity;
+            intensity.format("%d%%", displaySettings().intensity);
+            FixedString<63> grid;
+            grid.format("%d%%", displaySettings().gridIntensity);
+            FixedString<63> backlight;
+            backlight.format("%d%%", displaySettings().backlight);
+            add(Control::DisplayIntensity, "Waveform intensity", intensity, Kind::Value, 0, 2);
+            add(Control::Persistence, "Persistence", kPersistenceNames[static_cast<std::size_t>(displaySettings().persistence)],
+                Kind::Dropdown, 1, 2);
+            add(Control::GridIntensity, "Grid intensity", grid, Kind::Value, 0, 3);
+            add(Control::TraceStyle, "Trace style", displaySettings().traceStyle == TraceStyle::Dots ? "Dots" : "Vectors",
+                Kind::Dropdown, 1, 3);
+            add(Control::Backlight, "Backlight", backlight, Kind::Value, 0, 4);
+            break;
+        }
+        case MenuPage::SaveRecall: {
+            action(Control::Save, "Save setup", 0, 0);
+            action(Control::Recall, "Recall setup", 1, 0, savedSetups_[static_cast<std::size_t>(settings_.presetSlot)].has_value());
+            FixedString<63> slot;
+            slot.format("%d", settings_.presetSlot + 1);
+            add(Control::PresetSlot, "Preset slot", slot, Kind::Dropdown, 0, 1);
+            break;
+        }
+    }
+    return state;
+}
+
+void ScopeModel::editTile(int index, int steps)
+{
+    if(!menuOpen_) {
+        return;
+    }
+    using Control = TileControl;
+    StaticVector<Control, kDialogTileCapacity> controls;
+    const auto state = buildDialog(&controls);
+    if(index < 0 || static_cast<std::size_t>(index) >= state.tiles.size() || !state.tiles[static_cast<std::size_t>(index)].enabled) {
+        return;
+    }
+    activeTile_ = index;
+    const auto kind = state.tiles[static_cast<std::size_t>(index)].kind;
+    if(kind == TileKind::Text || (kind == TileKind::Value && steps == 0) ||
+       (kind == TileKind::Action && steps != 0) || (kind == TileKind::Toggle && steps != 0 && steps % 2 == 0)) {
+        return;
+    }
+    if(kind == TileKind::Dropdown && steps == 0) {
+        steps = 1;
+    }
+
+    auto& channel = settings_.channels[selectedChannel_];
+    const double delayStep = secondsPerDivision() * 0.1;
+    switch(controls[static_cast<std::size_t>(index)]) {
+        case Control::ShowChannel: toggleChannel(selectedChannel_); break;
+        case Control::Scale: stepScale(steps); break;
+        case Control::Offset: channel.offsetVolts += channel.voltsPerDivision * 0.1 * steps; break;
+        case Control::Position:
+            channel.offsetDivisions = std::clamp(channel.offsetDivisions + 0.25 * steps, -3.5, 3.5);
+            break;
+        case Control::Coupling:
+            channel.coupling = static_cast<Coupling>(cycleIndex(static_cast<int>(channel.coupling), steps, 3));
+            channel.acCoupled = channel.coupling == Coupling::AC;
+            break;
+        case Control::Termination:
+            if(steps % 2 != 0) {
+                channel.terminatedAtFiftyOhms = !channel.terminatedAtFiftyOhms;
+            }
+            break;
+        case Control::Invert: channel.invert = !channel.invert; break;
+        case Control::Skew: channel.skewSeconds += delayStep * steps; break;
+        case Control::Bandwidth:
+            channel.bandwidth = static_cast<Bandwidth>(cycleIndex(static_cast<int>(channel.bandwidth), steps, 3));
+            break;
+        case Control::BandwidthLimit: channel.bandwidthLimit = !channel.bandwidthLimit; break;
+        case Control::ProbeRatio:
+            channel.probeRatioIndex = cycleIndex(channel.probeRatioIndex, steps, static_cast<int>(kProbeRatios.size()));
+            break;
+        case Control::ZeroOffset: channel.offsetVolts = 0.0; break;
+        case Control::Timebase: stepTimebase(steps); break;
+        case Control::HorizontalPosition:
+            settings_.horizontalPosition = std::clamp(horizontalPositionDivisions() + 0.25 * steps, -5.0, 5.0);
+            break;
+        case Control::Delay: settings_.triggerDelay += delayStep * steps; break;
+        case Control::Reference:
+            settings_.horizontalReference = cycleIndex(settings_.horizontalReference, steps,
+                                                       static_cast<int>(kReferences.size()));
+            break;
+        case Control::TriggerSource:
+            settings_.triggerSource = static_cast<std::size_t>(
+                cycleIndex(static_cast<int>(triggerSource()), steps, static_cast<int>(kChannelCount)));
+            break;
+        case Control::Slope:
+            if(steps % 2 != 0) {
+                settings_.triggerRising = !triggerRisingEdge();
+            }
+            break;
+        case Control::Level:
+            settings_.triggerLevel = std::clamp(
+                triggerLevelVolts() + channels()[triggerSource()].voltsPerDivision * 0.1 * steps, -2.0, 2.0);
+            break;
+        case Control::Mode: {
+            const auto captureMode = static_cast<CaptureMode>(
+                cycleIndex(static_cast<int>(this->captureMode()), steps, kCaptureModeCount));
+            if(captureMode != this->captureMode()) {
+                setCaptureMode(captureMode);
+            }
+            break;
+        }
+        case Control::Holdoff: settings_.triggerHoldoff = std::max(0.0, settings_.triggerHoldoff + delayStep * steps); break;
+        case Control::Run: toggleRunning(); break;
+        case Control::History: changeHistory(steps); break;
+        case Control::MeasureFrequency:
+        case Control::MeasurePeakToPeak:
+        case Control::MeasureRms:
+        case Control::MeasureMean: {
+            const auto measurement = static_cast<std::size_t>(
+                static_cast<int>(controls[static_cast<std::size_t>(index)]) - static_cast<int>(Control::MeasureFrequency));
+            settings_.measurementEnabled[measurement] = !measurementEnabled(measurement);
+            break;
+        }
+        case Control::AddMeasurement:
+            addMeasurementItem(settings_.measurementSource, settings_.measurementType);
+            break;
+        case Control::ShowCursor: toggleAnalysis(AnalysisKind::Cursors); break;
+        case Control::CursorX1:
+        case Control::CursorX2: {
+            auto& cursor = settings_.cursorX[controls[static_cast<std::size_t>(index)] == Control::CursorX2 ? 1U : 0U];
+            cursor = std::clamp(cursor + 0.01 * steps, 0.02, 0.98);
+            break;
+        }
+        case Control::CursorY1:
+        case Control::CursorY2: {
+            auto& cursor = settings_.cursorY[controls[static_cast<std::size_t>(index)] == Control::CursorY2 ? 1U : 0U];
+            cursor += channel.voltsPerDivision * 0.1 * steps;
+            break;
+        }
+        case Control::ShowSpectrum: toggleAnalysis(AnalysisKind::Spectrum); break;
+        case Control::Span: stepSpectrumSpan(steps); break;
+        case Control::Window:
+            settings_.spectrumWindow = static_cast<SpectrumWindow>(
+                cycleIndex(static_cast<int>(spectrumWindow()), steps, static_cast<int>(kWindows.size())));
+            break;
+        case Control::Brightness:
+            settings_.brightness += std::clamp(steps, -settings_.brightness, 100 - settings_.brightness);
+            break;
+        case Control::Save:
+            savedSetups_[static_cast<std::size_t>(settings_.presetSlot)] = settings_;
+            markRevisionChanged();
+            break;
+        case Control::Recall: settings_ = *savedSetups_[static_cast<std::size_t>(settings_.presetSlot)]; break;
+        case Control::PresetSlot:
+            settings_.presetSlot = cycleIndex(settings_.presetSlot, steps,
+                                               static_cast<int>(savedSetups_.size()));
+            break;
+        case Control::AcquisitionMode:
+            setAcquisitionMode(static_cast<AcquisitionMode>(cycleIndex(
+                static_cast<int>(acquisitionMode()), steps, static_cast<int>(kAcquisitionModeNames.size()))),
+                averageCount());
+            break;
+        case Control::AverageCount:
+            setAcquisitionMode(acquisitionMode(), static_cast<std::size_t>(std::clamp(
+                static_cast<int>(averageCount()) + steps, 2, 64)));
+            break;
+        case Control::TriggerType:
+            configureTrigger(static_cast<TriggerType>(cycleIndex(static_cast<int>(triggerType()), steps, 2)),
+                triggerSlope(), pulseCondition(), pulseWidthSeconds(), triggerNoiseReject());
+            break;
+        case Control::TriggerSlope:
+            configureTrigger(triggerType(), static_cast<TriggerSlope>(cycleIndex(
+                static_cast<int>(triggerSlope()), steps, 3)), pulseCondition(), pulseWidthSeconds(), triggerNoiseReject());
+            break;
+        case Control::PulseCondition:
+            configureTrigger(triggerType(), triggerSlope(), static_cast<PulseCondition>(cycleIndex(
+                static_cast<int>(pulseCondition()), steps, 3)), pulseWidthSeconds(), triggerNoiseReject());
+            break;
+        case Control::PulseWidth:
+            configureTrigger(triggerType(), triggerSlope(), pulseCondition(),
+                pulseWidthSeconds() + secondsPerDivision() * 0.1 * steps, triggerNoiseReject());
+            break;
+        case Control::NoiseReject:
+            configureTrigger(triggerType(), triggerSlope(), pulseCondition(), pulseWidthSeconds(), !triggerNoiseReject());
+            break;
+        case Control::MeasurementSource:
+            settings_.measurementSource = static_cast<std::size_t>(cycleIndex(
+                static_cast<int>(settings_.measurementSource), steps, static_cast<int>(kChannelCount)));
+            break;
+        case Control::MeasurementType:
+            settings_.measurementType = static_cast<MeasurementType>(cycleIndex(
+                static_cast<int>(settings_.measurementType), steps, 12));
+            break;
+        case Control::CursorTrack: setCursorTracking(!cursorTracksWaveform(), cursorTrackChannel()); break;
+        case Control::CursorTrackSource:
+            setCursorTracking(cursorTracksWaveform(), static_cast<std::size_t>(cycleIndex(
+                static_cast<int>(cursorTrackChannel()), steps, static_cast<int>(kChannelCount))));
+            break;
+        case Control::MathEnable: configureMath(!mathEnabled(), mathOperation(), mathSourceA(), mathSourceB()); break;
+        case Control::MathOperation:
+            configureMath(mathEnabled(), static_cast<MathOperation>(cycleIndex(
+                static_cast<int>(mathOperation()), steps, static_cast<int>(kMathOperationNames.size()))),
+                mathSourceA(), mathSourceB());
+            break;
+        case Control::MathSourceA:
+            configureMath(mathEnabled(), mathOperation(), static_cast<std::size_t>(cycleIndex(
+                static_cast<int>(mathSourceA()), steps, static_cast<int>(kChannelCount))), mathSourceB());
+            break;
+        case Control::MathSourceB:
+            configureMath(mathEnabled(), mathOperation(), mathSourceA(), static_cast<std::size_t>(cycleIndex(
+                static_cast<int>(mathSourceB()), steps, static_cast<int>(kChannelCount))));
+            break;
+        case Control::DisplayIntensity:
+            settings_.display.intensity = std::clamp(settings_.display.intensity + steps, 0, 100);
+            break;
+        case Control::Persistence:
+            settings_.display.persistence = static_cast<PersistenceMode>(cycleIndex(
+                static_cast<int>(settings_.display.persistence), steps, static_cast<int>(kPersistenceNames.size())));
+            break;
+        case Control::GridIntensity:
+            settings_.display.gridIntensity = std::clamp(settings_.display.gridIntensity + steps, 0, 100);
+            break;
+        case Control::TraceStyle:
+            settings_.display.traceStyle = settings_.display.traceStyle == TraceStyle::Dots ? TraceStyle::Vectors : TraceStyle::Dots;
+            break;
+        case Control::Backlight:
+            settings_.display.backlight = std::clamp(settings_.display.backlight + steps, 0, 100);
+            break;
+        case Control::ZoomEnable:
+            settings_.zoom.active = !settings_.zoom.active;
+            break;
+        case Control::ZoomWindow:
+            setZoomWindow(zoomState().centerFraction, zoomState().widthFraction + 0.01 * steps);
+            break;
+        case Control::ZoomTimebase:
+            setZoomTimebaseIndex(std::clamp(settings_.zoomTimebaseIndex + steps, 0,
+                                            static_cast<int>(kTimebaseCount - 1)));
+            break;
+        case Control::None:
+        case Control::Label:
+        case Control::Language:
+            break;
+    }
+}
+
+void ScopeModel::knobTurn(int steps)
+{
+    if(steps == 0) {
+        return;
+    }
+    auto previous = settings_;
+    if(menuOpen_) {
+        editTile(activeTile_, steps);
+    }
+    else {
+        stepScale(steps);
+    }
+    commit(std::move(previous));
+}
+
+void ScopeModel::setTileText(int index, std::string_view value)
+{
+    if(!menuOpen_) {
+        return;
+    }
+    StaticVector<TileControl, kDialogTileCapacity> controls;
+    buildDialog(&controls);
+    if(index < 0 || static_cast<std::size_t>(index) >= controls.size()) {
+        return;
+    }
+    auto previous = settings_;
+    switch(controls[static_cast<std::size_t>(index)]) {
+        case TileControl::Label: settings_.channels[selectedChannel_].label = value; break;
+        case TileControl::Language: settings_.language = value; break;
+        default: return;
+    }
+    commit(std::move(previous));
+}
+
+} // namespace freescope

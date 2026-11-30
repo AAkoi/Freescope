@@ -1,0 +1,103 @@
+#include "scope_view.hpp"
+
+#include <string>
+
+#include "ui_draw.hpp"
+
+namespace freescope {
+using namespace ui;
+
+namespace {
+
+constexpr int kRow1 = kStatusHeaderH + 6;
+constexpr int kRow2 = kStatusHeaderH + 32;
+
+/* Draws a cell: title strip, body and a seam on the right edge. */
+void drawCell(lv_layer_t* layer, int x, int width, const char* title)
+{
+    fillRect(layer, x, 0, x + width - 1, kStatusHeaderH - 1, slateSteel());
+    fillRect(layer, x, kStatusHeaderH, x + width - 1, kToolbarH - 1, deepSlate());
+    fillRect(layer, x + width - 1, 0, x + width - 1, kToolbarH - 1, hex(0x232C32));
+    drawText(layer, title, x, 1, width, font(FontSize::Tiny), textPrimary(), LV_TEXT_ALIGN_CENTER);
+}
+
+void drawSlope(lv_layer_t* layer, int x, int y, bool rising, lv_color_t color)
+{
+    const int top = y + 2;
+    const int bottom = y + 16;
+    if(rising) {
+        drawLine(layer, x, bottom, x + 6, bottom, color, 2);
+        drawLine(layer, x + 6, bottom, x + 12, top, color, 2);
+        drawLine(layer, x + 12, top, x + 20, top, color, 2);
+    }
+    else {
+        drawLine(layer, x, top, x + 6, top, color, 2);
+        drawLine(layer, x + 6, top, x + 12, bottom, color, 2);
+        drawLine(layer, x + 12, bottom, x + 20, bottom, color, 2);
+    }
+}
+
+} // namespace
+
+void ScopeView::drawStatus(lv_layer_t* layer)
+{
+    const auto& s = model_.statusHeader();
+    const lv_font_t* value = font(FontSize::Small);
+    const lv_font_t* tiny = font(FontSize::Tiny);
+    const lv_color_t ink = textPrimary();
+    const int ox = kStatusX;
+    int x = ox;
+
+    /* Trigger */
+    drawCell(layer, x, 330, "Trigger");
+    const lv_color_t chip = channelColor(s.triggerChannel);
+    fillRect(layer, x + 10, kRow1 + 1, x + 38, kRow1 + 21, chip);
+    drawText(layer, "C" + std::to_string(s.triggerChannel + 1), x + 10, kRow1 + 2, 29, tiny,
+             hex(0x000000), LV_TEXT_ALIGN_CENTER);
+    drawText(layer, s.triggerType, x + 52, kRow1, 70, value, ink);
+    drawText(layer, s.triggerLevel, x + 130, kRow1, 90, value, ink, LV_TEXT_ALIGN_RIGHT);
+    drawText(layer, s.triggerMode, x + 236, kRow1, 84, value, ink, LV_TEXT_ALIGN_RIGHT);
+    drawSlope(layer, x + 14, kRow2 + 2, s.triggerRising, textSecondary());
+    drawText(layer, s.triggerState, x + 236, kRow2, 84, value, ink, LV_TEXT_ALIGN_RIGHT);
+    x += 330;
+
+    /* Horizontal */
+    drawCell(layer, x, 170, "Horizontal");
+    drawText(layer, s.timePerDiv, x, kRow1, 170, value, ink, LV_TEXT_ALIGN_CENTER);
+    drawText(layer, s.horizontalPos, x, kRow2, 170, value, ink, LV_TEXT_ALIGN_CENTER);
+    x += 170;
+
+    /* Acquisition */
+    drawCell(layer, x, 330, "Acquisition");
+    drawText(layer, s.sampleRate, x + 14, kRow1, 150, value, ink);
+    drawText(layer, s.acquisitionMode, x + 180, kRow1, 136, value, ink, LV_TEXT_ALIGN_RIGHT);
+    drawText(layer, s.recordLength, x + 14, kRow2, 150, value, ink);
+    drawText(layer, s.history, x + 180, kRow2, 136, value, ink, LV_TEXT_ALIGN_RIGHT);
+    x += 330;
+
+    /* Info */
+    drawCell(layer, x, 100, "Info");
+    drawIcon(layer, Icon::Bell, x + 44, kRow1 + 22, textSecondary(), 0.9);
+    if(s.notificationCount > 0) {
+        fillRect(layer, x + 58, kRow1 + 2, x + 80, kRow1 + 22, accent());
+        drawText(layer, std::to_string(s.notificationCount), x + 58, kRow1 + 2, 23, tiny, ink,
+                 LV_TEXT_ALIGN_CENTER);
+    }
+    x += 100;
+
+    /* Date and time */
+    drawCell(layer, x, 130, "");
+    drawText(layer, s.date, x, kRow1 - 2, 130, tiny, ink, LV_TEXT_ALIGN_CENTER);
+    drawText(layer, s.time, x, kRow2 - 4, 130, value, ink, LV_TEXT_ALIGN_CENTER);
+    x += 130;
+
+    /* Freescope mark */
+    fillRect(layer, x, 0, ox + 1139, kToolbarH - 1, slateSteel());
+    drawLine(layer, x + 18, 54, x + 28, 54, ink, 3);
+    drawLine(layer, x + 28, 54, x + 36, 24, ink, 3);
+    drawLine(layer, x + 36, 24, x + 46, 62, ink, 3);
+    drawLine(layer, x + 46, 62, x + 54, 40, ink, 3);
+    drawLine(layer, x + 54, 40, x + 62, 40, ink, 3);
+}
+
+} // namespace freescope

@@ -1,0 +1,85 @@
+cmake_minimum_required(VERSION 3.20)
+project(FreescopeSimulator LANGUAGES C CXX)
+
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+include(FetchContent)
+
+set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+set(SDL_STATIC ON CACHE BOOL "" FORCE)
+set(SDL_TEST OFF CACHE BOOL "" FORCE)
+set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    SDL2
+    URL https://codeload.github.com/libsdl-org/SDL/zip/refs/tags/release-2.30.12
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_MakeAvailable(SDL2)
+
+set(LV_BUILD_CONF_DIR "${CMAKE_CURRENT_SOURCE_DIR}" CACHE PATH "" FORCE)
+set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "" FORCE)
+set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(CONFIG_LV_USE_THORVG_INTERNAL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    lvgl
+    URL https://codeload.github.com/lvgl/lvgl/zip/refs/tags/v9.3.0
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_MakeAvailable(lvgl)
+
+target_link_libraries(lvgl PUBLIC SDL2::SDL2-static)
+
+set(FONT_DATA_CPP "${CMAKE_CURRENT_BINARY_DIR}/font_data.cpp")
+set(FONT_DATA_CONTENT "#include \"font_data.hpp\"\n\nnamespace freescope::ui {\n")
+string(REPEAT "[0-9a-f][0-9a-f]" 16 font_row_pattern)
+foreach(weight IN ITEMS Regular Medium)
+    set(font_file "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/BarlowSemiCondensed-${weight}.ttf")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${font_file}")
+    if(EXISTS "${font_file}")
+        file(READ "${font_file}" font_hex HEX)
+    else()
+        set(font_hex "")
+        message(WARNING "Missing ${font_file}. This face will use the LVGL built-in font.")
+    endif()
+    if(font_hex)
+        string(REGEX REPLACE "(${font_row_pattern})" "\\1\n" font_rows "${font_hex}")
+        string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," font_bytes "${font_rows}")
+        string(APPEND FONT_DATA_CONTENT "static const std::uint8_t ${weight}[] = {\n${font_bytes}\n};\nconst EmbeddedFont barlow${weight}{${weight}, sizeof(${weight})};\n")
+    else()
+        string(APPEND FONT_DATA_CONTENT "const EmbeddedFont barlow${weight}{nullptr, 0};\n")
+    endif()
+endforeach()
+string(APPEND FONT_DATA_CONTENT "} // namespace freescope::ui\n")
+file(GENERATE OUTPUT "${FONT_DATA_CPP}" CONTENT "${FONT_DATA_CONTENT}")
+
+file(GLOB FREESCOPE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
+add_executable(freescope_simulator ${FREESCOPE_SOURCES} "${FONT_DATA_CPP}")
+target_include_directories(freescope_simulator PRIVATE src)
+target_link_libraries(freescope_simulator PRIVATE lvgl::lvgl SDL2::SDL2-static)
+if(WIN32)
+    target_link_libraries(freescope_simulator PRIVATE dwmapi psapi)
+endif()
+
+if(MSVC)
+    target_compile_options(freescope_simulator PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(freescope_simulator PRIVATE -Wall -Wextra -Wpedantic)
+    file(GLOB FREESCOPE_PORTABLE CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/scope_model.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/scope_dialog.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/scope_format.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/core_*.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/waveform_*.cpp")
+    set_source_files_properties(${FREESCOPE_PORTABLE} PROPERTIES COMPILE_OPTIONS
+        "-fno-exceptions;-fno-rtti;-Wconversion;-Wdouble-promotion;-Wshadow")
+endif()
+
+add_custom_command(TARGET freescope_simulator POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/OFL.txt"
+            "$<TARGET_FILE_DIR:freescope_simulator>/Barlow-OFL.txt"
+)

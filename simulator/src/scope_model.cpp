@@ -1,0 +1,1529 @@
+#include "scope_model.hpp"
+
+#include "core_fft.hpp"
+#include "scope_format.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <ctime>
+#include <limits>
+#include <tuple>
+
+namespace freescope {
+namespace {
+
+constexpr std::array<double, 9> kVoltsPerDivision{
+    0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0,
+};
+constexpr std::array<double, 12> kSecondsPerDivision{
+    20e-9, 50e-9, 100e-9, 200e-9, 500e-9, 1e-6,
+    2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 100e-6,
+};
+constexpr std::array<double, 7> kSimulationSpectrumSpansHz{
+    100e3, 200e3, 500e3, 1e6, 2e6, 5e6, 10e6,
+};
+constexpr double kSimulationSamplesPerDivision = 250;
+constexpr double kSimulationRecordLength = 2500;
+constexpr std::string_view kSimulationBandwidth20MHz = "20 MHz";
+constexpr std::string_view kSimulationBandwidth200MHz = "200 MHz";
+constexpr double kSimulationPulseDuty = 0.22;
+constexpr double kSimulationPulseLow = -0.25;
+constexpr double kSimulationDriftRate = 0.37e-6;
+constexpr double kSimulationCommonPeriod = 4e-6;
+constexpr int kHorizontalDivisions = 10;
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kTau = 2.0 * kPi;
+
+constexpr std::array<std::pair<MenuPage, std::string_view>, 10> kPages{{
+    {MenuPage::Vertical, "Vertical"}, {MenuPage::Horizontal, "Horizontal"},
+    {MenuPage::Trigger, "Trigger"}, {MenuPage::Acquisition, "Acquisition"},
+    {MenuPage::Measurement, "Measurement"}, {MenuPage::Cursor, "Cursor"},
+    {MenuPage::Spectrum, "Spectrum"}, {MenuPage::Math, "Math"},
+    {MenuPage::Settings, "Settings"}, {MenuPage::SaveRecall, "Save/Recall"},
+}};
+
+} // namespace
+
+std::string_view ScopeModel::pageName(MenuPage page)
+{
+    const auto item = std::find_if(kPages.begin(), kPages.end(), [page](const auto& entry) {
+        return entry.first == page;
+    });
+    return item == kPages.end() ? std::string_view{} : item->second;
+}
+
+std::string_view ScopeModel::modeName(CaptureMode mode)
+{
+    switch(mode) {
+        case CaptureMode::Auto: return "Auto";
+        case CaptureMode::Normal: return "Normal";
+        case CaptureMode::Single: return "Single";
+    }
+    return {};
+}
+
+namespace {
+
+double waveMean(Waveform waveform)
+{
+    return waveform == Waveform::Pulse ?
+        kSimulationPulseDuty + (1.0 - kSimulationPulseDuty) * kSimulationPulseLow : 0.0;
+}
+
+double waveSample(Waveform waveform, double cycles)
+{
+    switch(waveform) {
+        case Waveform::Sine: return std::sin(kTau * cycles);
+        case Waveform::Square: return cycles < 0.5 ? 1.0 : -1.0;
+        case Waveform::Triangle: return (2.0 / kPi) * std::asin(std::sin(kTau * cycles));
+        case Waveform::Pulse: return cycles < kSimulationPulseDuty ? 1.0 : kSimulationPulseLow;
+    }
+    return 0.0;
+}
+
+double unitCycle(double cycles)
+{
+    return cycles - std::floor(cycles);
+}
+
+std::uint32_t channelBit(std::size_t ch)
+{
+    return std::uint32_t{1} << ch;
+}
+
+int boundedStep(int index, int steps, int count)
+{
+    return index + std::clamp(steps, -index, count - 1 - index);
+}
+
+std::string_view measurementTypeName(MeasurementType type)
+{
+    constexpr std::array<std::string_view, 12> names{
+        "Frequency", "Period", "Peak-to-peak", "Maximum", "Minimum", "Amplitude", "RMS", "Mean",
+        "Rise time", "Fall time", "Duty cycle", "Pulse width",
+    };
+    return names[static_cast<std::size_t>(type)];
+}
+
+FixedString<63> formatMeasurementValue(MeasurementType type, double value)
+{
+    switch(type) {
+        case MeasurementType::Frequency: return format::frequency(value);
+        case MeasurementType::Period:
+        case MeasurementType::RiseTime:
+        case MeasurementType::FallTime:
+        case MeasurementType::PulseWidth: return format::time(value);
+        case MeasurementType::DutyCycle: {
+            FixedString<63> output;
+            output.format("%.3f%%", value * 100.0);
+            return output;
+        }
+        case MeasurementType::PeakToPeak:
+        case MeasurementType::Maximum:
+        case MeasurementType::Minimum:
+        case MeasurementType::Amplitude:
+        case MeasurementType::Rms:
+        case MeasurementType::Mean: return format::voltage(value);
+    }
+    return {};
+}
+
+} // namespace
+
+bool ChannelState::operator==(const ChannelState& other) const
+{
+    return std::tie(name, color.red, color.green, color.blue, waveform, voltsPerDivision,
+                    offsetDivisions, peakToPeakVolts, frequencyHz, phaseRadians, scaleIndex,
+                    probeRatioIndex, enabled, acCoupled, terminatedAtFiftyOhms, bandwidthLimit,
+                    offsetVolts, invert, label, skewSeconds, coupling, bandwidth) ==
+        std::tie(other.name, other.color.red, other.color.green, other.color.blue, other.waveform,
+                 other.voltsPerDivision, other.offsetDivisions, other.peakToPeakVolts,
+                 other.frequencyHz, other.phaseRadians, other.scaleIndex, other.probeRatioIndex,
+                 other.enabled, other.acCoupled, other.terminatedAtFiftyOhms, other.bandwidthLimit,
+                 other.offsetVolts, other.invert, other.label, other.skewSeconds, other.coupling,
+                 other.bandwidth);
+}
+
+bool MeasurementResult::operator==(const MeasurementResult& other) const
+{
+    return std::tie(source, type, current, mean, minimum, maximum, standardDeviation, count, valid,
+                    sumSquaredDelta) ==
+        std::tie(other.source, other.type, other.current, other.mean, other.minimum, other.maximum,
+                 other.standardDeviation, other.count, other.valid, other.sumSquaredDelta);
+}
+
+bool DisplaySettingsState::operator==(const DisplaySettingsState& other) const
+{
+    return std::tie(intensity, persistence, gridIntensity, traceStyle, backlight) ==
+        std::tie(other.intensity, other.persistence, other.gridIntensity, other.traceStyle, other.backlight);
+}
+
+bool ScopeModel::AnalysisObject::operator==(const AnalysisObject& other) const
+{
+    return kind == other.kind && index == other.index;
+}
+
+ScopeModel::Settings::Settings()
+    : channels{{
+          {"CH1", {244, 216, 52}, Waveform::Sine, 0.1, 0.0, 0.8, 1.0e6, 0.0, 3, 0,
+           true, false, true, false, 0.0, false, {}, 0.0, Coupling::DC, Bandwidth::Full},
+          {"CH2", {63, 218, 113}, Waveform::Sine, 0.2, 0.0, 1.2, 0.75e6, 0.7, 4, 0,
+           true, false, true, false, 0.0, false, {}, 0.0, Coupling::DC, Bandwidth::Full},
+          {"CH3", {255, 139, 52}, Waveform::Pulse, 0.05, 0.0, 0.5, 0.5e6, 1.4, 2, 0,
+           true, false, false, false, 0.0, false, {}, 0.0, Coupling::DC, Bandwidth::Full},
+          {"CH4", {57, 195, 225}, Waveform::Pulse, 0.2, -1.35, 0.6, 0.25e6, 2.1, 4, 0,
+           false, false, false, false, 0.0, false, {}, 0.0, Coupling::DC, Bandwidth::Full},
+      }}
+{
+    zoom.secondsPerDivision = kSecondsPerDivision[static_cast<std::size_t>(zoomTimebaseIndex)];
+    DiagramSetState initial;
+    initial.name = "Diagram Set";
+    initial.masks.push_back(2U);
+    initial.masks.push_back(4U);
+    initial.masks.push_back(1U);
+    diagramSets.push_back(initial);
+    diagramArrangements.push_back(DiagramArrangement::Auto);
+}
+
+bool ScopeModel::Settings::operator==(const Settings& other) const
+{
+    return
+        std::tie(channels, captureMode, running, triggerSource, triggerRising, triggerLevel,
+                 triggerDelay, triggerHoldoff, timebaseIndex, horizontalPosition, horizontalReference,
+                 cursorX, cursorY, spectrumSpanIndex, spectrumWindow, measurementEnabled,
+                 zoom.active, zoom.centerFraction, zoom.widthFraction, zoom.secondsPerDivision, diagramSets,
+                 diagramArrangements,
+                 activeDiagramSet, nextDiagramSetNumber, analysis, language, brightness, presetSlot,
+                 historyFrame, acquisitionMode, averageCount, triggerType, triggerSlope, pulseCondition,
+                 pulseWidthSeconds, triggerNoiseReject, measurementResults, measurementSource,
+                 measurementType, cursorTrackWaveform, cursorTrackChannel, mathEnabled, mathOperation,
+                 mathSourceA, mathSourceB, zoomTimebaseIndex, display) ==
+        std::tie(other.channels, other.captureMode, other.running, other.triggerSource,
+                 other.triggerRising, other.triggerLevel, other.triggerDelay, other.triggerHoldoff,
+                 other.timebaseIndex, other.horizontalPosition, other.horizontalReference,
+                 other.cursorX, other.cursorY, other.spectrumSpanIndex, other.spectrumWindow,
+                 other.measurementEnabled, other.zoom.active, other.zoom.centerFraction,
+                 other.zoom.widthFraction, other.zoom.secondsPerDivision, other.diagramSets,
+                 other.diagramArrangements, other.activeDiagramSet,
+                 other.nextDiagramSetNumber, other.analysis, other.language, other.brightness,
+                 other.presetSlot, other.historyFrame, other.acquisitionMode, other.averageCount,
+                 other.triggerType, other.triggerSlope, other.pulseCondition, other.pulseWidthSeconds,
+                 other.triggerNoiseReject, other.measurementResults, other.measurementSource,
+                 other.measurementType, other.cursorTrackWaveform, other.cursorTrackChannel,
+                 other.mathEnabled, other.mathOperation, other.mathSourceA, other.mathSourceB,
+                 other.zoomTimebaseIndex, other.display);
+}
+
+ScopeModel::ScopeModel()
+{
+    resetAcquisition();
+}
+
+const std::array<ChannelState, kChannelCount>& ScopeModel::channels() const { return settings_.channels; }
+const ChannelState& ScopeModel::selectedChannel() const { return channels()[selectedChannel_]; }
+std::size_t ScopeModel::selectedChannelIndex() const { return selectedChannel_; }
+MenuPage ScopeModel::page() const { return page_; }
+CaptureMode ScopeModel::captureMode() const { return settings_.captureMode; }
+bool ScopeModel::isRunning() const { return settings_.running; }
+std::size_t ScopeModel::triggerSource() const { return settings_.triggerSource; }
+bool ScopeModel::triggerRisingEdge() const { return settings_.triggerSlope != TriggerSlope::Falling; }
+double ScopeModel::triggerLevelVolts() const { return settings_.triggerLevel; }
+double ScopeModel::triggerDelaySeconds() const { return settings_.triggerDelay; }
+double ScopeModel::secondsPerDivision() const { return kSecondsPerDivision[settings_.timebaseIndex]; }
+double ScopeModel::horizontalPositionDivisions() const { return settings_.horizontalPosition; }
+bool ScopeModel::cursorsEnabled() const { return hasAnalysis(AnalysisKind::Cursors); }
+double ScopeModel::cursorOneFraction() const { return settings_.cursorX[0]; }
+double ScopeModel::cursorTwoFraction() const { return settings_.cursorX[1]; }
+double ScopeModel::cursorYVolts(int which) const
+{
+    const std::size_t index = which == 1 ? 1U : 0U;
+    return settings_.cursorTrackWaveform ?
+        sampleVoltage(settings_.cursorTrackChannel, screenTime(settings_.cursorX[index])) : settings_.cursorY[index];
+}
+bool ScopeModel::spectrumEnabled() const { return hasAnalysis(AnalysisKind::Spectrum); }
+double ScopeModel::spectrumSpanHz() const { return kSimulationSpectrumSpansHz[settings_.spectrumSpanIndex]; }
+SpectrumWindow ScopeModel::spectrumWindow() const { return settings_.spectrumWindow; }
+std::uint64_t ScopeModel::historyIndex() const { return currentTrace().index; }
+MeasurementValues ScopeModel::measurements() const { return measurements(selectedChannel_); }
+bool ScopeModel::measurementEnabled(std::size_t index) const
+{
+    return index < settings_.measurementEnabled.size() && settings_.measurementEnabled[index];
+}
+AcquisitionMode ScopeModel::acquisitionMode() const { return settings_.acquisitionMode; }
+std::size_t ScopeModel::averageCount() const { return settings_.averageCount; }
+TriggerType ScopeModel::triggerType() const { return settings_.triggerType; }
+TriggerSlope ScopeModel::triggerSlope() const { return settings_.triggerSlope; }
+PulseCondition ScopeModel::pulseCondition() const { return settings_.pulseCondition; }
+double ScopeModel::pulseWidthSeconds() const { return settings_.pulseWidthSeconds; }
+bool ScopeModel::triggerNoiseReject() const { return settings_.triggerNoiseReject; }
+const StaticVector<MeasurementResult, kMeasurementCapacity>& ScopeModel::measurementResults() const
+{
+    return settings_.measurementResults;
+}
+bool ScopeModel::cursorTracksWaveform() const { return settings_.cursorTrackWaveform; }
+std::size_t ScopeModel::cursorTrackChannel() const { return settings_.cursorTrackChannel; }
+bool ScopeModel::mathEnabled() const { return settings_.mathEnabled; }
+MathOperation ScopeModel::mathOperation() const { return settings_.mathOperation; }
+std::size_t ScopeModel::mathSourceA() const { return settings_.mathSourceA; }
+std::size_t ScopeModel::mathSourceB() const { return settings_.mathSourceB; }
+double ScopeModel::zoomSecondsPerDivision() const
+{
+    return kSecondsPerDivision[static_cast<std::size_t>(settings_.zoomTimebaseIndex)];
+}
+double ScopeModel::zoomScreenTime(double fraction) const
+{
+    const double center = screenTime(settings_.zoom.centerFraction);
+    return center + (fraction * kHorizontalDivisions - kHorizontalDivisions / 2) * zoomSecondsPerDivision();
+}
+const DisplaySettingsState& ScopeModel::displaySettings() const { return settings_.display; }
+const StaticVector<DiagramSetState, kDiagramSetCapacity>& ScopeModel::diagramSets() const
+{
+    return settings_.diagramSets;
+}
+std::size_t ScopeModel::activeDiagramSet() const { return settings_.activeDiagramSet; }
+bool ScopeModel::menuOpen() const { return menuOpen_; }
+const ZoomState& ScopeModel::zoomState() const { return settings_.zoom; }
+
+double ScopeModel::screenTime(double fraction) const
+{
+    return ((fraction * kHorizontalDivisions - kHorizontalDivisions / 2) +
+            horizontalPositionDivisions()) * secondsPerDivision() + triggerDelaySeconds();
+}
+
+double ScopeModel::sampleVoltage(std::size_t ch, double t) const
+{
+    if(ch >= kTraceCount || !std::isfinite(t)) {
+        return 0.0;
+    }
+    if(ch == kChannelCount) {
+        if(!mathEnabled() || mathOperation() == MathOperation::Fft) {
+            return 0.0;
+        }
+        const double first = sampleAnalogVoltage(mathSourceA(), t);
+        const double second = sampleAnalogVoltage(mathSourceB(), t);
+        switch(mathOperation()) {
+            case MathOperation::Add: return first + second;
+            case MathOperation::Subtract: return first - second;
+            case MathOperation::Multiply: return first * second;
+            case MathOperation::Invert: return -first;
+            case MathOperation::Fft: return 0.0;
+        }
+    }
+    double voltage = sampleAnalogVoltage(ch, t);
+    if(acquisitionMode() == AcquisitionMode::PeakDetect && channels()[ch].waveform == Waveform::Pulse) {
+        const double sampleInterval = secondsPerDivision() / kSimulationSamplesPerDivision;
+        const double halfInterval = sampleInterval * 0.5;
+        for(int sample = -2; sample <= 2; ++sample) {
+            const double candidate = sampleAnalogVoltage(ch, t + static_cast<double>(sample) * halfInterval);
+            if(std::abs(candidate) > std::abs(voltage)) {
+                voltage = candidate;
+            }
+        }
+    }
+    return voltage;
+}
+
+double ScopeModel::sampleAnalogVoltage(std::size_t ch, double t) const
+{
+    if(ch >= kChannelCount || !std::isfinite(t)) {
+        return 0.0;
+    }
+    const auto& channel = channels()[ch];
+    const auto& trace = currentTrace();
+    const auto coupling = trace.coupling[ch];
+    if(coupling == Coupling::GND) {
+        return 0.0;
+    }
+    const double cycles = unitCycle((t + trace.time - trace.skew[ch]) * channel.frequencyHz +
+                                    channel.phaseRadians / kTau);
+    const double dc = coupling == Coupling::AC ? waveMean(channel.waveform) : 0.0;
+    const double signal = (waveSample(channel.waveform, cycles) - dc) * channel.peakToPeakVolts * 0.5;
+    double noise = channel.peakToPeakVolts * 0.005 *
+        (std::sin(kTau * 1.37e6 * (t + trace.time) + static_cast<double>(ch)) +
+         0.5 * std::sin(kTau * 2.91e6 * (t + trace.time) + static_cast<double>(ch) * 0.37));
+    if(acquisitionMode() == AcquisitionMode::HighRes) {
+        noise *= 0.25;
+    }
+    else if(acquisitionMode() == AcquisitionMode::Average) {
+        noise /= std::sqrt(static_cast<double>(averageCount()));
+    }
+    return signal + noise;
+}
+
+double ScopeModel::displayDivisions(std::size_t ch, double volts) const
+{
+    if(ch >= kChannelCount) {
+        return 0.0;
+    }
+    const auto& channel = channels()[ch];
+    const double sign = channel.invert ? -1.0 : 1.0;
+    return (volts + channel.offsetVolts) / channel.voltsPerDivision * sign + channel.offsetDivisions;
+}
+
+FixedString<63> ScopeModel::verticalTickLabel(std::size_t ch, int divisionsFromCenter) const
+{
+    if(ch >= kChannelCount) {
+        return {};
+    }
+    const auto& channel = channels()[ch];
+    const double sign = channel.invert ? -1.0 : 1.0;
+    return format::voltage((divisionsFromCenter - channel.offsetDivisions) *
+                           channel.voltsPerDivision * sign - channel.offsetVolts);
+}
+
+FixedString<63> ScopeModel::horizontalTickLabel(int tick) const
+{
+    return format::time(screenTime(static_cast<double>(tick) / kHorizontalDivisions));
+}
+
+std::optional<double> ScopeModel::triggerTime() const
+{
+    const auto& source = channels()[triggerSource()];
+    if(source.coupling == Coupling::GND) {
+        return std::nullopt;
+    }
+    if(settings_.triggerNoiseReject && source.peakToPeakVolts < 0.02) {
+        return std::nullopt;
+    }
+    if(settings_.triggerType == TriggerType::PulseWidth) {
+        if(source.waveform != Waveform::Pulse && source.waveform != Waveform::Square) {
+            return std::nullopt;
+        }
+        const double duty = source.waveform == Waveform::Pulse ? kSimulationPulseDuty : 0.5;
+        const double measuredWidth = duty / source.frequencyHz;
+        const double tolerance = std::max(1e-9, settings_.pulseWidthSeconds * 0.01);
+        bool matched = false;
+        switch(settings_.pulseCondition) {
+            case PulseCondition::Less: matched = measuredWidth < settings_.pulseWidthSeconds; break;
+            case PulseCondition::Greater: matched = measuredWidth > settings_.pulseWidthSeconds; break;
+            case PulseCondition::Equal: matched = std::abs(measuredWidth - settings_.pulseWidthSeconds) <= tolerance; break;
+        }
+        if(!matched) {
+            return std::nullopt;
+        }
+    }
+    const double dc = source.coupling == Coupling::AC ? waveMean(source.waveform) : 0.0;
+    const double level = triggerLevelVolts() / (source.peakToPeakVolts * 0.5) + dc;
+    double crossing;
+    switch(source.waveform) {
+        case Waveform::Sine:
+        case Waveform::Triangle:
+            if(level <= -1.0 || level >= 1.0) {
+                return std::nullopt;
+            }
+            crossing = source.waveform == Waveform::Sine ? std::asin(level) / kTau : level / 4.0;
+            if(triggerSlope() == TriggerSlope::Falling) {
+                crossing = 0.5 - crossing;
+            }
+            break;
+        case Waveform::Square:
+        case Waveform::Pulse: {
+            const bool pulse = source.waveform == Waveform::Pulse;
+            if(level <= (pulse ? kSimulationPulseLow : -1.0) || level >= 1.0) {
+                return std::nullopt;
+            }
+            crossing = triggerSlope() == TriggerSlope::Falling ? (pulse ? kSimulationPulseDuty : 0.5) : 0.0;
+            break;
+        }
+        default:
+            return std::nullopt;
+    }
+    return (crossing - source.phaseRadians / kTau) / source.frequencyHz + source.skewSeconds;
+}
+
+const ScopeModel::Trace& ScopeModel::currentTrace() const
+{
+    const auto first = traces_.front().index;
+    const auto last = traces_.back().index;
+    const auto frame = settings_.historyFrame.value_or(last);
+    return traces_[static_cast<std::size_t>(std::clamp(frame, first, last) - first)];
+}
+
+void ScopeModel::capture(double time)
+{
+    Trace trace{nextTraceIndex_++, time, {}, {}};
+    for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+        trace.coupling[ch] = channels()[ch].coupling;
+        trace.skew[ch] = channels()[ch].skewSeconds;
+    }
+    if(traces_.full()) {
+        traces_.erase(std::size_t{0});
+    }
+    traces_.push_back(trace);
+    settings_.historyFrame.reset();
+    ++waveformRevision_;
+    updateMeasurementStatistics();
+}
+
+void ScopeModel::resetAcquisition()
+{
+    traces_.clear();
+    autoTime_ = 0.0;
+    nextTraceIndex_ = 1;
+    updateTriggerState();
+    const auto crossing = triggerTime();
+    capture(crossing.value_or(0.0));
+    if(crossing && isRunning() && captureMode() != CaptureMode::Single) {
+        triggerState_ = TriggerState::Triggered;
+    }
+}
+
+void ScopeModel::updateTriggerState()
+{
+    triggerElapsed_ = settings_.triggerHoldoff;
+    if(!isRunning()) {
+        triggerState_ = TriggerState::Stop;
+    }
+    else if(captureMode() == CaptureMode::Auto && !triggerTime()) {
+        triggerState_ = TriggerState::Auto;
+    }
+    else {
+        triggerState_ = TriggerState::Ready;
+    }
+}
+
+void ScopeModel::advance(double elapsedSeconds)
+{
+    if(!isRunning() || !std::isfinite(elapsedSeconds) || elapsedSeconds <= 0.0) {
+        return;
+    }
+    const auto previousHistory = historyIndex();
+    const auto previousState = triggerState_;
+    const bool wasRunning = isRunning();
+    autoTime_ = std::fmod(autoTime_ + kSimulationDriftRate * elapsedSeconds, kSimulationCommonPeriod);
+    const auto crossing = triggerTime();
+    if(crossing) {
+        triggerElapsed_ += elapsedSeconds;
+        if(triggerElapsed_ >= settings_.triggerHoldoff) {
+            capture(*crossing);
+            triggerElapsed_ = 0.0;
+            if(captureMode() == CaptureMode::Single) {
+                settings_.running = false;
+                triggerState_ = TriggerState::Stop;
+            }
+            else {
+                triggerState_ = TriggerState::Triggered;
+            }
+        }
+    }
+    else if(captureMode() == CaptureMode::Auto) {
+        capture(autoTime_);
+        triggerState_ = TriggerState::Auto;
+    }
+    else {
+        triggerState_ = TriggerState::Ready;
+    }
+    if(previousHistory != historyIndex() || previousState != triggerState_ || wasRunning != isRunning()) {
+        markRevisionChanged();
+    }
+}
+
+void ScopeModel::forceTrigger()
+{
+    capture(autoTime_);
+    triggerElapsed_ = 0.0;
+    if(captureMode() == CaptureMode::Single) {
+        settings_.running = false;
+    }
+    triggerState_ = isRunning() ? TriggerState::Triggered : TriggerState::Stop;
+}
+
+void ScopeModel::changeHistory(int steps)
+{
+    const auto first = traces_.front().index;
+    const int displayed = static_cast<int>(historyIndex() - first);
+    const int next = boundedStep(displayed, steps, static_cast<int>(traces_.size()));
+    if(next == displayed) {
+        return;
+    }
+    settings_.historyFrame = first + static_cast<std::uint64_t>(next);
+    settings_.running = false;
+    triggerState_ = TriggerState::Stop;
+}
+
+void ScopeModel::setCaptureMode(CaptureMode mode)
+{
+    settings_.captureMode = mode;
+    settings_.running = true;
+    updateTriggerState();
+}
+
+void ScopeModel::toggleRunning()
+{
+    settings_.running = !isRunning();
+    updateTriggerState();
+}
+
+MeasurementValues ScopeModel::measurements(std::size_t ch) const
+{
+    if(ch == kChannelCount) {
+        if(!mathEnabled()) {
+            return {};
+        }
+        const auto first = measurements(mathSourceA());
+        if(mathOperation() == MathOperation::Invert) {
+            return {first.frequencyHz, first.peakToPeakVolts, first.rmsVolts, -first.meanVolts};
+        }
+        return first;
+    }
+    if(ch >= kChannelCount) {
+        return {};
+    }
+    const auto& channel = channels()[ch];
+    const auto coupling = currentTrace().coupling[ch];
+    if(coupling == Coupling::GND) {
+        return {};
+    }
+    double meanSquare = 0.5;
+    double peakToPeak = 2.0;
+    switch(channel.waveform) {
+        case Waveform::Sine: break;
+        case Waveform::Square: meanSquare = 1.0; break;
+        case Waveform::Triangle: meanSquare = 1.0 / 3.0; break;
+        case Waveform::Pulse:
+            meanSquare = kSimulationPulseDuty +
+                (1.0 - kSimulationPulseDuty) * kSimulationPulseLow * kSimulationPulseLow;
+            peakToPeak = 1.0 - kSimulationPulseLow;
+            break;
+    }
+    double mean = waveMean(channel.waveform);
+    if(coupling == Coupling::AC) {
+        meanSquare -= mean * mean;
+        mean = 0.0;
+    }
+    const double amplitude = channel.peakToPeakVolts * 0.5;
+    return {channel.frequencyHz, peakToPeak * amplitude, std::sqrt(meanSquare) * amplitude,
+            mean * amplitude};
+}
+
+double ScopeModel::measurementValue(std::size_t ch, MeasurementType type) const
+{
+    if(ch >= kTraceCount || (ch == kChannelCount && !mathEnabled()) ||
+       (ch < kChannelCount && currentTrace().coupling[ch] == Coupling::GND)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    if(ch == kChannelCount) {
+        ch = mathSourceA();
+    }
+    const auto& channel = channels()[ch];
+    const auto values = measurements(ch);
+    switch(type) {
+        case MeasurementType::Frequency: return values.frequencyHz;
+        case MeasurementType::Period: return values.frequencyHz > 0.0 ? 1.0 / values.frequencyHz : 0.0;
+        case MeasurementType::PeakToPeak: return values.peakToPeakVolts;
+        case MeasurementType::Maximum: return values.meanVolts + values.peakToPeakVolts * 0.5;
+        case MeasurementType::Minimum: return values.meanVolts - values.peakToPeakVolts * 0.5;
+        case MeasurementType::Amplitude: return values.peakToPeakVolts * 0.5;
+        case MeasurementType::Rms: return values.rmsVolts;
+        case MeasurementType::Mean: return values.meanVolts;
+        case MeasurementType::RiseTime:
+            return channel.waveform == Waveform::Pulse ? 0.02 / values.frequencyHz : 0.35 / values.frequencyHz;
+        case MeasurementType::FallTime:
+            return channel.waveform == Waveform::Pulse ? 0.02 / values.frequencyHz : 0.35 / values.frequencyHz;
+        case MeasurementType::DutyCycle:
+            return channel.waveform == Waveform::Pulse ? kSimulationPulseDuty :
+                (channel.waveform == Waveform::Square ? 0.5 : 0.5);
+        case MeasurementType::PulseWidth:
+            return (channel.waveform == Waveform::Pulse ? kSimulationPulseDuty : 0.5) / values.frequencyHz;
+    }
+    return std::numeric_limits<double>::quiet_NaN();
+}
+
+void ScopeModel::updateMeasurementStatistics()
+{
+    for(auto& result : settings_.measurementResults) {
+        const double value = measurementValue(result.source, result.type);
+        result.current = value;
+        if(!std::isfinite(value)) {
+            result.valid = false;
+            continue;
+        }
+        result.valid = true;
+        ++result.count;
+        if(result.count == 1) {
+            result.mean = value;
+            result.minimum = value;
+            result.maximum = value;
+            result.standardDeviation = 0.0;
+            result.sumSquaredDelta = 0.0;
+            continue;
+        }
+        const double delta = value - result.mean;
+        result.mean += delta / static_cast<double>(result.count);
+        result.sumSquaredDelta += delta * (value - result.mean);
+        result.minimum = std::min(result.minimum, value);
+        result.maximum = std::max(result.maximum, value);
+        result.standardDeviation = std::sqrt(result.sumSquaredDelta / static_cast<double>(result.count - 1));
+    }
+}
+
+void ScopeModel::buildCachedStatusHeader() const
+{
+    auto& state = statusHeaderCache_;
+    state.triggerChannel = triggerSource();
+    state.triggerType = triggerType() == TriggerType::Edge ? "Edge" : "Pulse width";
+    state.triggerLevel = format::voltage(triggerLevelVolts());
+    state.triggerMode = modeName(captureMode());
+    switch(triggerState_) {
+        case TriggerState::Stop: state.triggerState = "Stop"; break;
+        case TriggerState::Triggered: state.triggerState = "Trig'd"; break;
+        case TriggerState::Ready: state.triggerState = "Ready"; break;
+        case TriggerState::Auto: state.triggerState = "Auto"; break;
+    }
+    state.triggerRising = triggerRisingEdge();
+    state.triggerSlope = triggerSlope() == TriggerSlope::Rising ? "Rising" :
+        (triggerSlope() == TriggerSlope::Falling ? "Falling" : "Both");
+    state.timePerDiv = format::time(secondsPerDivision());
+    state.timePerDiv.append("/");
+    state.horizontalPos = format::time(screenTime(0.5));
+    state.sampleRate = format::sampleRate(kSimulationSamplesPerDivision / secondsPerDivision());
+    state.recordLength = format::recordLength(kSimulationRecordLength);
+    switch(acquisitionMode()) {
+        case AcquisitionMode::Sample: state.acquisitionMode = "Sample"; break;
+        case AcquisitionMode::PeakDetect: state.acquisitionMode = "Peak Detect"; break;
+        case AcquisitionMode::HighRes: state.acquisitionMode = "High Res"; break;
+        case AcquisitionMode::Average:
+            state.acquisitionMode.format("Average %u", static_cast<unsigned>(averageCount()));
+            break;
+    }
+    state.history.format("Hist %llu", static_cast<unsigned long long>(historyIndex()));
+}
+
+void ScopeModel::refreshCachedState() const
+{
+    if(cachedRevision_ == revision_) {
+        return;
+    }
+    buildCachedStatusHeader();
+    signalCardsCache_.clear();
+    for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+        const auto& channel = channels()[ch];
+        SignalCardState card;
+        card.name = channelLabel(ch);
+        card.enabled = channel.enabled;
+        card.selected = ch == selectedChannel_;
+        card.scale = format::voltage(channel.voltsPerDivision);
+        card.scale.append("/");
+        card.offset = format::voltage(channel.offsetVolts);
+        card.bandwidth = bandwidthLabel(channel.bandwidthLimit ? channel.bandwidth : Bandwidth::Full);
+        card.coupling = couplingLabel(channel.coupling);
+        card.coupling.append(channel.terminatedAtFiftyOhms ? u8" 50 \u03A9" : u8" 1 M\u03A9");
+        signalCardsCache_.push_back(card);
+    }
+    if(mathEnabled()) {
+        SignalCardState mathCard;
+        mathCard.name = "M1";
+        mathCard.enabled = true;
+        mathCard.selected = false;
+        mathCard.scale = "10 dB/";
+        mathCard.offset = "0 dBV";
+        mathCard.bandwidth = "Math";
+        mathCard.coupling = "Math";
+        signalCardsCache_.push_back(mathCard);
+    }
+    activatorsCache_.clear();
+    activatorsCache_.push_back({"Math", true, mathEnabled()});
+    activatorsCache_.push_back({"Ref", true, false});
+    activatorsCache_.push_back({"Spec", true, spectrumEnabled()});
+    dialogCache_ = buildDialog(nullptr);
+    navItemsCache_.clear();
+    for(const auto& entry : kPages) {
+        NavItemState item;
+        item.label = entry.second;
+        item.page = static_cast<int>(entry.first);
+        item.selected = page_ == entry.first;
+        item.enabled = entry.first != MenuPage::Math || mathEnabled();
+        navItemsCache_.push_back(item);
+    }
+    buildCachedResultTable();
+    cachedRevision_ = revision_;
+}
+
+const StatusHeaderState& ScopeModel::statusHeader() const
+{
+    refreshCachedState();
+    const std::time_t now = std::time(nullptr);
+    if(const auto* local = std::localtime(&now)) {
+        char buffer[16]{};
+        std::strftime(buffer, sizeof buffer, "%Y-%m-%d", local);
+        statusHeaderCache_.date = buffer;
+        std::strftime(buffer, sizeof buffer, "%H:%M:%S", local);
+        statusHeaderCache_.time = buffer;
+    }
+    return statusHeaderCache_;
+}
+
+Text8 ScopeModel::channelLabel(std::size_t ch)
+{
+    Text8 label;
+    label.format("C%u", static_cast<unsigned>(ch + 1));
+    return label;
+}
+
+std::string_view ScopeModel::couplingLabel(Coupling coupling)
+{
+    switch(coupling) {
+        case Coupling::DC: return "DC";
+        case Coupling::AC: return "AC";
+        case Coupling::GND: return "GND";
+    }
+    return {};
+}
+
+std::string_view ScopeModel::bandwidthLabel(Bandwidth bandwidth)
+{
+    switch(bandwidth) {
+        case Bandwidth::Full: return "Full";
+        case Bandwidth::Limit20MHz: return kSimulationBandwidth20MHz;
+        case Bandwidth::Limit200MHz: return kSimulationBandwidth200MHz;
+    }
+    return {};
+}
+
+const StaticVector<SignalCardState, kTraceCount>& ScopeModel::signalCards() const
+{
+    refreshCachedState();
+    return signalCardsCache_;
+}
+
+const StaticVector<ActivatorState, kActivatorCapacity>& ScopeModel::activators() const
+{
+    refreshCachedState();
+    return activatorsCache_;
+}
+
+const DialogState& ScopeModel::dialog() const
+{
+    refreshCachedState();
+    return dialogCache_;
+}
+
+const StaticVector<NavItemState, kNavItemCapacity>& ScopeModel::navItems() const
+{
+    refreshCachedState();
+    return navItemsCache_;
+}
+
+void ScopeModel::buildCachedResultTable() const
+{
+    auto& state = resultTableCache_;
+    state = {};
+    const bool measure = hasAnalysis(AnalysisKind::Measurement);
+    const bool cursors = cursorsEnabled();
+    const bool configuredMeasurements = !settings_.measurementResults.empty();
+    state.visible = measure || cursors || configuredMeasurements;
+    if(measure) {
+        state.title = "Measurement";
+        for(const auto& object : settings_.analysis) {
+            if(object.kind != AnalysisKind::Measurement) {
+                continue;
+            }
+            const Text8 prefix = channelLabel(object.index);
+            const auto values = measurements(object.index);
+            if(measurementEnabled(0)) {
+                ResultCell cell;
+                cell.first = prefix;
+                cell.first.append(" f");
+                cell.second = format::frequency(values.frequencyHz);
+                state.cells.push_back(cell);
+            }
+            if(measurementEnabled(1)) {
+                ResultCell cell;
+                cell.first = prefix;
+                cell.first.append(" Vpp");
+                cell.second = format::voltage(values.peakToPeakVolts);
+                state.cells.push_back(cell);
+            }
+            if(measurementEnabled(2)) {
+                ResultCell cell;
+                cell.first = prefix;
+                cell.first.append(" RMS");
+                cell.second = format::voltage(values.rmsVolts);
+                state.cells.push_back(cell);
+            }
+            if(measurementEnabled(3)) {
+                ResultCell cell;
+                cell.first = prefix;
+                cell.first.append(" Mean");
+                cell.second = format::voltage(values.meanVolts);
+                state.cells.push_back(cell);
+            }
+        }
+    }
+    else if(configuredMeasurements) {
+        state.title = "Measurement";
+    }
+    for(const auto& result : settings_.measurementResults) {
+        Text24 prefix;
+        if(result.source < kChannelCount) {
+            prefix = channelLabel(result.source);
+        }
+        else {
+            prefix = "M1";
+        }
+        prefix.append(" ");
+        const auto name = measurementTypeName(result.type);
+        prefix.append(name);
+        const auto appendResult = [&](std::string_view field, double value, bool valid) {
+            ResultCell cell;
+            cell.first = prefix;
+            cell.first.append(" ");
+            cell.first.append(field);
+            cell.second = valid ? formatMeasurementValue(result.type, value) : FixedString<63>("Invalid");
+            state.cells.push_back(cell);
+        };
+        appendResult("current", result.current, result.valid);
+        appendResult("mean", result.mean, result.valid && result.count > 0);
+        appendResult("min", result.minimum, result.valid && result.count > 0);
+        appendResult("max", result.maximum, result.valid && result.count > 0);
+        appendResult("stddev", result.standardDeviation, result.valid && result.count > 1);
+        ResultCell count;
+        count.first = prefix;
+        count.first.append(" count");
+        count.second.format("%llu", static_cast<unsigned long long>(result.count));
+        state.cells.push_back(count);
+    }
+    if(cursors) {
+        state.title = measure ? "Measurement / Cursor" : "Cursor";
+        const double x1 = screenTime(cursorOneFraction());
+        const double x2 = screenTime(cursorTwoFraction());
+        ResultCell xOne{"X1", format::time(x1)};
+        ResultCell xTwo{"X2", format::time(x2)};
+        ResultCell delta{u8"\u0394x", format::time(cursorDeltaSeconds())};
+        state.cells.push_back(xOne);
+        state.cells.push_back(xTwo);
+        state.cells.push_back(delta);
+        ResultCell inverse;
+        inverse.first = "1/Δx";
+        inverse.second = cursorDeltaSeconds() != 0.0 ?
+            format::frequency(1.0 / std::abs(cursorDeltaSeconds())) : FixedString<63>("Invalid");
+        ResultCell yOne{"Y1", format::voltage(cursorYVolts(0))};
+        ResultCell yTwo{"Y2", format::voltage(cursorYVolts(1))};
+        ResultCell yDelta{"\u0394y", format::voltage(cursorYVolts(1) - cursorYVolts(0))};
+        state.cells.push_back(inverse);
+        state.cells.push_back(yOne);
+        state.cells.push_back(yTwo);
+        state.cells.push_back(yDelta);
+    }
+}
+
+const ResultTableState& ScopeModel::resultTable() const
+{
+    refreshCachedState();
+    return resultTableCache_;
+}
+
+bool ScopeModel::fftMagnitudes(double* bins, std::size_t capacity, SpectrumAxis& axis) const
+{
+    return calculateFft(*this, bins, capacity, axis);
+}
+
+double ScopeModel::cursorDeltaSeconds() const
+{
+    return (cursorTwoFraction() - cursorOneFraction()) * kHorizontalDivisions * secondsPerDivision();
+}
+
+ToolbarItemState ScopeModel::toolbarState(ToolbarCommand command) const
+{
+    switch(command) {
+        case ToolbarCommand::Undo: return {!undo_.empty(), false};
+        case ToolbarCommand::Redo: return {!redo_.empty(), false};
+        case ToolbarCommand::Measure:
+            return {true, hasAnalysis(AnalysisKind::Measurement) || !settings_.measurementResults.empty()};
+        case ToolbarCommand::Zoom: return {true, settings_.zoom.active};
+        case ToolbarCommand::Annotate: return {false, false};
+        case ToolbarCommand::AddSpectrum: return {true, spectrumEnabled()};
+        case ToolbarCommand::Delete:
+            return {!settings_.analysis.empty() || !settings_.measurementResults.empty(), false};
+        case ToolbarCommand::AddCursor: return {true, cursorsEnabled()};
+        case ToolbarCommand::RunStop: return {true, isRunning()};
+        case ToolbarCommand::Preset:
+        case ToolbarCommand::Settings: return {true, false};
+    }
+    return {false, false};
+}
+
+void ScopeModel::refreshTriggerState(const Settings& previous)
+{
+    if(previous.captureMode != captureMode() || previous.running != isRunning() ||
+       previous.triggerSource != triggerSource() || previous.triggerLevel != triggerLevelVolts() ||
+       previous.triggerRising != triggerRisingEdge() || previous.triggerHoldoff != settings_.triggerHoldoff ||
+       previous.triggerType != settings_.triggerType || previous.triggerSlope != settings_.triggerSlope ||
+       previous.pulseCondition != settings_.pulseCondition || previous.pulseWidthSeconds != settings_.pulseWidthSeconds ||
+       previous.triggerNoiseReject != settings_.triggerNoiseReject ||
+       previous.channels[triggerSource()].coupling != channels()[triggerSource()].coupling ||
+       previous.channels[triggerSource()].skewSeconds != channels()[triggerSource()].skewSeconds) {
+        updateTriggerState();
+    }
+}
+
+void ScopeModel::commit(Settings previous)
+{
+    if(previous == settings_) {
+        return;
+    }
+    refreshTriggerState(previous);
+    if(!undo_.empty() && undo_.back() == previous) {
+        return;
+    }
+    if(undo_.full()) {
+        undo_.erase(std::size_t{0});
+    }
+    undo_.push_back(std::move(previous));
+    redo_.clear();
+    markRevisionChanged();
+}
+
+void ScopeModel::markRevisionChanged()
+{
+    ++revision_;
+}
+
+void ScopeModel::restore(StaticVector<Settings, kUndoCapacity>& from,
+                         StaticVector<Settings, kUndoCapacity>& to)
+{
+    if(from.empty()) {
+        return;
+    }
+    if(to.full()) {
+        to.erase(std::size_t{0});
+    }
+    to.push_back(std::move(settings_));
+    settings_ = std::move(from.back());
+    from.pop_back();
+    refreshTriggerState(to.back());
+    markRevisionChanged();
+}
+
+void ScopeModel::setTriggerLevelVolts(double volts)
+{
+    if(std::isfinite(volts)) {
+        auto previous = settings_;
+        settings_.triggerLevel = std::clamp(volts, -2.0, 2.0);
+        commit(std::move(previous));
+    }
+}
+
+void ScopeModel::setHorizontalPositionDivisions(double divisions)
+{
+    if(std::isfinite(divisions)) {
+        auto previous = settings_;
+        settings_.horizontalPosition = std::clamp(divisions, -5.0, 5.0);
+        commit(std::move(previous));
+    }
+}
+
+void ScopeModel::setChannelOffsetDivisions(std::size_t ch, double divisions)
+{
+    if(ch < kChannelCount && std::isfinite(divisions)) {
+        auto previous = settings_;
+        settings_.channels[ch].offsetDivisions = std::clamp(divisions, -3.5, 3.5);
+        commit(std::move(previous));
+    }
+}
+
+void ScopeModel::setCursorFraction(int which, double fraction)
+{
+    if((which == 0 || which == 1) && std::isfinite(fraction)) {
+        auto previous = settings_;
+        settings_.cursorX[which] = std::clamp(fraction, 0.02, 0.98);
+        commit(std::move(previous));
+    }
+}
+
+void ScopeModel::setZoomWindow(double centerFraction, double widthFraction)
+{
+    if(std::isfinite(centerFraction) && std::isfinite(widthFraction)) {
+        auto previous = settings_;
+        auto& zoom = settings_.zoom;
+        zoom.widthFraction = std::clamp(widthFraction, 0.01, 1.0);
+        const double halfWidth = zoom.widthFraction * 0.5;
+        zoom.centerFraction = std::clamp(centerFraction, halfWidth, 1.0 - halfWidth);
+        const double desiredScale = zoom.widthFraction * secondsPerDivision();
+        int closest = 0;
+        double closestError = std::numeric_limits<double>::infinity();
+        for(std::size_t i = 0; i < kSecondsPerDivision.size(); ++i) {
+            const double error = std::abs(std::log(kSecondsPerDivision[i] / desiredScale));
+            if(error < closestError) {
+                closest = static_cast<int>(i);
+                closestError = error;
+            }
+        }
+        settings_.zoomTimebaseIndex = closest;
+        settings_.zoom.secondsPerDivision = zoomSecondsPerDivision();
+        commit(std::move(previous));
+    }
+}
+
+void ScopeModel::setZoomTimebaseIndex(int index)
+{
+    if(index < 0 || static_cast<std::size_t>(index) >= kSecondsPerDivision.size()) {
+        return;
+    }
+    auto previous = settings_;
+    settings_.zoomTimebaseIndex = index;
+    settings_.zoom.secondsPerDivision = zoomSecondsPerDivision();
+    commit(std::move(previous));
+}
+
+void ScopeModel::setAcquisitionMode(AcquisitionMode mode, std::size_t averageCount)
+{
+    auto previous = settings_;
+    settings_.acquisitionMode = mode;
+    settings_.averageCount = std::clamp(averageCount, std::size_t{2}, std::size_t{64});
+    commit(std::move(previous));
+}
+
+void ScopeModel::configureTrigger(TriggerType type, TriggerSlope slope, PulseCondition condition,
+                                  double pulseWidthSeconds, bool noiseReject)
+{
+    if(!std::isfinite(pulseWidthSeconds) || pulseWidthSeconds <= 0.0) {
+        return;
+    }
+    auto previous = settings_;
+    settings_.triggerType = type;
+    settings_.triggerSlope = slope;
+    settings_.triggerRising = slope != TriggerSlope::Falling;
+    settings_.pulseCondition = condition;
+    settings_.pulseWidthSeconds = std::clamp(pulseWidthSeconds, 1e-9, 1.0);
+    settings_.triggerNoiseReject = noiseReject;
+    commit(std::move(previous));
+}
+
+bool ScopeModel::addMeasurementItem(std::size_t source, MeasurementType type)
+{
+    if(source >= kTraceCount || (source == kChannelCount && !mathEnabled()) ||
+       settings_.measurementResults.full() || settings_.analysis.full()) {
+        return false;
+    }
+    auto previous = settings_;
+    MeasurementResult result;
+    result.source = source;
+    result.type = type;
+    settings_.measurementResults.push_back(result);
+    settings_.analysis.push_back({AnalysisKind::Measurement, source});
+    commit(std::move(previous));
+    return true;
+}
+
+void ScopeModel::setCursorTracking(bool enabled, std::size_t channel)
+{
+    if(channel >= kTraceCount || (channel == kChannelCount && !mathEnabled())) {
+        return;
+    }
+    auto previous = settings_;
+    settings_.cursorTrackWaveform = enabled;
+    settings_.cursorTrackChannel = channel;
+    commit(std::move(previous));
+}
+
+void ScopeModel::configureMath(bool enabled, MathOperation operation, std::size_t sourceA, std::size_t sourceB)
+{
+    if(sourceA >= kChannelCount || sourceB >= kChannelCount ||
+       (enabled && !settings_.mathEnabled && settings_.analysis.full())) {
+        return;
+    }
+    auto previous = settings_;
+    settings_.mathEnabled = enabled;
+    settings_.mathOperation = operation;
+    settings_.mathSourceA = sourceA;
+    settings_.mathSourceB = sourceB;
+    if(previous.mathEnabled != enabled) {
+        if(enabled) {
+            settings_.analysis.push_back({AnalysisKind::Math, 0});
+        }
+        else {
+            for(std::size_t i = 0; i < settings_.analysis.size(); ++i) {
+                if(settings_.analysis[i].kind == AnalysisKind::Math) {
+                    settings_.analysis.erase(i);
+                    break;
+                }
+            }
+        }
+        reflowDiagrams(kChannelCount);
+    }
+    commit(std::move(previous));
+}
+
+void ScopeModel::selectPage(MenuPage page)
+{
+    if(pageName(page).empty() || (page == MenuPage::Math && !mathEnabled())) {
+        return;
+    }
+    if(page_ != page) {
+        page_ = page;
+        section_ = 0;
+        activeTile_ = 0;
+    }
+    menuOpen_ = true;
+}
+
+void ScopeModel::stepScale(int steps)
+{
+    auto& channel = settings_.channels[selectedChannel_];
+    channel.scaleIndex = boundedStep(channel.scaleIndex, steps, static_cast<int>(kVoltsPerDivision.size()));
+    channel.voltsPerDivision = kVoltsPerDivision[channel.scaleIndex];
+}
+
+void ScopeModel::stepTimebase(int steps)
+{
+    const double oldScale = secondsPerDivision();
+    settings_.timebaseIndex = boundedStep(
+        settings_.timebaseIndex, steps, static_cast<int>(kSecondsPerDivision.size()));
+    if(oldScale == secondsPerDivision()) {
+        return;
+    }
+    const double referenceDiv = (settings_.horizontalReference - 1) * (kHorizontalDivisions / 2);
+    const double referenceTime = (referenceDiv + horizontalPositionDivisions()) * oldScale;
+    settings_.horizontalPosition = std::clamp(referenceTime / secondsPerDivision() - referenceDiv, -5.0, 5.0);
+}
+
+void ScopeModel::stepSpectrumSpan(int steps)
+{
+    settings_.spectrumSpanIndex = boundedStep(settings_.spectrumSpanIndex, steps,
+                                             static_cast<int>(kSimulationSpectrumSpansHz.size()));
+}
+
+void ScopeModel::autoset()
+{
+    const double period = 1.0 / std::max(channels()[selectedChannel_].frequencyHz, 1.0);
+    const double desiredTimebase = period * 0.2;
+    int timebase = 0;
+    double timebaseError = std::numeric_limits<double>::infinity();
+    for(std::size_t i = 0; i < kSecondsPerDivision.size(); ++i) {
+        const double error = std::abs(std::log(kSecondsPerDivision[i] / desiredTimebase));
+        if(error < timebaseError) {
+            timebase = static_cast<int>(i);
+            timebaseError = error;
+        }
+    }
+    settings_.timebaseIndex = timebase;
+    settings_.horizontalPosition = 0.0;
+    for(auto& channel : settings_.channels) {
+        if(!channel.enabled) {
+            continue;
+        }
+        const double targetScale = std::max(channel.peakToPeakVolts / 4.0, kVoltsPerDivision.front());
+        int scale = 0;
+        double scaleError = std::numeric_limits<double>::infinity();
+        for(std::size_t i = 0; i < kVoltsPerDivision.size(); ++i) {
+            const double error = std::abs(std::log(kVoltsPerDivision[i] / targetScale));
+            if(error < scaleError) {
+                scale = static_cast<int>(i);
+                scaleError = error;
+            }
+        }
+        channel.scaleIndex = scale;
+        channel.voltsPerDivision = kVoltsPerDivision[static_cast<std::size_t>(scale)];
+        channel.offsetDivisions = 0.0;
+        channel.offsetVolts = -measurements(static_cast<std::size_t>(&channel - settings_.channels.data())).meanVolts;
+    }
+    settings_.triggerSource = selectedChannel_;
+    settings_.triggerRising = true;
+    settings_.triggerSlope = TriggerSlope::Rising;
+    settings_.triggerType = TriggerType::Edge;
+    settings_.triggerLevel = measurements(selectedChannel_).meanVolts;
+    setCaptureMode(CaptureMode::Auto);
+    settings_.zoomTimebaseIndex = timebase;
+    settings_.zoom.secondsPerDivision = kSecondsPerDivision[static_cast<std::size_t>(timebase)];
+}
+
+void ScopeModel::dispatch(UiAction action, int index, int direction)
+{
+    const auto previousRevision = revision_;
+    const auto previousHistory = historyIndex();
+    const auto previousTriggerState = triggerState_;
+    const auto previousPage = page_;
+    const bool previousMenuOpen = menuOpen_;
+    const auto previousChannel = selectedChannel_;
+    const int previousSection = section_;
+    if(action == UiAction::Toolbar) {
+        if(index >= 0 && index <= static_cast<int>(ToolbarCommand::Settings)) {
+            useToolbar(static_cast<ToolbarCommand>(index));
+        }
+        if(revision_ == previousRevision &&
+           (page_ != previousPage || menuOpen_ != previousMenuOpen || selectedChannel_ != previousChannel ||
+            section_ != previousSection || historyIndex() != previousHistory ||
+            triggerState_ != previousTriggerState)) {
+            markRevisionChanged();
+        }
+        return;
+    }
+
+    auto previous = settings_;
+    switch(action) {
+        case UiAction::RunStop: toggleRunning(); break;
+        case UiAction::AutoSetup: autoset(); break;
+        case UiAction::Single: setCaptureMode(CaptureMode::Single); break;
+        case UiAction::Force: forceTrigger(); break;
+        case UiAction::SelectChannel:
+            if(index >= 0 && index < static_cast<int>(kChannelCount)) {
+                selectedChannel_ = static_cast<std::size_t>(index);
+            }
+            break;
+        case UiAction::ToggleChannel:
+            if(index >= 0 && index < static_cast<int>(kChannelCount)) {
+                toggleChannel(static_cast<std::size_t>(index));
+            }
+            break;
+        case UiAction::SelectPage:
+            if(index >= 0 && index <= static_cast<int>(MenuPage::Math)) {
+                selectPage(static_cast<MenuPage>(index));
+            }
+            break;
+        case UiAction::SelectSection:
+            if(page_ == MenuPage::Vertical && index >= 0 && index < 5) {
+                section_ = index;
+                activeTile_ = 0;
+            }
+            break;
+        case UiAction::ToggleMenu: menuOpen_ = !menuOpen_; break;
+        case UiAction::CloseMenu: menuOpen_ = false; break;
+        case UiAction::TileActivate: editTile(index, direction); break;
+        case UiAction::SelectDiagramSet:
+            if(index >= 0 && static_cast<std::size_t>(index) < diagramSets().size()) {
+                settings_.activeDiagramSet = static_cast<std::size_t>(index);
+            }
+            break;
+        case UiAction::AddDiagramSet: addDiagramSet(); break;
+        case UiAction::CloseDiagramSet:
+            if(index > 0) {
+                closeDiagramSet(static_cast<std::size_t>(index));
+            }
+            break;
+        case UiAction::Toolbar: break;
+    }
+    commit(std::move(previous));
+    if(revision_ == previousRevision &&
+       (page_ != previousPage || menuOpen_ != previousMenuOpen || selectedChannel_ != previousChannel ||
+        section_ != previousSection || historyIndex() != previousHistory ||
+        triggerState_ != previousTriggerState)) {
+        markRevisionChanged();
+    }
+}
+
+void ScopeModel::useToolbar(ToolbarCommand command)
+{
+    if(!toolbarState(command).enabled) {
+        return;
+    }
+    if(command == ToolbarCommand::Undo) {
+        restore(undo_, redo_);
+        return;
+    }
+    if(command == ToolbarCommand::Redo) {
+        restore(redo_, undo_);
+        return;
+    }
+
+    auto previous = settings_;
+    switch(command) {
+        case ToolbarCommand::Measure:
+            selectPage(MenuPage::Measurement);
+            addMeasurement();
+            break;
+        case ToolbarCommand::Zoom: settings_.zoom.active = !settings_.zoom.active; break;
+        case ToolbarCommand::AddSpectrum: toggleAnalysis(AnalysisKind::Spectrum); break;
+        case ToolbarCommand::Delete: deleteAnalysis(); break;
+        case ToolbarCommand::AddCursor:
+            toggleAnalysis(AnalysisKind::Cursors);
+            selectPage(MenuPage::Cursor);
+            break;
+        case ToolbarCommand::RunStop: toggleRunning(); break;
+        case ToolbarCommand::Preset:
+            settings_ = Settings{};
+            selectedChannel_ = 0;
+            page_ = MenuPage::Vertical;
+            section_ = 0;
+            activeTile_ = 0;
+            menuOpen_ = false;
+            break;
+        case ToolbarCommand::Settings: selectPage(MenuPage::Settings); break;
+        case ToolbarCommand::Undo:
+        case ToolbarCommand::Redo:
+        case ToolbarCommand::Annotate: break;
+    }
+    commit(std::move(previous));
+    if(command == ToolbarCommand::Preset) {
+        resetAcquisition();
+    }
+}
+
+bool ScopeModel::hasAnalysis(AnalysisKind kind) const
+{
+    return std::any_of(settings_.analysis.begin(), settings_.analysis.end(), [kind](const auto& object) {
+        return object.kind == kind;
+    });
+}
+
+void ScopeModel::toggleAnalysis(AnalysisKind kind)
+{
+    auto& objects = settings_.analysis;
+    const auto found = std::find(objects.begin(), objects.end(), AnalysisObject{kind, 0});
+    if(found == objects.end()) {
+        objects.push_back({kind, 0});
+    }
+    else {
+        objects.erase(found);
+    }
+}
+
+void ScopeModel::addMeasurement()
+{
+    auto& objects = settings_.analysis;
+    const AnalysisObject measurement{AnalysisKind::Measurement, selectedChannel_};
+    if(std::find(objects.begin(), objects.end(), measurement) == objects.end()) {
+        objects.push_back(measurement);
+    }
+}
+
+void ScopeModel::deleteAnalysis()
+{
+    if(settings_.analysis.empty()) {
+        if(!settings_.measurementResults.empty()) {
+            settings_.measurementResults.pop_back();
+        }
+        return;
+    }
+    const auto object = settings_.analysis.back();
+    if(object.kind == AnalysisKind::DiagramSet) {
+        closeDiagramSet(object.index);
+    }
+    else if(object.kind == AnalysisKind::Math) {
+        settings_.analysis.pop_back();
+        settings_.mathEnabled = false;
+        reflowDiagrams(kChannelCount);
+    }
+    else {
+        if(object.kind == AnalysisKind::Measurement && !settings_.measurementResults.empty()) {
+            settings_.measurementResults.pop_back();
+        }
+        settings_.analysis.pop_back();
+    }
+}
+
+void ScopeModel::toggleChannel(std::size_t ch)
+{
+    settings_.channels[ch].enabled = !channels()[ch].enabled;
+    selectedChannel_ = ch;
+    reflowDiagrams(ch);
+}
+
+void ScopeModel::reflowDiagrams(std::size_t changedChannel)
+{
+    StaticVector<std::uint32_t, kDiagramCapacity> automatic;
+    std::uint32_t enabled = 0;
+    for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+        if(channels()[ch].enabled) {
+            automatic.push_back(channelBit(ch));
+            enabled |= channelBit(ch);
+        }
+    }
+    if(mathEnabled()) {
+        automatic.push_back(channelBit(kChannelCount));
+        enabled |= channelBit(kChannelCount);
+    }
+    if(automatic.size() == 3 && !mathEnabled()) {
+        std::rotate(automatic.begin(), automatic.begin() + 1, automatic.end());
+    }
+
+    const auto bit = channelBit(changedChannel);
+    for(std::size_t set = 0; set < diagramSets().size(); ++set) {
+        auto& masks = settings_.diagramSets[set].masks;
+        switch(settings_.diagramArrangements[set]) {
+            case DiagramArrangement::Auto: masks = automatic; break;
+            case DiagramArrangement::Overlay:
+                masks.clear();
+                if(enabled) {
+                    masks.push_back(enabled);
+                }
+                break;
+            case DiagramArrangement::Manual:
+                if(enabled & bit) {
+                    masks.push_back(bit);
+                }
+                else {
+                    for(auto& mask : masks) {
+                        mask &= ~bit;
+                    }
+                    masks.erase(std::remove(masks.begin(), masks.end(), 0U), masks.end());
+                }
+                break;
+        }
+    }
+}
+
+void ScopeModel::addDiagramSet()
+{
+    DiagramSetState set;
+    set.name.format("Diagram Set %u", static_cast<unsigned>(settings_.nextDiagramSetNumber++));
+    std::uint32_t enabled = 0;
+    for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+        if(channels()[ch].enabled) {
+            enabled |= channelBit(ch);
+        }
+    }
+    if(mathEnabled()) {
+        enabled |= channelBit(kChannelCount);
+    }
+    if(enabled) {
+        set.masks.push_back(enabled);
+    }
+    settings_.activeDiagramSet = diagramSets().size();
+    settings_.diagramSets.push_back(std::move(set));
+    settings_.diagramArrangements.push_back(DiagramArrangement::Overlay);
+    settings_.analysis.push_back({AnalysisKind::DiagramSet, activeDiagramSet()});
+}
+
+void ScopeModel::closeDiagramSet(std::size_t index)
+{
+    if(index == 0 || index >= diagramSets().size()) {
+        return;
+    }
+    settings_.diagramSets.erase(index);
+    settings_.diagramArrangements.erase(index);
+    if(activeDiagramSet() >= index) {
+        --settings_.activeDiagramSet;
+    }
+    auto& objects = settings_.analysis;
+    objects.erase(std::remove(objects.begin(), objects.end(), AnalysisObject{AnalysisKind::DiagramSet, index}),
+                  objects.end());
+    for(auto& object : objects) {
+        if(object.kind == AnalysisKind::DiagramSet && object.index > index) {
+            --object.index;
+        }
+    }
+}
+
+void ScopeModel::dropChannel(std::size_t ch, std::size_t targetDiagram, DropZone zone)
+{
+    const auto& original = diagramSets()[activeDiagramSet()].masks;
+    const bool enabledTrace = ch < kChannelCount ? channels()[ch].enabled :
+        (ch == kChannelCount && mathEnabled());
+    const std::size_t traceCapacity = kChannelCount + (mathEnabled() ? 1U : 0U);
+    if(ch >= kTraceCount || !enabledTrace || targetDiagram >= original.size() ||
+       (zone != DropZone::Overlay && original.size() >= traceCapacity)) {
+        return;
+    }
+    const auto bit = channelBit(ch);
+    if(zone != DropZone::Overlay && original[targetDiagram] == bit) {
+        return;
+    }
+    auto previous = settings_;
+    auto& masks = settings_.diagramSets[activeDiagramSet()].masks;
+    for(auto& mask : masks) {
+        mask &= ~bit;
+    }
+    if(zone == DropZone::Overlay) {
+        masks[targetDiagram] |= bit;
+    }
+    else {
+        const bool before = zone == DropZone::Left || zone == DropZone::Above;
+        masks.insert(masks.begin() + targetDiagram + (before ? 0 : 1), bit);
+    }
+    masks.erase(std::remove(masks.begin(), masks.end(), 0U), masks.end());
+    settings_.diagramArrangements[activeDiagramSet()] = DiagramArrangement::Manual;
+    commit(std::move(previous));
+}
+
+} // namespace freescope

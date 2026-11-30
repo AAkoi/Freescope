@@ -1,0 +1,884 @@
+#include "scope_format.hpp"
+#include "scope_model.hpp"
+
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstdlib>
+#include <cstdio>
+#include <cstring>
+#include <iostream>
+#include <limits>
+#include <new>
+#include <string_view>
+
+std::size_t gAllocationCount = 0;
+bool gCountAllocations = false;
+
+void* operator new(std::size_t size)
+{
+    if(gCountAllocations) {
+        ++gAllocationCount;
+    }
+    if(void* memory = std::malloc(size)) {
+        return memory;
+    }
+    std::abort();
+}
+
+void* operator new[](std::size_t size)
+{
+    if(gCountAllocations) {
+        ++gAllocationCount;
+    }
+    if(void* memory = std::malloc(size)) {
+        return memory;
+    }
+    std::abort();
+}
+
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete[](void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
+void operator delete[](void* memory, std::size_t) noexcept { std::free(memory); }
+
+using namespace freescope;
+
+namespace {
+
+bool near(double a, double b)
+{
+    return std::abs(a - b) < 1e-12;
+}
+
+void toolbar(ScopeModel& model, ToolbarCommand command)
+{
+    model.dispatch(UiAction::Toolbar, static_cast<int>(command));
+}
+
+void open(ScopeModel& model, MenuPage page)
+{
+    model.dispatch(UiAction::SelectPage, static_cast<int>(page));
+    assert(model.menuOpen());
+    assert(model.page() == page);
+}
+
+int tileIndex(const ScopeModel& model, std::string_view title)
+{
+    const auto dialog = model.dialog();
+    const auto found = std::find_if(dialog.tiles.begin(), dialog.tiles.end(), [title](const DialogTile& tile) {
+        return tile.title == title;
+    });
+    assert(found != dialog.tiles.end());
+    return static_cast<int>(found - dialog.tiles.begin());
+}
+
+DialogTile tile(const ScopeModel& model, std::string_view title)
+{
+    return model.dialog().tiles[tileIndex(model, title)];
+}
+
+void edit(ScopeModel& model, std::string_view title, int steps = 0)
+{
+    model.dispatch(UiAction::TileActivate, tileIndex(model, title), steps);
+}
+
+void assertMasks(const ScopeModel& model, std::initializer_list<std::uint32_t> expected)
+{
+    const auto& masks = model.diagramSets()[model.activeDiagramSet()].masks;
+    assert(masks.size() == expected.size());
+    std::size_t index = 0;
+    for(const auto mask : expected) {
+        assert(masks[index++] == mask);
+    }
+}
+
+void testTrigger()
+{
+    ScopeModel model;
+    const auto state = [&model] { return model.statusHeader().triggerState; };
+    assert(state() == "Trig'd");
+    model.setTriggerLevelVolts(0.2);
+    model.advance(0.016);
+    assert(state() == "Trig'd");
+    assert(std::abs(model.sampleVoltage(0, 0) - 0.2) < 0.01);
+    model.setHorizontalPositionDivisions(1);
+    toolbar(model, ToolbarCommand::Undo);
+    assert(state() == "Trig'd");
+    assert(model.sampleVoltage(0, -1e-9) < model.sampleVoltage(0, 1e-9));
+    const double crossingTime = std::asin(0.5) / (2.0 * std::acos(-1.0) * 1e6);
+    const double shared = 0.6 * std::sin(2.0 * std::acos(-1.0) * 0.75e6 * crossingTime + 0.7);
+    assert(std::abs(model.sampleVoltage(1, 0) - shared) < 0.02);
+    model.advance(0.030);
+    assert(std::abs(model.sampleVoltage(1, 0) - shared) < 0.02);
+
+    open(model, MenuPage::Trigger);
+    edit(model, "Slope");
+    model.advance(0.016);
+    assert(model.sampleVoltage(0, -1e-9) > model.sampleVoltage(0, 1e-9));
+    model.setTriggerLevelVolts(0.4);
+    model.advance(0.016);
+    assert(state() == "Auto");
+    const double freeRunning = model.sampleVoltage(0, 0);
+    model.advance(0.016);
+    assert(!near(model.sampleVoltage(0, 0), freeRunning));
+
+    edit(model, "Mode", 1);
+    assert(model.captureMode() == CaptureMode::Normal);
+    assert(state() == "Ready");
+    const double frozen = model.sampleVoltage(0, 0);
+    const auto untriggered = model.historyIndex();
+    model.advance(0.016);
+    assert(model.historyIndex() == untriggered);
+    assert(model.sampleVoltage(0, 0) == frozen);
+    model.setTriggerLevelVolts(0.1);
+    model.advance(0.016);
+    assert(state() == "Trig'd");
+    assert(std::abs(model.sampleVoltage(0, 0) - 0.1) < 0.01);
+    model.dispatch(UiAction::RunStop);
+    assert(state() == "Stop");
+    model.advance(0.016);
+    assert(std::abs(model.sampleVoltage(0, 0) - 0.1) < 0.01);
+    model.dispatch(UiAction::RunStop);
+    assert(model.captureMode() == CaptureMode::Normal && state() == "Ready");
+
+    model.setTriggerLevelVolts(2);
+    model.dispatch(UiAction::Single);
+    model.advance(0.016);
+    assert(model.isRunning() && state() == "Ready");
+    const auto armed = model.historyIndex();
+    model.setTriggerLevelVolts(-0.1);
+    model.advance(0.016);
+    assert(!model.isRunning() && state() == "Stop");
+    assert(model.historyIndex() == armed + 1);
+    assert(std::abs(model.sampleVoltage(0, 0) + 0.1) < 0.01);
+    model.advance(0.016);
+    assert(model.historyIndex() == armed + 1);
+    model.dispatch(UiAction::Force);
+    assert(model.historyIndex() == armed + 2 && state() == "Stop");
+    model.advance(0.016);
+    assert(model.historyIndex() == armed + 2);
+    edit(model, "Mode", -1);
+    model.setTriggerLevelVolts(2);
+    model.dispatch(UiAction::Force);
+    assert(state() == "Trig'd");
+    model.advance(0.016);
+    assert(state() == "Ready" && model.historyIndex() == armed + 3);
+    model.dispatch(UiAction::Single);
+    model.dispatch(UiAction::Force);
+    assert(state() == "Stop" && model.historyIndex() == armed + 4);
+}
+
+void testAcquisitionHistory()
+{
+    ScopeModel model;
+    model.setTriggerLevelVolts(0.2);
+    model.advance(0.016);
+    model.setTriggerLevelVolts(0.1);
+    model.advance(0.016);
+    open(model, MenuPage::Acquisition);
+    edit(model, "History frame", -1);
+    assert(model.historyIndex() == 2 && !model.isRunning());
+    assert(std::abs(model.sampleVoltage(0, 0) - 0.2) < 0.01);
+    edit(model, "History frame", -1);
+    assert(model.historyIndex() == 1 && near(model.sampleVoltage(0, 0), 0.0));
+    toolbar(model, ToolbarCommand::Undo);
+    assert(model.historyIndex() == 2);
+    toolbar(model, ToolbarCommand::Undo);
+    assert(model.isRunning() && model.historyIndex() == 3);
+    toolbar(model, ToolbarCommand::Redo);
+    assert(!model.isRunning() && model.historyIndex() == 2);
+}
+
+void testVertical()
+{
+    ScopeModel model;
+    open(model, MenuPage::Vertical);
+    const auto dialog = model.dialog();
+    assert(dialog.title == "Vertical");
+    assert(dialog.sections.size() == 5);
+    assert(dialog.sections[0] == "Setup" && dialog.sections[1] == "Bandwidth" &&
+           dialog.sections[2] == "Probe" && dialog.sections[3] == "Probe Info" && dialog.sections[4] == "Other");
+    assert(dialog.channelTabs.size() == 4);
+    assert(dialog.channelTabs[0] == "C1" && dialog.channelTabs[1] == "C2" &&
+           dialog.channelTabs[2] == "C3" && dialog.channelTabs[3] == "C4");
+    assert(dialog.channelTabEnabled.size() == 4);
+    assert(dialog.channelTabEnabled[0] && dialog.channelTabEnabled[1] && dialog.channelTabEnabled[2] &&
+           !dialog.channelTabEnabled[3]);
+    assert(dialog.activeChannelTab == 0);
+    assert(dialog.tiles.size() == 9);
+    const std::array<std::pair<int, int>, 9> expectedPositions{{
+        {0, 0}, {0, 1}, {1, 1}, {0, 2}, {0, 3}, {1, 3}, {0, 4}, {0, 5}, {0, 6},
+    }};
+    for(std::size_t i = 0; i < dialog.tiles.size(); ++i) {
+        assert(dialog.tiles[i].enabled);
+        assert(dialog.tiles[i].column == expectedPositions[i].first);
+        assert(dialog.tiles[i].row == expectedPositions[i].second);
+    }
+    assert(tile(model, "Show channel").on);
+    assert(tile(model, "Vertical scale").value == "100 mV/div");
+    assert(tile(model, "Offset").value == "0 V");
+    assert(tile(model, "Position").value == "0 div");
+    assert(tile(model, "Coupling").value == "DC");
+    assert(tile(model, "Termination").value == u8"50 \u03A9");
+    assert(!tile(model, "Invert channel").on);
+    assert(tile(model, "Label").kind == TileKind::Text && tile(model, "Label").value.empty());
+    assert(tile(model, "Skew").value == "0 s");
+    assert(model.signalCards()[0].scale == "100 mV/");
+    assert(model.signalCards()[0].coupling == u8"DC 50 \u03A9");
+
+    edit(model, "Vertical scale");
+    const std::array<std::string_view, 5> steps{"200 mV/div", "500 mV/div", "1 V/div", "2 V/div", "5 V/div"};
+    for(const auto scale : steps) {
+        model.knobTurn(1);
+        assert(tile(model, "Vertical scale").value == scale);
+    }
+    model.knobTurn(std::numeric_limits<int>::max());
+    assert(tile(model, "Vertical scale").value == "5 V/div");
+    model.knobTurn(std::numeric_limits<int>::min());
+    assert(tile(model, "Vertical scale").value == "10 mV/div");
+    model.dispatch(UiAction::CloseMenu);
+    model.knobTurn(3);
+    assert(near(model.selectedChannel().voltsPerDivision, 0.1));
+    open(model, MenuPage::Vertical);
+
+    edit(model, "Offset", 2);
+    edit(model, "Position", 1);
+    edit(model, "Invert channel");
+    assert(near(model.displayDivisions(0, 0.18), -1.75));
+    assert(model.verticalTickLabel(0, -1) == "105 mV");
+    model.setTileText(tileIndex(model, "Label"), "Input");
+    assert(tile(model, "Label").value == "Input");
+    edit(model, "Skew", 1);
+    assert(tile(model, "Skew").value == "20 ns");
+    edit(model, "Coupling");
+    assert(tile(model, "Coupling").value == "AC" && model.selectedChannel().acCoupled);
+    edit(model, "Coupling");
+    assert(tile(model, "Coupling").value == "GND");
+    model.advance(0.016);
+    assert(model.sampleVoltage(0, 0.1e-6) == 0);
+    edit(model, "Coupling");
+    assert(tile(model, "Coupling").value == "DC");
+
+    model.dispatch(UiAction::SelectSection, 1);
+    assert(model.dialog().tiles.size() == 2);
+    edit(model, "Bandwidth");
+    assert(tile(model, "Bandwidth").value == "20 MHz" && model.signalCards()[0].bandwidth == "Full");
+    edit(model, "Limit bandwidth");
+    assert(model.signalCards()[0].bandwidth == "20 MHz");
+    edit(model, "Bandwidth");
+    assert(model.signalCards()[0].bandwidth == "200 MHz");
+    model.dispatch(UiAction::SelectSection, 2);
+    edit(model, "Attenuation", -1);
+    assert(tile(model, "Attenuation").value == "1000X");
+    model.dispatch(UiAction::SelectSection, 3);
+    const auto info = model.dialog();
+    assert(!info.tiles.empty());
+    for(const auto& item : info.tiles) {
+        assert(item.kind == TileKind::Text && !item.enabled);
+    }
+    model.dispatch(UiAction::SelectSection, 4);
+    edit(model, "Zero offset");
+    assert(model.selectedChannel().offsetVolts == 0.0);
+    model.dispatch(UiAction::SelectChannel, 3);
+    assert(model.dialog().activeChannelTab == 3 && !model.channels()[3].enabled);
+}
+
+void testDiagrams()
+{
+    ScopeModel model;
+    assertMasks(model, {2, 4, 1});
+    const auto overlay = DropZone::Overlay;
+    model.dropChannel(3, 0, overlay);
+    model.dropChannel(0, 5, overlay);
+    assertMasks(model, {2, 4, 1});
+    model.dispatch(UiAction::ToggleChannel, 3);
+    assertMasks(model, {1, 2, 4, 8});
+    model.dropChannel(3, 0, DropZone::Above);
+    assertMasks(model, {1, 2, 4, 8});
+    model.dropChannel(3, 0, overlay);
+    assertMasks(model, {9, 2, 4});
+    model.dispatch(UiAction::ToggleChannel, 1);
+    assertMasks(model, {9, 4});
+    model.dispatch(UiAction::ToggleChannel, 1);
+    assertMasks(model, {9, 4, 2});
+    model.dropChannel(3, 1, DropZone::Left);
+    assertMasks(model, {1, 8, 4, 2});
+    toolbar(model, ToolbarCommand::Undo);
+    assertMasks(model, {9, 4, 2});
+    toolbar(model, ToolbarCommand::Redo);
+    assertMasks(model, {1, 8, 4, 2});
+
+    for(const auto zone : {DropZone::Left, DropZone::Right, DropZone::Above, DropZone::Below}) {
+        model.dispatch(UiAction::AddDiagramSet);
+        assert(model.activeDiagramSet() == 1);
+        assertMasks(model, {15});
+        model.dropChannel(2, 0, zone);
+        if(zone == DropZone::Left || zone == DropZone::Above) {
+            assertMasks(model, {4, 11});
+        }
+        else {
+            assertMasks(model, {11, 4});
+        }
+        model.dispatch(UiAction::CloseDiagramSet, 1);
+        assert(model.diagramSets().size() == 1);
+    }
+    for(int ch = 0; ch < 4; ++ch) {
+        model.dispatch(UiAction::ToggleChannel, ch);
+    }
+    assertMasks(model, {});
+    model.dispatch(UiAction::ToggleChannel, 1);
+    assertMasks(model, {2});
+}
+
+void testAnalysisAndPreset()
+{
+    ScopeModel model;
+    assert(!model.toolbarState(ToolbarCommand::Undo).enabled);
+    assert(!model.toolbarState(ToolbarCommand::Annotate).enabled);
+    model.setHorizontalPositionDivisions(1.0);
+    toolbar(model, ToolbarCommand::Undo);
+    assert(model.horizontalPositionDivisions() == 0.0);
+    assert(model.toolbarState(ToolbarCommand::Redo).enabled);
+    model.setHorizontalPositionDivisions(0.0);
+    assert(model.toolbarState(ToolbarCommand::Redo).enabled);
+    toolbar(model, ToolbarCommand::Redo);
+    assert(model.horizontalPositionDivisions() == 1.0);
+    toolbar(model, ToolbarCommand::Undo);
+    model.setTriggerLevelVolts(0.1);
+    assert(!model.toolbarState(ToolbarCommand::Redo).enabled);
+
+    model.dispatch(UiAction::AddDiagramSet);
+    assert(model.diagramSets().back().name == "Diagram Set 2");
+    toolbar(model, ToolbarCommand::AddSpectrum);
+    assert(model.activators().back().active);
+    toolbar(model, ToolbarCommand::AddCursor);
+    assert(model.page() == MenuPage::Cursor && model.cursorsEnabled());
+    toolbar(model, ToolbarCommand::Measure);
+    assert(model.page() == MenuPage::Measurement && model.toolbarState(ToolbarCommand::Measure).active);
+    const auto table = model.resultTable();
+    assert(table.visible && table.cells.size() == 11);
+    assert(table.cells[0].first == "C1 f" && table.cells[0].second == "1.000 MHz");
+    assert(table.cells[1].first == "C1 Vpp" && table.cells[1].second == "800 mV");
+    assert(table.cells[6].first == u8"\u0394x" && table.cells[6].second == "600 ns");
+    edit(model, "Type");
+    assert(tile(model, "Type").value == "Period");
+    assert(model.resultTable().cells.front().first == "C1 f");
+    toolbar(model, ToolbarCommand::Delete);
+    assert(!model.toolbarState(ToolbarCommand::Measure).active && model.resultTable().visible);
+    toolbar(model, ToolbarCommand::Delete);
+    assert(!model.cursorsEnabled() && !model.resultTable().visible);
+    toolbar(model, ToolbarCommand::Delete);
+    assert(!model.spectrumEnabled() && model.diagramSets().size() == 2);
+    toolbar(model, ToolbarCommand::Delete);
+    assert(model.diagramSets().size() == 1 && !model.toolbarState(ToolbarCommand::Delete).enabled);
+    toolbar(model, ToolbarCommand::Undo);
+    assert(model.diagramSets().size() == 2 && model.activeDiagramSet() == 1);
+    toolbar(model, ToolbarCommand::Zoom);
+    model.setZoomWindow(0.1, 0.6);
+    assert(near(model.zoomState().centerFraction, 0.3));
+    assert(model.toolbarState(ToolbarCommand::Zoom).active);
+    model.dispatch(UiAction::ToggleChannel, 3);
+    toolbar(model, ToolbarCommand::Preset);
+    assert(!model.channels()[3].enabled && model.selectedChannelIndex() == 0);
+    assertMasks(model, {2, 4, 1});
+    assert(!model.zoomState().active && model.zoomState().widthFraction == 0.2);
+    assert(model.triggerLevelVolts() == 0.0 && model.isRunning() && model.historyIndex() == 1);
+    assert(model.diagramSets().size() == 1 && !model.menuOpen() && model.page() == MenuPage::Vertical);
+    toolbar(model, ToolbarCommand::Undo);
+    assert(model.diagramSets().size() == 2 && model.zoomState().active && model.channels()[3].enabled);
+}
+
+void testAxisAndOtherPages()
+{
+    ScopeModel model;
+    open(model, MenuPage::Horizontal);
+    edit(model, "Timebase", -3);
+    model.setHorizontalPositionDivisions(1.0);
+    edit(model, "Delay", 10);
+    assert(model.horizontalTickLabel(1) == "-40 ns");
+    assert(model.horizontalTickLabel(3) == "0 s");
+    for(int tick = 0; tick <= 10; ++tick) {
+        const double time = (tick - 5 + model.horizontalPositionDivisions()) * model.secondsPerDivision() +
+                            model.triggerDelaySeconds();
+        assert(near(model.screenTime(tick / 10.0), time));
+        assert(model.horizontalTickLabel(tick) == format::time(model.screenTime(tick / 10.0)));
+    }
+    const auto header = model.statusHeader();
+    assert(header.timePerDiv == "20 ns/" && header.horizontalPos == "40 ns");
+    assert(header.recordLength == "2.5 kpts" && header.sampleRate == "12.5 GSa/s");
+    assert(header.date.size() == 10 && header.time.size() == 8);
+    const auto nav = model.navItems();
+    assert(nav.size() == 10 && !nav[7].enabled && nav[1].selected);
+
+    toolbar(model, ToolbarCommand::Settings);
+    model.setTileText(tileIndex(model, "Language"), "French");
+    edit(model, "Brightness", -20);
+    assert(tile(model, "Brightness").value == "80%");
+    open(model, MenuPage::Spectrum);
+    edit(model, "Span", 1);
+    edit(model, "Window");
+    assert(model.spectrumSpanHz() == 2e6 && model.spectrumWindow() == SpectrumWindow::Hamming);
+    open(model, MenuPage::Cursor);
+    model.setCursorFraction(1, 0.75);
+    edit(model, "Y2", 2);
+    assert(near(model.cursorYVolts(1), 0.07));
+    assert(tile(model, "X2").value == "90 ns");
+
+    open(model, MenuPage::SaveRecall);
+    assert(!tile(model, "Recall setup").enabled);
+    edit(model, "Save setup");
+    model.setHorizontalPositionDivisions(0.0);
+    edit(model, "Recall setup");
+    assert(model.horizontalPositionDivisions() == 1.0);
+    toolbar(model, ToolbarCommand::Undo);
+    assert(model.horizontalPositionDivisions() == 0.0);
+    edit(model, "Preset slot");
+    assert(!tile(model, "Recall setup").enabled);
+}
+
+void testRevisionSemantics()
+{
+    ScopeModel model;
+    const auto initialRevision = model.revision();
+    const auto initialWaveformRevision = model.waveformRevision();
+    (void)model.statusHeader();
+    (void)model.statusHeader();
+    assert(model.revision() == initialRevision);
+    assert(model.waveformRevision() == initialWaveformRevision);
+
+    model.advance(0.0);
+    assert(model.revision() == initialRevision && model.waveformRevision() == initialWaveformRevision);
+    model.setHorizontalPositionDivisions(1.0);
+    assert(model.revision() == initialRevision + 1);
+    model.setHorizontalPositionDivisions(1.0);
+    assert(model.revision() == initialRevision + 1);
+
+    model.setTriggerLevelVolts(2.0);
+    const auto beforeFreeRun = model.revision();
+    const auto beforeFreeRunWave = model.waveformRevision();
+    model.advance(0.01);
+    assert(model.revision() == beforeFreeRun + 1);
+    assert(model.waveformRevision() == beforeFreeRunWave + 1);
+    assert(model.statusHeader().triggerState == "Auto");
+
+    const auto beforeStop = model.revision();
+    model.dispatch(UiAction::RunStop);
+    assert(model.revision() == beforeStop + 1);
+    const auto stoppedRevision = model.revision();
+    const auto stoppedWave = model.waveformRevision();
+    model.advance(0.1);
+    assert(model.revision() == stoppedRevision && model.waveformRevision() == stoppedWave);
+}
+
+struct CsvBuffer {
+    char bytes[1024]{};
+    std::size_t size = 0;
+};
+
+bool appendCsv(void* context, std::string_view chunk)
+{
+    auto& buffer = *static_cast<CsvBuffer*>(context);
+    if(chunk.size() > sizeof(buffer.bytes) - buffer.size) {
+        return false;
+    }
+    std::memcpy(buffer.bytes + buffer.size, chunk.data(), chunk.size());
+    buffer.size += chunk.size();
+    return true;
+}
+
+void testAcquisitionAndMeasurementFeatures()
+{
+    ScopeModel model;
+    const double sampleValue = model.sampleVoltage(0, 0.173e-6);
+    model.setAcquisitionMode(AcquisitionMode::Average, 8);
+    assert(model.acquisitionMode() == AcquisitionMode::Average && model.averageCount() == 8);
+    const double averagedValue = model.sampleVoltage(0, 0.173e-6);
+    assert(std::abs(sampleValue - averagedValue) > 1e-7);
+    model.setAcquisitionMode(AcquisitionMode::Average, 1000);
+    assert(model.averageCount() == 64);
+    model.setAcquisitionMode(AcquisitionMode::HighRes);
+    assert(model.statusHeader().acquisitionMode == "High Res");
+    model.setAcquisitionMode(AcquisitionMode::PeakDetect);
+    assert(model.acquisitionMode() == AcquisitionMode::PeakDetect);
+    open(model, MenuPage::Acquisition);
+    assert(tile(model, "Acquisition mode").value == "Peak Detect");
+
+    constexpr std::array<MeasurementType, 8> types{
+        MeasurementType::Frequency, MeasurementType::Period, MeasurementType::PeakToPeak,
+        MeasurementType::Maximum, MeasurementType::Minimum, MeasurementType::Amplitude,
+        MeasurementType::Rms, MeasurementType::Mean,
+    };
+    for(std::size_t i = 0; i < types.size(); ++i) {
+        assert(model.addMeasurementItem(i % kChannelCount, types[i]));
+    }
+    assert(!model.addMeasurementItem(0, MeasurementType::RiseTime));
+    assert(model.measurementResults().size() == 8);
+    assert(!model.measurementResults()[0].valid && model.resultTable().visible);
+    const auto previousCount = model.historyIndex();
+    model.dispatch(UiAction::Force);
+    assert(model.historyIndex() == previousCount + 1);
+    const auto& result = model.measurementResults()[0];
+    assert(result.valid && result.count == 1 && result.minimum == result.current &&
+           result.maximum == result.current && result.standardDeviation == 0.0);
+    model.dispatch(UiAction::Force);
+    assert(model.measurementResults()[0].count == 2);
+    assert(model.measurementResults()[0].standardDeviation == 0.0);
+    assert(model.resultTable().cells.size() >= 8U * 6U);
+    toolbar(model, ToolbarCommand::Delete);
+    assert(model.measurementResults().size() == 7);
+
+    model.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::Trigger));
+    edit(model, "Source", 2);
+    assert(model.triggerSource() == 2);
+    model.configureTrigger(TriggerType::PulseWidth, TriggerSlope::Both, PulseCondition::Equal,
+                           0.44e-6, true);
+    assert(model.triggerType() == TriggerType::PulseWidth && model.triggerNoiseReject());
+    assert(model.statusHeader().triggerSlope == "Both");
+    model.advance(0.016);
+    assert(model.statusHeader().triggerState == "Trig'd");
+    model.configureTrigger(TriggerType::PulseWidth, TriggerSlope::Falling, PulseCondition::Greater,
+                           2.0e-6, true);
+    model.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::Trigger));
+    edit(model, "Mode", 1);
+    assert(model.captureMode() == CaptureMode::Normal);
+    const auto normalHistory = model.historyIndex();
+    model.advance(0.016);
+    assert(model.statusHeader().triggerState == "Ready" && model.historyIndex() == normalHistory);
+    model.dispatch(UiAction::Force);
+    assert(model.statusHeader().triggerState == "Trig'd" && model.historyIndex() == normalHistory + 1);
+    model.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::Trigger));
+    edit(model, "Mode", 1);
+    assert(model.captureMode() == CaptureMode::Single);
+    const auto singleHistory = model.historyIndex();
+    model.advance(0.016);
+    assert(model.isRunning() && model.statusHeader().triggerState == "Ready");
+    model.dispatch(UiAction::Force);
+    assert(!model.isRunning() && model.statusHeader().triggerState == "Stop");
+    assert(model.historyIndex() == singleHistory + 1);
+
+    ScopeModel allTypes;
+    for(std::size_t index = 0; index < 8; ++index) {
+        assert(allTypes.addMeasurementItem(0, static_cast<MeasurementType>(index + 4)));
+    }
+    allTypes.dispatch(UiAction::Force);
+    for(const auto& item : allTypes.measurementResults()) {
+        assert(item.valid && item.count == 1 && std::isfinite(item.current));
+    }
+    ScopeModel invalidMeasurement;
+    open(invalidMeasurement, MenuPage::Vertical);
+    edit(invalidMeasurement, "Coupling");
+    edit(invalidMeasurement, "Coupling");
+    assert(invalidMeasurement.selectedChannel().coupling == Coupling::GND);
+    assert(invalidMeasurement.addMeasurementItem(0, MeasurementType::Rms));
+    invalidMeasurement.dispatch(UiAction::Force);
+    assert(!invalidMeasurement.measurementResults().back().valid);
+    bool foundInvalid = false;
+    for(const auto& cell : invalidMeasurement.resultTable().cells) {
+        foundInvalid = foundInvalid || cell.second == "Invalid";
+    }
+    assert(foundInvalid);
+}
+
+void testCursorAutosetMathAndZoom()
+{
+    ScopeModel model;
+    model.setCursorFraction(0, 0.3);
+    model.setCursorFraction(1, 0.7);
+    model.setCursorTracking(true, 0);
+    assert(model.cursorTracksWaveform() && model.cursorTrackChannel() == 0);
+    assert(near(model.cursorYVolts(0), model.sampleVoltage(0, model.screenTime(0.3))));
+    model.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::AddCursor));
+    const auto& cursorTable = model.resultTable();
+    assert(cursorTable.visible && cursorTable.cells.size() == 7);
+    assert(cursorTable.cells[2].first == u8"\u0394x" && cursorTable.cells[3].first == "1/Δx");
+
+    model.dispatch(UiAction::SelectChannel, 1);
+    const double beforeAutosetTimebase = model.secondsPerDivision();
+    model.dispatch(UiAction::AutoSetup);
+    assert(model.triggerSource() == 1 && model.captureMode() == CaptureMode::Auto);
+    assert(near(model.selectedChannel().voltsPerDivision, 0.2));
+    assert(near(model.secondsPerDivision(), 200e-9));
+    assert(near(model.triggerLevelVolts(), 0.0));
+    toolbar(model, ToolbarCommand::Undo);
+    assert(near(model.secondsPerDivision(), beforeAutosetTimebase));
+    assert(model.selectedChannelIndex() == 1);
+
+    model.configureMath(true, MathOperation::Add, 0, 1);
+    assert(model.mathEnabled() && model.signalCards().size() == kTraceCount);
+    assert(model.signalCards().back().name == "M1" && model.activators()[0].active);
+    assert((model.diagramSets()[0].masks.back() & (std::uint32_t{1} << kChannelCount)) != 0U);
+    const double time = 0.123e-6;
+    assert(near(model.sampleVoltage(kChannelCount, time), model.sampleVoltage(0, time) + model.sampleVoltage(1, time)));
+
+    open(model, MenuPage::Horizontal);
+    edit(model, "Timebase", 1);
+    model.configureMath(true, MathOperation::Fft, 0, 1);
+    std::array<double, kFftMagnitudeBinCount> bins{};
+    SpectrumAxis axis;
+    assert(!model.fftMagnitudes(bins.data(), bins.size() - 1, axis));
+    assert(model.fftMagnitudes(bins.data(), bins.size(), axis));
+    assert(std::abs(axis.stepHz - 200000.0) < 1e-6 && axis.startHz == 0.0 && axis.decibelsPerDivision == 10.0);
+    std::size_t peakBin = 1;
+    for(std::size_t i = 2; i < bins.size(); ++i) {
+        if(bins[i] > bins[peakBin]) {
+            peakBin = i;
+        }
+    }
+    assert(peakBin == 5 && bins[peakBin] > -14.0 && bins[peakBin] < -7.0);
+
+    toolbar(model, ToolbarCommand::Zoom);
+    model.setZoomWindow(0.6, 0.2);
+    const auto& zoom = model.zoomState();
+    assert(zoom.active && zoom.secondsPerDivision == model.zoomSecondsPerDivision());
+    const double previousZoomScale = zoom.secondsPerDivision;
+    assert(near(model.zoomScreenTime(0.5), model.screenTime(0.6)));
+    assert(near(model.zoomScreenTime(1.0) - model.zoomScreenTime(0.0),
+                10.0 * model.zoomSecondsPerDivision()));
+    open(model, MenuPage::Horizontal);
+    assert(tile(model, "Zoom timebase").kind == TileKind::Value);
+    edit(model, "Zoom timebase", 1);
+    assert(model.zoomSecondsPerDivision() > previousZoomScale);
+}
+
+void testSettingsSerializationAndCsv()
+{
+    ScopeModel model;
+    model.configureMath(true, MathOperation::Subtract, 0, 1);
+    model.addMeasurementItem(0, MeasurementType::Rms);
+    model.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::AddCursor));
+    model.setCursorFraction(0, 0.25);
+    model.setCursorFraction(1, 0.75);
+    model.configureTrigger(TriggerType::Edge, TriggerSlope::Falling, PulseCondition::Less,
+                           1.2e-6, false);
+    model.setAcquisitionMode(AcquisitionMode::Average, 16);
+    model.setZoomWindow(0.55, 0.3);
+    open(model, MenuPage::Settings);
+    edit(model, "Waveform intensity", -10);
+    edit(model, "Persistence");
+    edit(model, "Grid intensity", 10);
+    edit(model, "Trace style");
+    edit(model, "Backlight", -20);
+    assert(model.displaySettings().intensity == 90);
+    assert(model.displaySettings().persistence == PersistenceMode::Short);
+    assert(model.displaySettings().gridIntensity == 60);
+    assert(model.displaySettings().traceStyle == TraceStyle::Dots);
+    assert(model.displaySettings().backlight == 80);
+
+    open(model, MenuPage::SaveRecall);
+    edit(model, "Preset slot", 9);
+    edit(model, "Save setup");
+    assert(tile(model, "Recall setup").enabled);
+    model.setTriggerLevelVolts(0.4);
+    edit(model, "Recall setup");
+    assert(model.triggerLevelVolts() != 0.4);
+
+    std::array<std::uint8_t, kSettingsBufferCapacity> bytes{};
+    const auto byteCount = model.saveSettings(bytes.data(), bytes.size());
+    assert(byteCount > 0 && byteCount < bytes.size());
+    ScopeModel restored;
+    assert(restored.loadSettings(bytes.data(), byteCount));
+    assert(restored.channels() == model.channels());
+    assert(restored.selectedChannelIndex() == model.selectedChannelIndex());
+    assert(restored.page() == model.page() && restored.menuOpen() == model.menuOpen());
+    assert(restored.captureMode() == model.captureMode() && restored.isRunning() == model.isRunning());
+    assert(restored.triggerSource() == model.triggerSource() && restored.triggerSlope() == model.triggerSlope());
+    assert(restored.triggerType() == model.triggerType() && restored.triggerLevelVolts() == model.triggerLevelVolts());
+    assert(restored.triggerRisingEdge() == model.triggerRisingEdge());
+    assert(restored.triggerDelaySeconds() == model.triggerDelaySeconds());
+    assert(restored.secondsPerDivision() == model.secondsPerDivision());
+    assert(restored.horizontalPositionDivisions() == model.horizontalPositionDivisions());
+    assert(restored.historyIndex() == model.historyIndex());
+    assert(restored.measurements().frequencyHz == model.measurements().frequencyHz);
+    assert(restored.measurements().peakToPeakVolts == model.measurements().peakToPeakVolts);
+    assert(restored.measurements().rmsVolts == model.measurements().rmsVolts);
+    assert(restored.measurements().meanVolts == model.measurements().meanVolts);
+    for(std::size_t i = 0; i < 4; ++i) {
+        assert(restored.measurementEnabled(i) == model.measurementEnabled(i));
+    }
+    assert(restored.spectrumEnabled() == model.spectrumEnabled());
+    assert(restored.spectrumSpanHz() == model.spectrumSpanHz());
+    assert(restored.spectrumWindow() == model.spectrumWindow());
+    assert(restored.acquisitionMode() == model.acquisitionMode() && restored.averageCount() == model.averageCount());
+    assert(restored.pulseCondition() == model.pulseCondition());
+    assert(restored.pulseWidthSeconds() == model.pulseWidthSeconds());
+    assert(restored.triggerNoiseReject() == model.triggerNoiseReject());
+    assert(restored.cursorsEnabled() == model.cursorsEnabled() && restored.cursorOneFraction() == model.cursorOneFraction());
+    assert(restored.cursorTwoFraction() == model.cursorTwoFraction());
+    assert(restored.cursorYVolts(0) == model.cursorYVolts(0));
+    assert(restored.cursorTracksWaveform() == model.cursorTracksWaveform());
+    assert(restored.cursorTrackChannel() == model.cursorTrackChannel());
+    assert(restored.mathEnabled() == model.mathEnabled() && restored.mathOperation() == model.mathOperation());
+    assert(restored.mathSourceA() == model.mathSourceA() && restored.mathSourceB() == model.mathSourceB());
+    assert(restored.zoomSecondsPerDivision() == model.zoomSecondsPerDivision());
+    assert(restored.zoomScreenTime(0.3) == model.zoomScreenTime(0.3));
+    assert(restored.screenTime(0.3) == model.screenTime(0.3));
+    assert(restored.zoomState().active == model.zoomState().active);
+    assert(restored.zoomState().centerFraction == model.zoomState().centerFraction);
+    assert(restored.zoomState().widthFraction == model.zoomState().widthFraction);
+    assert(restored.displaySettings() == model.displaySettings());
+    assert(restored.measurementResults() == model.measurementResults());
+    assert(restored.diagramSets().size() == model.diagramSets().size());
+    assert(restored.diagramSets()[0] == model.diagramSets()[0]);
+    assert(restored.activeDiagramSet() == model.activeDiagramSet());
+    assert(restored.signalCards().size() == model.signalCards().size());
+    assert(restored.activators().size() == model.activators().size());
+    assert(restored.navItems().size() == model.navItems().size());
+    assert(restored.dialog().tiles.size() == model.dialog().tiles.size());
+    for(std::size_t i = 0; i < model.signalCards().size(); ++i) {
+        assert(restored.signalCards()[i].name == model.signalCards()[i].name);
+        assert(restored.signalCards()[i].scale == model.signalCards()[i].scale);
+        assert(restored.signalCards()[i].offset == model.signalCards()[i].offset);
+        assert(restored.signalCards()[i].enabled == model.signalCards()[i].enabled);
+    }
+    for(std::size_t i = 0; i < model.navItems().size(); ++i) {
+        assert(restored.navItems()[i].label == model.navItems()[i].label);
+        assert(restored.navItems()[i].page == model.navItems()[i].page);
+        assert(restored.navItems()[i].enabled == model.navItems()[i].enabled);
+        assert(restored.navItems()[i].selected == model.navItems()[i].selected);
+    }
+    assert(restored.resultTable().cells.size() == model.resultTable().cells.size());
+    for(std::size_t i = 0; i < model.resultTable().cells.size(); ++i) {
+        assert(restored.resultTable().cells[i].first == model.resultTable().cells[i].first);
+        assert(restored.resultTable().cells[i].second == model.resultTable().cells[i].second);
+    }
+    assert(restored.statusHeader().triggerState == model.statusHeader().triggerState);
+    assert(restored.statusHeader().triggerMode == model.statusHeader().triggerMode);
+    assert(restored.statusHeader().acquisitionMode == model.statusHeader().acquisitionMode);
+    assert(restored.statusHeader().history == model.statusHeader().history);
+    assert(restored.toolbarState(ToolbarCommand::Undo).enabled == model.toolbarState(ToolbarCommand::Undo).enabled);
+    assert(restored.toolbarState(ToolbarCommand::Redo).enabled == model.toolbarState(ToolbarCommand::Redo).enabled);
+    for(int command = static_cast<int>(ToolbarCommand::Undo);
+        command <= static_cast<int>(ToolbarCommand::Settings); ++command) {
+        const auto toolbarCommand = static_cast<ToolbarCommand>(command);
+        assert(restored.toolbarState(toolbarCommand).enabled == model.toolbarState(toolbarCommand).enabled);
+        assert(restored.toolbarState(toolbarCommand).active == model.toolbarState(toolbarCommand).active);
+    }
+    assert(tile(restored, "Recall setup").enabled == tile(model, "Recall setup").enabled);
+    assert(std::abs(restored.sampleVoltage(0, 0.15e-6) - model.sampleVoltage(0, 0.15e-6)) < 1e-12);
+    assert(restored.sampleVoltage(1, 0.15e-6) == model.sampleVoltage(1, 0.15e-6));
+    assert(restored.displayDivisions(0, 0.1) == model.displayDivisions(0, 0.1));
+    assert(restored.verticalTickLabel(0, 2) == model.verticalTickLabel(0, 2));
+    assert(restored.horizontalTickLabel(3) == model.horizontalTickLabel(3));
+
+    bytes[byteCount / 2] ^= 0x80U;
+    assert(!restored.loadSettings(bytes.data(), byteCount));
+
+    CsvBuffer csv;
+    assert(restored.exportCsv(0.0, 1e-9, 3, appendCsv, &csv));
+    assert(std::string_view(csv.bytes, csv.size).find("Time (s),CH1 (V)") == 0);
+    assert(std::string_view(csv.bytes, csv.size).find(",M1 (V)") != std::string_view::npos);
+    assert(!restored.exportCsv(0.0, 0.0, 3, appendCsv, &csv));
+}
+
+void testZeroAllocationsAndModelSize()
+{
+    ScopeModel model;
+    model.configureMath(true, MathOperation::Add, 0, 1);
+    model.addMeasurementItem(0, MeasurementType::Frequency);
+    std::array<double, kFftMagnitudeBinCount> bins{};
+    SpectrumAxis axis;
+    (void)model.fftMagnitudes(bins.data(), bins.size(), axis);
+    (void)model.statusHeader();
+    (void)model.dialog();
+    (void)model.signalCards();
+    (void)model.navItems();
+    (void)model.resultTable();
+
+    gAllocationCount = 0;
+    gCountAllocations = true;
+    constexpr std::array<MenuPage, 10> pages{
+        MenuPage::Vertical, MenuPage::Horizontal, MenuPage::Trigger, MenuPage::Acquisition,
+        MenuPage::Measurement, MenuPage::Cursor, MenuPage::Spectrum, MenuPage::Math,
+        MenuPage::Settings, MenuPage::SaveRecall,
+    };
+    for(int iteration = 0; iteration < 1000; ++iteration) {
+        model.dispatch(UiAction::SelectPage, static_cast<int>(pages[static_cast<std::size_t>(iteration) % pages.size()]));
+        if(model.page() == MenuPage::Vertical) {
+            model.dispatch(UiAction::SelectSection, (iteration / static_cast<int>(pages.size())) % 5);
+        }
+        model.advance(0.001);
+        (void)model.channels();
+        (void)model.selectedChannel();
+        (void)model.selectedChannelIndex();
+        (void)model.page();
+        (void)model.captureMode();
+        (void)model.isRunning();
+        (void)model.triggerSource();
+        (void)model.triggerRisingEdge();
+        (void)model.triggerLevelVolts();
+        (void)model.triggerDelaySeconds();
+        (void)model.secondsPerDivision();
+        (void)model.horizontalPositionDivisions();
+        (void)model.cursorsEnabled();
+        (void)model.cursorOneFraction();
+        (void)model.cursorTwoFraction();
+        (void)model.cursorYVolts(0);
+        (void)model.spectrumEnabled();
+        (void)model.spectrumSpanHz();
+        (void)model.spectrumWindow();
+        (void)model.historyIndex();
+        (void)model.measurements();
+        (void)model.measurementEnabled(0);
+        (void)model.acquisitionMode();
+        (void)model.averageCount();
+        (void)model.triggerType();
+        (void)model.triggerSlope();
+        (void)model.pulseCondition();
+        (void)model.pulseWidthSeconds();
+        (void)model.triggerNoiseReject();
+        (void)model.measurementResults();
+        (void)model.cursorTracksWaveform();
+        (void)model.cursorTrackChannel();
+        (void)model.mathEnabled();
+        (void)model.mathOperation();
+        (void)model.mathSourceA();
+        (void)model.mathSourceB();
+        (void)model.zoomSecondsPerDivision();
+        (void)model.zoomScreenTime(0.5);
+        (void)model.displaySettings();
+        (void)model.screenTime(0.5);
+        (void)model.sampleVoltage(0, 0.5e-6);
+        (void)model.sampleVoltage(kChannelCount, 0.5e-6);
+        (void)model.displayDivisions(0, 0.1);
+        (void)model.verticalTickLabel(0, 1);
+        (void)model.horizontalTickLabel(5);
+        (void)model.statusHeader();
+        for(int command = 0; command <= static_cast<int>(ToolbarCommand::Settings); ++command) {
+            (void)model.toolbarState(static_cast<ToolbarCommand>(command));
+        }
+        (void)model.signalCards();
+        (void)model.activators();
+        (void)model.diagramSets();
+        (void)model.activeDiagramSet();
+        (void)model.dialog();
+        (void)model.navItems();
+        (void)model.menuOpen();
+        (void)model.revision();
+        (void)model.waveformRevision();
+        (void)model.resultTable();
+        (void)model.zoomState();
+    }
+    gCountAllocations = false;
+    assert(gAllocationCount == 0);
+    std::fprintf(stderr, "sizeof(ScopeModel) = %zu bytes\n", sizeof(ScopeModel));
+    assert(sizeof(ScopeModel) < 64U * 1024U);
+}
+
+} // namespace
+
+int main()
+{
+    testTrigger();
+    testAcquisitionHistory();
+    testVertical();
+    testDiagrams();
+    testAnalysisAndPreset();
+    testAxisAndOtherPages();
+    testRevisionSemantics();
+    testAcquisitionAndMeasurementFeatures();
+    testCursorAutosetMathAndZoom();
+    testSettingsSerializationAndCsv();
+    testZeroAllocationsAndModelSize();
+    std::cout << "All ScopeModel tests passed.\n";
+}

@@ -1,0 +1,344 @@
+#pragma once
+
+#include "scope_ui_state.hpp"
+#include "scope_limits.hpp"
+
+#include <array>
+#include <optional>
+#include <string_view>
+
+namespace freescope {
+
+constexpr std::size_t kChannelCount = 4;
+constexpr std::size_t kTraceCount = kChannelCount + 1;
+constexpr std::size_t kFftSize = 1024;
+constexpr std::size_t kFftMagnitudeBinCount = kFftSize / 2 + 1;
+constexpr std::size_t kTimebaseCount = 12;
+
+enum class CaptureMode { Auto, Normal, Single };
+enum class MenuPage { Vertical, Horizontal, Trigger, Acquisition, Measurement, Cursor,
+                      Spectrum, SaveRecall, Settings, Math };
+enum class Waveform { Sine, Square, Triangle, Pulse };
+enum class Coupling { DC, AC, GND };
+enum class Bandwidth { Full, Limit20MHz, Limit200MHz };
+enum class AcquisitionMode { Sample, PeakDetect, HighRes, Average };
+enum class TriggerType { Edge, PulseWidth };
+enum class TriggerSlope { Rising, Falling, Both };
+enum class PulseCondition { Less, Greater, Equal };
+enum class MeasurementType { Frequency, Period, PeakToPeak, Maximum, Minimum, Amplitude, Rms, Mean,
+                             RiseTime, FallTime, DutyCycle, PulseWidth };
+enum class SpectrumWindow { Hann, Hamming, Rectangular, Blackman };
+enum class MathOperation { Add, Subtract, Multiply, Invert, Fft };
+enum class PersistenceMode { Off, Short, Infinite };
+enum class TraceStyle { Dots, Vectors };
+
+struct SpectrumAxis {
+    double startHz = 0.0;
+    double stepHz = 0.0;
+    double referenceLevelDbV = 0.0;
+    double decibelsPerDivision = 10.0;
+};
+
+struct MeasurementResult {
+    std::size_t source = 0;
+    MeasurementType type = MeasurementType::Frequency;
+    double current = 0.0;
+    double mean = 0.0;
+    double minimum = 0.0;
+    double maximum = 0.0;
+    double standardDeviation = 0.0;
+    std::uint64_t count = 0;
+    bool valid = false;
+    double sumSquaredDelta = 0.0;
+
+    bool operator==(const MeasurementResult& other) const;
+};
+
+struct DisplaySettingsState {
+    int intensity = 100;
+    PersistenceMode persistence = PersistenceMode::Off;
+    int gridIntensity = 50;
+    TraceStyle traceStyle = TraceStyle::Vectors;
+    int backlight = 100;
+
+    bool operator==(const DisplaySettingsState& other) const;
+};
+
+struct TraceColor {
+    std::uint8_t red;
+    std::uint8_t green;
+    std::uint8_t blue;
+};
+
+struct ChannelState {
+    std::string_view name;
+    TraceColor color;
+    Waveform waveform;
+    double voltsPerDivision;
+    double offsetDivisions;
+    double peakToPeakVolts;
+    double frequencyHz;
+    double phaseRadians;
+    int scaleIndex;
+    int probeRatioIndex;
+    bool enabled;
+    bool acCoupled;
+    bool terminatedAtFiftyOhms;
+    bool bandwidthLimit;
+    double offsetVolts = 0.0;
+    bool invert = false;
+    Text64 label;
+    double skewSeconds = 0.0;
+    Coupling coupling = Coupling::DC;
+    Bandwidth bandwidth = Bandwidth::Full;
+
+    bool operator==(const ChannelState& other) const;
+};
+
+struct MeasurementValues {
+    double frequencyHz;
+    double peakToPeakVolts;
+    double rmsVolts;
+    double meanVolts;
+};
+
+enum class UiAction {
+    RunStop, AutoSetup, Single, Force,
+    SelectChannel, ToggleChannel, SelectPage, SelectSection, ToggleMenu, CloseMenu,
+    TileActivate, Toolbar, SelectDiagramSet, AddDiagramSet, CloseDiagramSet,
+};
+
+class ScopeModel {
+public:
+    ScopeModel();
+
+    const std::array<ChannelState, kChannelCount>& channels() const;
+    const ChannelState& selectedChannel() const;
+    std::size_t selectedChannelIndex() const;
+    MenuPage page() const;
+    CaptureMode captureMode() const;
+    bool isRunning() const;
+    std::size_t triggerSource() const;
+    bool triggerRisingEdge() const;
+    double triggerLevelVolts() const;
+    double triggerDelaySeconds() const;
+    double secondsPerDivision() const;
+    double horizontalPositionDivisions() const;
+    bool cursorsEnabled() const;
+    double cursorOneFraction() const;
+    double cursorTwoFraction() const;
+    double cursorYVolts(int which) const;
+    bool spectrumEnabled() const;
+    double spectrumSpanHz() const;
+    SpectrumWindow spectrumWindow() const;
+    std::uint64_t historyIndex() const;
+    MeasurementValues measurements() const;
+    bool measurementEnabled(std::size_t index) const;
+    AcquisitionMode acquisitionMode() const;
+    std::size_t averageCount() const;
+    TriggerType triggerType() const;
+    TriggerSlope triggerSlope() const;
+    PulseCondition pulseCondition() const;
+    double pulseWidthSeconds() const;
+    bool triggerNoiseReject() const;
+    const StaticVector<MeasurementResult, kMeasurementCapacity>& measurementResults() const;
+    bool cursorTracksWaveform() const;
+    std::size_t cursorTrackChannel() const;
+    bool mathEnabled() const;
+    MathOperation mathOperation() const;
+    std::size_t mathSourceA() const;
+    std::size_t mathSourceB() const;
+    double zoomSecondsPerDivision() const;
+    double zoomScreenTime(double fraction) const;
+    const DisplaySettingsState& displaySettings() const;
+
+    double screenTime(double fraction) const;
+    double sampleVoltage(std::size_t ch, double t) const;
+    double displayDivisions(std::size_t ch, double volts) const;
+    FixedString<63> verticalTickLabel(std::size_t ch, int divisionsFromCenter) const;
+    FixedString<63> horizontalTickLabel(int tick) const;
+
+    const StatusHeaderState& statusHeader() const;
+    ToolbarItemState toolbarState(ToolbarCommand command) const;
+    const StaticVector<SignalCardState, kTraceCount>& signalCards() const;
+    const StaticVector<ActivatorState, kActivatorCapacity>& activators() const;
+    const StaticVector<DiagramSetState, kDiagramSetCapacity>& diagramSets() const;
+    std::size_t activeDiagramSet() const;
+    const DialogState& dialog() const;
+    const StaticVector<NavItemState, kNavItemCapacity>& navItems() const;
+    bool menuOpen() const;
+    /* Bumped on every user-visible state change (not by the clock or live animation). */
+    std::uint64_t revision() const { return revision_; }
+    /* Bumped whenever a new waveform frame may have been produced. */
+    std::uint64_t waveformRevision() const { return waveformRevision_; }
+    const ResultTableState& resultTable() const;
+    const ZoomState& zoomState() const;
+    bool fftMagnitudes(double* bins, std::size_t capacity, SpectrumAxis& axis) const;
+
+    void dispatch(UiAction action, int index = 0, int direction = 0);
+    void advance(double elapsedSeconds);
+    void dropChannel(std::size_t ch, std::size_t targetDiagram, DropZone zone);
+    void setChannelOffsetDivisions(std::size_t ch, double divisions);
+    void setCursorFraction(int which, double fraction);
+    void setZoomWindow(double centerFraction, double widthFraction);
+    void knobTurn(int steps);
+    void setTriggerLevelVolts(double volts);
+    void setHorizontalPositionDivisions(double divisions);
+    void setTileText(int index, std::string_view value);
+    void setAcquisitionMode(AcquisitionMode mode, std::size_t averageCount = 2);
+    void configureTrigger(TriggerType type, TriggerSlope slope, PulseCondition condition,
+                         double pulseWidthSeconds, bool noiseReject);
+    bool addMeasurementItem(std::size_t source, MeasurementType type);
+    void setCursorTracking(bool enabled, std::size_t channel);
+    void configureMath(bool enabled, MathOperation operation, std::size_t sourceA, std::size_t sourceB);
+    void setZoomTimebaseIndex(int index);
+    using CsvSink = bool (*)(void* context, std::string_view chunk);
+    bool exportCsv(double startSeconds, double stepSeconds, std::size_t samples,
+                   CsvSink sink, void* context) const;
+    std::size_t saveSettings(std::uint8_t* buffer, std::size_t capacity) const;
+    bool loadSettings(const std::uint8_t* buffer, std::size_t size);
+
+private:
+    enum class AnalysisKind { Measurement, Cursors, Spectrum, DiagramSet, Math };
+    enum class DiagramArrangement { Auto, Overlay, Manual };
+    enum class TriggerState { Stop, Triggered, Ready, Auto };
+
+    struct AnalysisObject {
+        AnalysisKind kind;
+        std::size_t index;
+        bool operator==(const AnalysisObject& other) const;
+    };
+
+    struct Settings {
+        Settings();
+        bool operator==(const Settings& other) const;
+
+        std::array<ChannelState, kChannelCount> channels;
+        CaptureMode captureMode = CaptureMode::Auto;
+        bool running = true;
+        std::size_t triggerSource = 0;
+        bool triggerRising = true;
+        double triggerLevel = 0.0;
+        double triggerDelay = 0.0;
+        double triggerHoldoff = 0.0;
+        int timebaseIndex = 3;
+        double horizontalPosition = 0.0;
+        int horizontalReference = 1;
+        std::array<double, 2> cursorX{{0.35, 0.65}};
+        std::array<double, 2> cursorY{{-0.05, 0.05}};
+        int spectrumSpanIndex = 3;
+        SpectrumWindow spectrumWindow = SpectrumWindow::Hann;
+        std::array<bool, 4> measurementEnabled{{true, true, true, true}};
+        ZoomState zoom;
+        StaticVector<DiagramSetState, kDiagramSetCapacity> diagramSets;
+        StaticVector<DiagramArrangement, kDiagramSetCapacity> diagramArrangements;
+        std::size_t activeDiagramSet = 0;
+        std::size_t nextDiagramSetNumber = 2;
+        StaticVector<AnalysisObject, kAnalysisCapacity> analysis;
+        Text24 language = "English";
+        int brightness = 100;
+        int presetSlot = 0;
+        std::optional<std::uint64_t> historyFrame;
+        AcquisitionMode acquisitionMode = AcquisitionMode::Sample;
+        std::size_t averageCount = 2;
+        TriggerType triggerType = TriggerType::Edge;
+        TriggerSlope triggerSlope = TriggerSlope::Rising;
+        PulseCondition pulseCondition = PulseCondition::Less;
+        double pulseWidthSeconds = 0.5e-6;
+        bool triggerNoiseReject = false;
+        StaticVector<MeasurementResult, kMeasurementCapacity> measurementResults;
+        std::size_t measurementSource = 0;
+        MeasurementType measurementType = MeasurementType::Frequency;
+        bool cursorTrackWaveform = false;
+        std::size_t cursorTrackChannel = 0;
+        bool mathEnabled = false;
+        MathOperation mathOperation = MathOperation::Add;
+        std::size_t mathSourceA = 0;
+        std::size_t mathSourceB = 1;
+        int zoomTimebaseIndex = 3;
+        DisplaySettingsState display;
+    };
+
+    struct Trace {
+        std::uint64_t index;
+        double time;
+        std::array<Coupling, kChannelCount> coupling;
+        std::array<double, kChannelCount> skew;
+    };
+
+    enum class TileControl;
+    void editTile(int index, int steps);
+    DialogState buildDialog(StaticVector<TileControl, kDialogTileCapacity>* controls) const;
+    void selectPage(MenuPage page);
+    void useToolbar(ToolbarCommand command);
+    void autoset();
+    void setCaptureMode(CaptureMode mode);
+    void toggleRunning();
+    void resetAcquisition();
+    void updateTriggerState();
+    void capture(double time);
+    const Trace& currentTrace() const;
+    std::optional<double> triggerTime() const;
+    MeasurementValues measurements(std::size_t ch) const;
+    double measurementValue(std::size_t ch, MeasurementType type) const;
+    double sampleAnalogVoltage(std::size_t ch, double t) const;
+    void updateMeasurementStatistics();
+    void changeHistory(int steps);
+    void forceTrigger();
+    void refreshTriggerState(const Settings& previous);
+    void commit(Settings previous);
+    void restore(StaticVector<Settings, kUndoCapacity>& from, StaticVector<Settings, kUndoCapacity>& to);
+    void toggleChannel(std::size_t ch);
+    void reflowDiagrams(std::size_t changedChannel);
+    void addDiagramSet();
+    void closeDiagramSet(std::size_t index);
+    bool hasAnalysis(AnalysisKind kind) const;
+    void toggleAnalysis(AnalysisKind kind);
+    void addMeasurement();
+    void deleteAnalysis();
+    void stepScale(int steps);
+    void stepTimebase(int steps);
+    void stepSpectrumSpan(int steps);
+    double cursorDeltaSeconds() const;
+    static Text8 channelLabel(std::size_t ch);
+    static std::string_view pageName(MenuPage page);
+    static std::string_view modeName(CaptureMode mode);
+    static std::string_view couplingLabel(Coupling coupling);
+    static std::string_view bandwidthLabel(Bandwidth bandwidth);
+
+    Settings settings_;
+    StaticVector<Settings, kUndoCapacity> undo_;
+    StaticVector<Settings, kRedoCapacity> redo_;
+    std::array<std::optional<Settings>, kSettingsSlotCount> savedSetups_;
+    std::size_t selectedChannel_ = 0;
+    MenuPage page_ = MenuPage::Vertical;
+    bool menuOpen_ = false;
+    std::uint64_t revision_ = 1;
+    std::uint64_t waveformRevision_ = 1;
+    int section_ = 0;
+    int activeTile_ = 0;
+    TriggerState triggerState_ = TriggerState::Auto;
+    double autoTime_ = 0.0;
+    double triggerElapsed_ = 0.0;
+    StaticVector<Trace, kHistoryCapacity> traces_;
+    std::uint64_t nextTraceIndex_ = 1;
+
+    mutable std::uint64_t cachedRevision_ = 0;
+    mutable StatusHeaderState statusHeaderCache_;
+    mutable StaticVector<SignalCardState, kTraceCount> signalCardsCache_;
+    mutable StaticVector<ActivatorState, kActivatorCapacity> activatorsCache_;
+    mutable DialogState dialogCache_;
+    mutable StaticVector<NavItemState, kNavItemCapacity> navItemsCache_;
+    mutable ResultTableState resultTableCache_;
+
+    void refreshCachedState() const;
+    void buildCachedStatusHeader() const;
+    void buildCachedResultTable() const;
+    void markRevisionChanged();
+    std::size_t encodeSettingsSnapshot(const Settings& settings, std::uint8_t* buffer,
+                                       std::size_t capacity) const;
+    bool decodeSettingsSnapshot(Settings& settings, const std::uint8_t* buffer,
+                                std::size_t size) const;
+};
+
+} // namespace freescope

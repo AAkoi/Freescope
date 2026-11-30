@@ -1,0 +1,7 @@
+build/
+build-*/
+G*/
+ui-*.png
+run-*.txt
+cmake-build-*/
+out/

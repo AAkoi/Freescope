@@ -1,0 +1,134 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+#include "lvgl.h"
+#include "scope_model.hpp"
+#include "scope_ui_state.hpp"
+#include "ui_theme.hpp"
+
+namespace freescope {
+
+/* Screen-space rectangle that reacts to the pointer. */
+struct HitRegion {
+    lv_area_t area;
+    int kind;
+    int a;
+    int b;
+};
+
+struct DiagramGeometry {
+    std::array<lv_area_t, 4> areas{};
+    std::array<std::uint32_t, 4> masks{};
+    int count = 0;
+    lv_area_t bounds{};
+    int splitX = 0;
+    int splitY = 0;
+};
+
+class ScopeView {
+public:
+    ScopeView(ScopeModel& model, lv_group_t* inputGroup);
+    void build();
+    void refresh();
+    void setMenuVisible(bool visible);
+    void setDiagramSetIndex(int index);
+    void knobTurn(int steps);
+    void countDrawTasks(std::uint64_t& counter);
+
+private:
+    enum DragKind { DragNone, DragSplitX, DragSplitY, DragPan, DragChannelCard, DragZoom, DragCursor };
+
+    /* widgets, created in scope_view.cpp */
+    lv_obj_t* createSurface(int x, int y, int w, int h, lv_event_cb_t draw, lv_event_cb_t input);
+    template<void (ScopeView::*Draw)(lv_layer_t*)> static void drawSurface(lv_event_t* event);
+    bool syncMenuVisibility();
+    HitRegion* hitAt(std::vector<HitRegion>& regions, const lv_point_t& point);
+    static lv_point_t pointerOf(lv_event_t* event);
+    static void refreshTimer(lv_timer_t* timer);
+
+    /* toolbar and status header, view_toolbar.cpp */
+    static void toolbarInput(lv_event_t* event);
+    void drawToolbar(lv_layer_t* layer);
+    void drawStatus(lv_layer_t* layer);
+    void onToolbarInput(lv_event_code_t code, const lv_point_t& point);
+
+    /* diagrams, view_diagrams.cpp / view_traces.cpp / view_interact.cpp */
+    static void diagramInput(lv_event_t* event);
+    DiagramGeometry computeGeometry() const;
+    int resultTableHeight() const;
+    void drawDiagrams(lv_layer_t* layer);
+    void drawDiagramPane(lv_layer_t* layer, const DiagramGeometry& geometry, int slot);
+    void prepareTraces(const DiagramGeometry& geometry);
+    void drawTraces(lv_layer_t* layer, int slot);
+    void drawMarkers(lv_layer_t* layer, const lv_area_t& area, std::uint32_t mask);
+    void drawOverlays(lv_layer_t* layer, const DiagramGeometry& geometry);
+    void drawTabs(lv_layer_t* layer, const DiagramGeometry& geometry);
+    void drawResultTable(lv_layer_t* layer);
+    void drawDropPreview(lv_layer_t* layer, const DiagramGeometry& geometry);
+    void onDiagramInput(lv_event_code_t code, const lv_point_t& point);
+    int paneAt(const DiagramGeometry& geometry, const lv_point_t& point) const;
+
+    /* signal bar, view_signalbar.cpp */
+    static void signalInput(lv_event_t* event);
+    void drawSignalBar(lv_layer_t* layer);
+    void onSignalInput(lv_event_code_t code, const lv_point_t& point);
+    void finishChannelDrag(const lv_point_t& point);
+
+    /* menu overlay, view_menu.cpp */
+    static void navInput(lv_event_t* event);
+    static void dialogInput(lv_event_t* event);
+    void drawNav(lv_layer_t* layer);
+    void drawDialog(lv_layer_t* layer);
+    void onNavInput(lv_event_code_t code, const lv_point_t& point);
+    void onDialogInput(lv_event_code_t code, const lv_point_t& point);
+
+    ScopeModel& model_;
+    lv_group_t* inputGroup_;
+    lv_obj_t* toolbar_ = nullptr;
+    lv_obj_t* status_ = nullptr;
+    lv_obj_t* diagram_ = nullptr;
+    lv_obj_t* signalBar_ = nullptr;
+    lv_obj_t* nav_ = nullptr;
+    lv_obj_t* dialog_ = nullptr;
+
+    std::vector<HitRegion> toolbarHits_;
+    std::vector<HitRegion> diagramHits_;
+    std::vector<HitRegion> signalHits_;
+    std::vector<HitRegion> navHits_;
+    std::vector<HitRegion> dialogHits_;
+
+    std::vector<std::uint32_t> tracePixels_;
+    std::array<lv_image_dsc_t, 4> traceImages_{};
+    DiagramGeometry traceGeometry_{};
+    std::uint64_t traceRevision_ = 0;
+    std::uint64_t traceWaveformRevision_ = 0;
+
+    double verticalSplit_ = 0.5;
+    double horizontalSplit_ = 0.5;
+    int pressedToolbar_ = -1;
+    int pressedTile_ = -1;
+    int pressedNav_ = -1;
+    int pressedSignal_ = -1;
+
+    std::uint64_t revision_ = 0;
+    std::uint64_t waveformRevision_ = 0;
+    std::uint32_t clockTick_ = 0;
+    std::array<int, 4> pressed_{{-1, -1, -1, -1}};
+    bool wasDragging_ = false;
+
+    DragKind drag_ = DragNone;
+    lv_point_t dragStart_{0, 0};
+    lv_point_t dragNow_{0, 0};
+    double dragOrigin_ = 0.0;
+    double dragOriginV_ = 0.0;
+    int dragAxis_ = 0;
+    int dragChannel_ = -1;
+    bool dragMoved_ = false;
+    int dropPane_ = -1;
+    DropZone dropZone_ = DropZone::Overlay;
+};
+
+} // namespace freescope

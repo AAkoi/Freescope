@@ -1,0 +1,90 @@
+#include "scope_view.hpp"
+
+#include "ui_draw.hpp"
+
+namespace freescope {
+using namespace ui;
+
+namespace {
+
+constexpr int kItemH = 54;
+constexpr int kSearchH = 40;
+
+Icon iconFor(std::string_view label)
+{
+    if(label == "Vertical") return Icon::Vertical;
+    if(label == "Horizontal") return Icon::Horizontal;
+    if(label == "Trigger") return Icon::Trigger;
+    if(label == "Acquisition") return Icon::Acquisition;
+    if(label == "Measurement") return Icon::Measure;
+    if(label == "Cursor") return Icon::Cursor;
+    if(label == "Spectrum") return Icon::Spectrum;
+    if(label == "Math") return Icon::Math;
+    if(label == "Settings") return Icon::Settings;
+    return Icon::SaveRecall;
+}
+
+} // namespace
+
+void ScopeView::navInput(lv_event_t* event)
+{
+    auto* view = static_cast<ScopeView*>(lv_event_get_user_data(event));
+    view->onNavInput(lv_event_get_code(event), pointerOf(event));
+}
+
+void ScopeView::drawNav(lv_layer_t* layer)
+{
+    navHits_.clear();
+    constexpr auto o = kNavArea;
+    fillRect(layer, o.x1, o.y1, o.x2, o.y2, deepSlate());
+    fillRect(layer, o.x1, o.y1, o.x1, o.y2, hex(0x232C32));
+
+    fillRect(layer, o.x1 + 14, o.y1 + 12, o.x2 - 14, o.y1 + 12 + kSearchH - 1, hex(0x212A31));
+    drawText(layer, "Search", o.x1 + 26, o.y1 + 18, 110, font(FontSize::Small), textDisabled());
+    drawIcon(layer, Icon::Search, o.x2 - 36, o.y1 + 12 + kSearchH / 2, textSecondary(), 0.6);
+
+    const auto& items = model_.navItems();
+    int y = o.y1 + 12 + kSearchH + 12;
+    for(std::size_t i = 0; i < items.size(); ++i) {
+        const NavItemState& item = items[i];
+        const bool pressed = pressedNav_ == static_cast<int>(i);
+        if(item.selected || pressed) {
+            fillRect(layer, o.x1 + 1, y, o.x2, y + kItemH - 1, item.selected ? accent() : slateSteel());
+        }
+        const lv_color_t ink = !item.enabled ? textDisabled() : textPrimary();
+        drawIcon(layer, iconFor(item.label), o.x1 + 34, y + kItemH / 2, ink, 0.75);
+        drawText(layer, item.label, o.x1 + 68, y + 14, 140, font(FontSize::Small), ink);
+        if(item.enabled) {
+            navHits_.push_back({{o.x1, y, o.x2, y + kItemH - 1}, 1, static_cast<int>(i), item.page});
+        }
+        y += kItemH;
+    }
+
+    const int bottom = o.y2 - 84;
+    const int half = (o.x2 - o.x1) / 2;
+    drawIcon(layer, Icon::Keyboard, o.x1 + half / 2, bottom + 28, textSecondary(), 0.7);
+    drawText(layer, "Keyboard", o.x1, bottom + 50, half, font(FontSize::Tiny), textPrimary(), LV_TEXT_ALIGN_CENTER);
+    drawIcon(layer, Icon::Power, o.x1 + half + half / 2, bottom + 28, textSecondary(), 0.7);
+    drawText(layer, "Power", o.x1 + half, bottom + 50, half, font(FontSize::Tiny), textPrimary(), LV_TEXT_ALIGN_CENTER);
+}
+
+void ScopeView::onNavInput(lv_event_code_t code, const lv_point_t& p)
+{
+    HitRegion* hit = hitAt(navHits_, p);
+    if(code == LV_EVENT_PRESSED) {
+        pressedNav_ = hit != nullptr ? hit->a : -1;
+    }
+    else if(code == LV_EVENT_RELEASED) {
+        const int pressed = pressedNav_;
+        pressedNav_ = -1;
+        if(hit != nullptr && hit->a == pressed && hit->b >= 0) {
+            model_.dispatch(UiAction::SelectPage, hit->b);
+        }
+    }
+    else if(code == LV_EVENT_PRESS_LOST) {
+        pressedNav_ = -1;
+    }
+    refresh();
+}
+
+} // namespace freescope
