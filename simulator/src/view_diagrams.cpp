@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 #include "ui_draw.hpp"
 
@@ -127,6 +128,69 @@ void ScopeView::drawDiagramPane(lv_layer_t* layer, const DiagramGeometry& g, int
 
     drawTraces(layer, slot);
     drawMarkers(layer, a, mask);
+
+    /* Zoom pane: DESIGN §7 item 7.  When zoom is active the first pane gives
+       up its lower strip to a magnified copy of the selected window, framed in
+       Pale Steel with corner grips.  The trace is re-rasterised against
+       zoomScreenTime(), so the zoomed view is real data, not a stretched blit. */
+    if(slot == 0 && model_.zoomState().active) {
+        const ZoomState zoom = model_.zoomState();
+        const int paneH = (a.y2 - a.y1) * 30 / 100;
+        lv_area_t z{a.x1, a.y2 - paneH, a.x2, a.y2};
+        fillRect(layer, z.x1, z.y1, z.x2, z.y2, hex(0x000000));
+        const int zw = z.x2 - z.x1;
+        const int zh = z.y2 - z.y1;
+        for(int i = 1; i < 10; ++i) {
+            const int x = z.x1 + i * zw / 10;
+            const int y = z.y1 + i * zh / 10;
+            if(i != 5) {
+                drawLine(layer, x, z.y1, x, z.y2, gridDot(), 1, LV_OPA_COVER, 2, 6);
+                drawLine(layer, z.x1, y, z.x2, y, gridDot(), 1, LV_OPA_COVER, 2, 6);
+            }
+        }
+        strokeRect(layer, z.x1, z.y1, z.x2, z.y2, cursorSteel(), 2);
+        /* Corner grips. */
+        for(int corner = 0; corner < 4; ++corner) {
+            const int gx = (corner & 1) == 0 ? z.x1 : z.x2;
+            const int gy = (corner & 2) == 0 ? z.y1 : z.y2;
+            fillRect(layer, gx - 3, gy - 3, gx + 3, gy + 3, cursorSteel());
+        }
+        const std::size_t zoomChannel = primaryChannel(model_, mask);
+        /* Magnify the visible window: the zoom pane spans the selected
+           widthFraction of the main trace, so it always shows fewer cycles. */
+        const double mainT0 = model_.screenTime(0.0);
+        const double mainSpan = model_.screenTime(1.0) - mainT0;
+        const double windowSpan = mainSpan * std::max(0.02, zoom.widthFraction);
+        const double zT0 = mainT0 + (zoom.centerFraction * mainSpan - windowSpan * 0.5);
+        const double rows = static_cast<double>(zh);
+        for(std::uint32_t ch = 0; ch < kChannelCount; ++ch) {
+            if((mask & (1U << ch)) == 0U || !model_.channels()[ch].enabled) {
+                continue;
+            }
+            const lv_color_t color = channelColor(ch);
+            const std::uint32_t rgb = (static_cast<std::uint32_t>(color.red) << 16) |
+                                      (static_cast<std::uint32_t>(color.green) << 8) | color.blue;
+            int previousX = -1;
+            int previousY = 0;
+            for(int px = 0; px <= zw; px += 2) {
+                const double fraction = static_cast<double>(px) / static_cast<double>(zw);
+                const double volts = model_.sampleVoltage(ch, zT0 + fraction * windowSpan);
+                const double row = (0.5 - model_.displayDivisions(ch, volts) * 0.1) * rows;
+                const int y = z.y1 + static_cast<int>(std::clamp(row, 2.0, rows - 2.0));
+                const int x = z.x1 + px;
+                if(previousX >= 0) {
+                    drawLine(layer, previousX, previousY, x, y, color, 2);
+                }
+                previousX = x;
+                previousY = y;
+            }
+        }
+        const double spanNs = windowSpan * 1.0e9;
+        char label[48];
+        std::snprintf(label, sizeof(label), "Zoom  %.1f ns/div  C%u",
+                      spanNs / 10.0, static_cast<unsigned>(zoomChannel + 1));
+        drawText(layer, label, z.x1 + 8, z.y1 + 3, 240, font(FontSize::Tiny), cursorSteel());
+    }
 
     /* SmartGrid grip on the seam to the right of this pane. */
     if(slot == 0 && g.count > 1) {

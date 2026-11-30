@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <string>
 
 #include "ui_draw.hpp"
@@ -189,24 +190,85 @@ void ScopeView::drawOverlays(lv_layer_t* layer, const DiagramGeometry& g)
     }
 
     if(model_.spectrumEnabled()) {
-        const int iw = (a.x2 - a.x1) * 36 / 100;
-        const int ih = (a.y2 - a.y1) * 34 / 100;
-        const int right = a.x2 - 12;
-        const int top = a.y1 + 44;
-        fillRect(layer, right - iw, top, right, top + ih, hex(0x050A0D), LV_OPA_90);
-        strokeRect(layer, right - iw, top, right, top + ih, seam(), 1);
-        const double fundamental = std::clamp(model_.selectedChannel().frequencyHz / 5.0e6, 0.02, 0.9) * 36;
-        for(int bin = 1; bin <= 36; ++bin) {
-            const int d = std::abs(bin - static_cast<int>(std::lround(fundamental)));
-            const double amp = d == 0 ? 0.92 : (d % 2 == 0 && d < 18 ? 0.16 / d : 0.045);
-            const int x = right - iw + 14 + (bin - 1) * (iw - 28) / 36;
-            const int bh = static_cast<int>(amp * (ih - 40));
-            fillRect(layer, x, top + ih - 14 - bh, x + 4, top + ih - 14,
-                     channelColor(model_.selectedChannelIndex()), LV_OPA_90);
-        }
-        drawText(layer, "Spectrum (simulated)", right - iw + 10, top + 4, iw - 20, font(FontSize::Tiny),
-                 textSecondary());
+        drawSpectrumPane(layer, a);
     }
+}
+
+/* Spectrum inset: real FFT magnitudes from the model, dBV on the vertical
+   axis, linear frequency horizontally, peak marker with its readout. */
+void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
+{
+    constexpr std::size_t kVisibleBins = 256;
+    static double bins[kFftMagnitudeBinCount];
+    SpectrumAxis axis{};
+    if(!model_.fftMagnitudes(bins, kFftMagnitudeBinCount, axis)) {
+        return;
+    }
+
+    const int iw = (a.x2 - a.x1) * 44 / 100;
+    const int ih = (a.y2 - a.y1) * 38 / 100;
+    const int right = a.x2 - 12;
+    const int top = a.y1 + 44;
+    const int left = right - iw;
+    fillRect(layer, left, top, right, top + ih, resultBlack(), LV_OPA_90);
+    strokeRect(layer, left, top, right, top + ih, seam(), 1);
+
+    /* Axis ranges: -140..0 dBV across the pane; 0..kVisibleBins of the FFT. */
+    constexpr double kTopDb = 0.0;
+    constexpr double kBottomDb = -140.0;
+    const auto width = static_cast<double>(iw);
+    const auto height = static_cast<double>(ih);
+    const int plotTop = top + 18;
+    const int plotBottom = top + ih - 18;
+    const auto dbToY = [&](double db) {
+        const double t = (db - kBottomDb) / (kTopDb - kBottomDb);
+        return plotBottom - static_cast<int>(std::clamp(t, 0.0, 1.0) * (plotBottom - plotTop));
+    };
+
+    /* Dotted horizontal grid every 20 dBV, labelled on the left. */
+    for(int db = -20; db > -140; db -= 20) {
+        const int y = dbToY(static_cast<double>(db));
+        for(int x = left + 4; x < right - 4; x += 8) {
+            fillRect(layer, x, y, x + 2, y, gridDot());
+        }
+        drawText(layer, std::to_string(db), left + 4, y - 11, 40, font(FontSize::Tiny), textDisabled());
+    }
+
+    /* Peak search over the visible bins. */
+    std::size_t peak = 1;
+    for(std::size_t bin = 2; bin < kVisibleBins && bin < kFftMagnitudeBinCount; ++bin) {
+        if(bins[bin] > bins[peak]) {
+            peak = bin;
+        }
+    }
+
+    const lv_color_t ink = channelColor(model_.selectedChannelIndex());
+    const double binStep = width / static_cast<double>(kVisibleBins);
+    int previousX = -1;
+    int previousY = 0;
+    for(std::size_t bin = 1; bin < kVisibleBins && bin < kFftMagnitudeBinCount; ++bin) {
+        const int x = left + static_cast<int>(static_cast<double>(bin) * binStep);
+        const int y = dbToY(bins[bin]);
+        fillRect(layer, x, y, x + 1, plotBottom, ink, LV_OPA_30);
+        if(previousX >= 0) {
+            drawLine(layer, previousX, previousY, x, y, ink, 1);
+        }
+        previousX = x;
+        previousY = y;
+    }
+
+    /* Peak marker and readout. */
+    const int px = left + static_cast<int>(static_cast<double>(peak) * binStep);
+    const int py = dbToY(bins[peak]);
+    const double peakHz = axis.startHz + axis.stepHz * static_cast<double>(peak);
+    drawLine(layer, px, py - 14, px, py, accent(), 2);
+    char label[40];
+    std::snprintf(label, sizeof(label), "%.3g kHz %.1f dBV", peakHz / 1000.0, bins[peak]);
+    const int labelW = 150;
+    drawText(layer, label, std::min(px + 6, right - labelW - 4), std::max(top + 2, py - 26),
+             labelW, font(FontSize::Tiny), textPrimary());
+
+    drawText(layer, "Spectrum  dBV", left + 6, top + 3, 140, font(FontSize::Tiny), textSecondary());
 }
 
 void ScopeView::drawDropPreview(lv_layer_t* layer, const DiagramGeometry& g)

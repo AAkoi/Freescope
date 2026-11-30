@@ -15,7 +15,7 @@ enum SignalHit { HitCard = 1, HitChannel = 2, HitActivator = 3, HitMenu = 4 };
 void drawActivator(lv_layer_t* layer, int x, lv_color_t strip, std::string_view top, std::string_view name,
                    bool enabled)
 {
-    fillRect(layer, x, kSignalBarY, x + kActivatorW - 2, kScreenH - 1, hex(0x3C4A54));
+    fillRect(layer, x, kSignalBarY, x + kActivatorW - 2, kScreenH - 1, duskSlate());
     fillRect(layer, x, kSignalBarY, x + kActivatorW - 2, kSignalBarY + 5, strip);
     const lv_color_t ink = enabled ? textPrimary() : textDisabled();
     if(!top.empty()) {
@@ -46,7 +46,7 @@ void ScopeView::drawSignalBar(lv_layer_t* layer)
             continue;
         }
         const lv_color_t color = channelColor(i);
-        fillRect(layer, x, kSignalBarY, x + kCardW - 2, kScreenH - 1, hex(0x2A353D));
+        fillRect(layer, x, kSignalBarY, x + kCardW - 2, kScreenH - 1, deepSlate());
         fillRect(layer, x, kSignalBarY, x + kCardW - 2, kSignalBarY + kCardHeaderH - 1, color);
         drawText(layer, card.name, x + 10, kSignalBarY + 2, 60, font(FontSize::Small, true), hex(0x000000));
         drawLine(layer, x + kCardW - 30, kSignalBarY + 13, x + kCardW - 14, kSignalBarY + 13, hex(0x000000), 2);
@@ -79,17 +79,17 @@ void ScopeView::drawSignalBar(lv_layer_t* layer)
                                static_cast<int>(ch), 0});
         ax += kActivatorW;
     }
-    drawActivator(layer, ax, hex(0x12D6D0), "+", "Math", false);
+    drawActivator(layer, ax, mathTeal(), "+", "Math", false);
     ax += kActivatorW;
-    drawActivator(layer, ax, hex(0xB8B0D8), "+", "Ref", false);
+    drawActivator(layer, ax, refViolet(), "+", "Ref", false);
     ax += kActivatorW;
-    drawActivator(layer, ax, hex(0xFF70C8), "+", "Spec", true);
+    drawActivator(layer, ax, specPink(), "+", "Spec", true);
     signalHits_.push_back({{ax, kSignalBarY, ax + kActivatorW - 2, kScreenH - 1}, HitActivator, 2, 0});
 
     const bool open = model_.menuOpen();
     const bool pressed = pressedSignal_ == HitMenu * 100;
     fillRect(layer, menuX, kSignalBarY, kScreenW - 1, kScreenH - 1,
-             open ? accent() : (pressed ? hex(0x0070C0) : hex(0x465863)));
+             open ? accent() : (pressed ? pressedBlue() : slateSteel()));
     drawIcon(layer, Icon::Menu, menuX + kMenuButtonW / 2, kSignalBarY + 34, textPrimary(), 0.9);
     drawText(layer, "Menu", menuX, kSignalBarY + 60, kMenuButtonW, font(FontSize::Small), textPrimary(),
              LV_TEXT_ALIGN_CENTER);

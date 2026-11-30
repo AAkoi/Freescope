@@ -29,6 +29,9 @@ constexpr ToolSpec kTools[] = {
 
 constexpr int kGearW = 56;
 
+/* The toolbar surface ends where the status header begins. */
+constexpr int kToolbarWidth = kStatusX;
+
 } // namespace
 
 void ScopeView::toolbarInput(lv_event_t* event)
@@ -41,11 +44,14 @@ void ScopeView::drawToolbar(lv_layer_t* layer)
 {
     toolbarHits_.clear();
     const lv_font_t* caption = font(FontSize::Tiny);
+    /* The band is filled first so any slack right of the gear stays Slate
+       Steel: panels meet edge to edge and never show black. */
+    fillRect(layer, 0, 0, kToolbarWidth - 1, kToolbarH - 1, slateSteel());
     int x = 0;
     for(const ToolSpec& tool : kTools) {
         const ToolbarItemState state = model_.toolbarState(tool.command);
         const bool pressed = pressedToolbar_ == static_cast<int>(tool.command);
-        const lv_color_t fill = pressed ? hex(0x0070C0) : (state.active && tool.command != ToolbarCommand::RunStop ? accent() : slateSteel());
+        const lv_color_t fill = pressed ? pressedBlue() : (state.active && tool.command != ToolbarCommand::RunStop ? accent() : slateSteel());
         fillRect(layer, x, 0, x + kToolButtonW - 1, kToolbarH - 1, fill);
         fillRect(layer, x + kToolButtonW - 1, 0, x + kToolButtonW - 1, kToolbarH - 1, deepSlate());
         const lv_color_t ink = state.enabled ? textPrimary() : textDisabled();
@@ -68,7 +74,7 @@ void ScopeView::drawToolbar(lv_layer_t* layer)
     const bool gearPressed = pressedToolbar_ == static_cast<int>(ToolbarCommand::Settings);
     const bool gearOn = model_.toolbarState(ToolbarCommand::Settings).active;
     fillRect(layer, x, 0, x + kGearW - 1, kToolbarH / 2 - 1,
-             gearPressed ? hex(0x0070C0) : (gearOn ? accent() : slateSteel()));
+             gearPressed ? pressedBlue() : (gearOn ? accent() : slateSteel()));
     fillRect(layer, x, kToolbarH / 2, x + kGearW - 1, kToolbarH - 1, slateSteel());
     fillRect(layer, x, kToolbarH / 2 - 1, x + kGearW - 1, kToolbarH / 2 - 1, deepSlate());
     drawIcon(layer, Icon::Gear, x + kGearW / 2, 20, textPrimary(), 0.8);

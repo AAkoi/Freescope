@@ -9,7 +9,6 @@ using namespace ui;
 
 namespace {
 
-constexpr int kToolbarWidth = 1000;
 
 lv_point_t currentPointer(lv_event_t* event)
 {
@@ -81,7 +80,7 @@ void ScopeView::build()
     lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
 
     diagram_ = createSurface(0, kDiagramY, kScreenW, kDiagramH, drawSurface<&ScopeView::drawDiagrams>, diagramInput);
-    toolbar_ = createSurface(0, 0, kToolbarWidth, kToolbarH, drawSurface<&ScopeView::drawToolbar>, toolbarInput);
+    toolbar_ = createSurface(0, 0, kStatusX, kToolbarH, drawSurface<&ScopeView::drawToolbar>, toolbarInput);
     status_ = createSurface(kStatusX, 0, kScreenW - kStatusX, kToolbarH,
                             drawSurface<&ScopeView::drawStatus>, nullptr);
     signalBar_ = createSurface(0, kSignalBarY, kScreenW, kSignalBarH, drawSurface<&ScopeView::drawSignalBar>, signalInput);

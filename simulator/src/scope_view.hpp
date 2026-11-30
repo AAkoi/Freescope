@@ -65,6 +65,7 @@ private:
     void drawTraces(lv_layer_t* layer, int slot);
     void drawMarkers(lv_layer_t* layer, const lv_area_t& area, std::uint32_t mask);
     void drawOverlays(lv_layer_t* layer, const DiagramGeometry& geometry);
+    void drawSpectrumPane(lv_layer_t* layer, const lv_area_t& area);
     void drawTabs(lv_layer_t* layer, const DiagramGeometry& geometry);
     void drawResultTable(lv_layer_t* layer);
     void drawDropPreview(lv_layer_t* layer, const DiagramGeometry& geometry);

@@ -17,8 +17,8 @@ void drawCell(lv_layer_t* layer, int x, int width, const char* title)
 {
     fillRect(layer, x, 0, x + width - 1, kStatusHeaderH - 1, slateSteel());
     fillRect(layer, x, kStatusHeaderH, x + width - 1, kToolbarH - 1, deepSlate());
-    fillRect(layer, x + width - 1, 0, x + width - 1, kToolbarH - 1, hex(0x232C32));
-    drawText(layer, title, x, 1, width, font(FontSize::Tiny), textPrimary(), LV_TEXT_ALIGN_CENTER);
+    fillRect(layer, x + width - 1, 0, x + width - 1, kToolbarH - 1, wellSlate());
+    drawText(layer, title, x, 0, width, font(FontSize::Small), textPrimary(), LV_TEXT_ALIGN_CENTER);
 }
 
 void drawSlope(lv_layer_t* layer, int x, int y, bool rising, lv_color_t color)
@@ -42,7 +42,9 @@ void drawSlope(lv_layer_t* layer, int x, int y, bool rising, lv_color_t color)
 void ScopeView::drawStatus(lv_layer_t* layer)
 {
     const auto& s = model_.statusHeader();
-    const lv_font_t* value = font(FontSize::Small);
+    /* DESIGN §4: section title is the small size, the value below it is one
+       size smaller so the strip stays a quiet label. */
+    const lv_font_t* value = font(FontSize::Tiny);
     const lv_font_t* tiny = font(FontSize::Tiny);
     const lv_color_t ink = textPrimary();
     const int ox = kStatusX;

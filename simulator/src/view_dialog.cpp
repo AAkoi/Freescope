@@ -42,7 +42,7 @@ void ScopeView::drawDialog(lv_layer_t* layer)
     dialogHits_.clear();
     constexpr auto o = kDialogArea;
     const auto& d = model_.dialog();
-    const lv_color_t well = hex(0x232C32);
+    const lv_color_t well = wellSlate();
     fillRect(layer, o.x1, o.y1, o.x2, o.y2, well);
 
     /* header */
@@ -61,7 +61,7 @@ void ScopeView::drawDialog(lv_layer_t* layer)
         for(std::size_t i = 0; i < d.channelTabs.size(); ++i) {
             const int x = o.x1 + 14 + static_cast<int>(i) * 100;
             const bool on = static_cast<int>(i) == d.activeChannelTab;
-            fillRect(layer, x, top + 4, x + 96, top + kTabRowH - 1, on ? slateSteel() : hex(0x232C32));
+            fillRect(layer, x, top + 4, x + 96, top + kTabRowH - 1, on ? slateSteel() : wellSlate());
             fillRect(layer, x, top + 4, x + 96, top + 9, channelColor(i));
             drawText(layer, d.channelTabs[i], x, top + 22, 96, font(FontSize::Body, true),
                      textPrimary(), LV_TEXT_ALIGN_CENTER);
@@ -79,7 +79,7 @@ void ScopeView::drawDialog(lv_layer_t* layer)
     /* section rail (omitted for pages without sections) */
     const int railW = d.sections.empty() ? 0 : kSectionRailW;
     if(railW > 0) {
-        fillRect(layer, o.x1, top, o.x1 + railW - 1, o.y2, hex(0x181F23));
+        fillRect(layer, o.x1, top, o.x1 + railW - 1, o.y2, inkSlate());
     }
     for(std::size_t i = 0; i < d.sections.size(); ++i) {
         const int y = top + static_cast<int>(i) * kSectionH;
@@ -108,7 +108,7 @@ void ScopeView::drawDialog(lv_layer_t* layer)
         const lv_color_t ink = t.enabled ? textPrimary() : textDisabled();
         fillRect(layer, x, y, x + w - 1, y + kTileH - 1, pressed ? slateSteel() : duskSlate());
         if(t.kind != TileKind::Action) {
-            fillRect(layer, x, y + 30, x + w - 1, y + kTileH - 1, hex(0x181F23));
+            fillRect(layer, x, y + 30, x + w - 1, y + kTileH - 1, inkSlate());
         }
         if(t.kind != TileKind::Action) {
             drawText(layer, t.title, x + 12, y + 5, w - 24, font(FontSize::Tiny), textSecondary());

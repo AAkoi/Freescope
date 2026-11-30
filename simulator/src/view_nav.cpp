@@ -37,7 +37,7 @@ void ScopeView::drawNav(lv_layer_t* layer)
     navHits_.clear();
     constexpr auto o = kNavArea;
     fillRect(layer, o.x1, o.y1, o.x2, o.y2, deepSlate());
-    fillRect(layer, o.x1, o.y1, o.x1, o.y2, hex(0x232C32));
+    fillRect(layer, o.x1, o.y1, o.x1, o.y2, wellSlate());
 
     fillRect(layer, o.x1 + 14, o.y1 + 12, o.x2 - 14, o.y1 + 12 + kSearchH - 1, hex(0x212A31));
     drawText(layer, "Search", o.x1 + 26, o.y1 + 18, 110, font(FontSize::Small), textDisabled());

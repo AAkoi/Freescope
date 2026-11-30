@@ -42,7 +42,7 @@ constexpr int kSignalBarY = kScreenH - kSignalBarH;
 
 /* Toolbar and status header. */
 constexpr int kToolButtonW = 92;
-constexpr int kStatusHeaderH = 24;
+constexpr int kStatusHeaderH = 22;
 constexpr int kStatusX = 1020;
 
 /* Signal bar. */
@@ -71,6 +71,7 @@ inline lv_color_t hex(unsigned v) { return lv_color_hex(v); }
 inline lv_color_t slateSteel() { return hex(0x435561); }
 inline lv_color_t deepSlate() { return hex(0x323F48); }
 inline lv_color_t duskSlate() { return hex(0x313D46); }
+inline lv_color_t wellSlate() { return hex(0x232C32); }
 inline lv_color_t inkSlate() { return hex(0x181F23); }
 inline lv_color_t resultBlack() { return hex(0x080B0C); }
 inline lv_color_t seam() { return hex(0x485861); }
@@ -84,12 +85,24 @@ inline lv_color_t triggerCyan() { return hex(0x14C8F0); }
 inline lv_color_t cursorSteel() { return hex(0xA9C7E8); }
 inline lv_color_t runGreen() { return hex(0x30D050); }
 inline lv_color_t stopRed() { return hex(0xE5483C); }
+inline lv_color_t pressedBlue() { return hex(0x0070C0); }
 
-/* Channel data colors (C1..C4). */
+/* Activator accent colours for Math (teal), Ref (grey-violet), Spec (pink). */
+inline lv_color_t mathTeal() { return hex(0x12D6D0); }
+inline lv_color_t refViolet() { return hex(0xB8B0D8); }
+inline lv_color_t specPink() { return hex(0xFF70C8); }
+
+/* Channel data colors (C1..C4).  The model stores the same four values in
+   ChannelState::color, so a card, trace and dialog tab stay in step. */
 inline lv_color_t channelColor(std::size_t index)
 {
     static const unsigned colors[4] = {0xFFEB00, 0x30F030, 0xFF6A00, 0x8A94FF};
     return hex(colors[index < 4 ? index : 3]);
+}
+inline unsigned channelColorValue(std::size_t index)
+{
+    static const unsigned colors[4] = {0xFFEB00, 0x30F030, 0xFF6A00, 0x8A94FF};
+    return colors[index < 4 ? index : 3];
 }
 
 /* Fonts.  initFonts must run after lv_init and before the view is built. */
