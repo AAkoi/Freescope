@@ -19,8 +19,10 @@
 | A | 2026-11-30 | 模拟器渲染、分辨率无关缩放、性能基准、平台层拆分、移植清单（`simulator/`） | 已验收，已提交 `e66a65b` |
 | B | 2026-11-30 | 模拟器核心逻辑：定长容器、零分配、F1–F9 功能、测试（`simulator/`） | 已验收，已提交 `29c2d44` |
 | C1 | 2026-11-30 | Zynq-7020 硬件与工具链调查、裸机工程骨架、无屏基准、JTAG 实测（`zynq/`） | 已验收，硬件运行受阻，已提交 `548efea` `37bed7a` |
-| C1b | 2026-11-30 | Zynq-7020 裸机基线首次实机跑通、两次重复性采集与瓶颈排序（`zynq/`） | 已验收，待提交 |
-| UI-2 | 2026-11-30 | 模拟器 DESIGN §7 收口（工具栏分组、虚拟键盘、Zoom、Info 通知、滑块与槽位）（`simulator/`） | 运行中 |
+| C1b | 2026-11-30 | Zynq-7020 裸机基线首次实机跑通、两次重复性采集与瓶颈排序（`zynq/`） | 已验收，已提交 `53402d7` |
+| UI-2 | 2026-11-30 | 模拟器 DESIGN §7 收口（工具栏分组、虚拟键盘、Zoom、Info 通知、滑块与槽位）（`simulator/`） | 已验收，已提交 `8927460` |
+| C2 | 2026-11-30 | Zynq-7020 优化实验（MMU/L1/L2、RGB565、脏矩形 clean、`-O2/-O3/-Os`、NEON）（`zynq/`） | 首次实板开 MMU 锁死 CPU0；经冷重启后由 C2b 完成 |
+| C2b | 2026-11-30 | 按 Vitis 官方 `boot.S` 修复 MMU/SCU/PL310/CR 697094，并完成全部 9 组双次实板验证（`zynq/`） | 已验收，待提交 |
 
 ## 验收记录
 
@@ -51,6 +53,23 @@
 - 独立解析 `build/hardware-run/run-1/results.bin` 与 `run-2/results.bin` 原始二进制：两次均为 `magic=0x46534342`、`version=1`、`status=1`、`2160x1080`、XRGB8888、12 帧/场景、10/10 场景 `CRC PASS`。
 - 复核全部 `zynq/` 代码 diff：`startup.S` 切 SVC 并屏蔽中断、启用 VFP/NEON、清零 `.bss`；`cache.c` 开缓存前完成 L1 D-cache clean+invalidate 与 I-cache/BTAC invalidate；`main.c` 写完结果并 clean 后触发 `bkpt #0`；`run_hardware.py` 校验 `BOOT_MODE=0`、`ps7_init` 回执、结果头和全部场景 CRC。
 - 实板基线结论（MMU 关闭、DDR 绕过 D-cache、L2 关闭）：Run 1 / Run 2 全场景均值 `198.559 / 203.119 ms`（headless framebuffer `5.036 / 4.923 FPS`），`full_screen_fill` 有效写入 `59.25 / 57.76 MB/s`，两跑最大相对差 `2.508%`。验收通过，随即派发 C2。
+
+### UI-2（2026-11-30）
+
+- 严格编译（`-std=c++17 -fno-exceptions -fno-rtti -Wall -Wextra -Wpedantic -Wconversion -Wdouble-promotion -Wshadow`）`model_tests` 与 `render_tests` 零告警且全部通过，`sizeof(ScopeModel) = 62,816 B`（`< 64 KiB`）；此前 `scope_dialog.cpp` 的 switch 穷举告警已消除。
+- `python -I simulator/tools/check_core_purity.py --strict` 报告 `0 core, 0 render violations`；`ninja -C build-pc2` 干净编译。
+- 肉眼核验 7 张关键离线截图（`ui2-main.png`、`ui2-keyboard.png`、`ui2-keyboard-edit.png`、`ui2-display.png`、`ui2-saverecall-saved.png`、`ui2-info.png`、`ui2-zoom.png`），确认工具栏 6 px 纯黑分组、屏上虚拟键盘、Display 水平滑块、Save/Recall 三槽位与 Toast、Info 通知角标与浮层、Zoom 选区拉伸与窗格刻度均符合 `DESIGN.md`。验收通过并提交 `8927460`。
+
+### C2b（2026-11-30）
+
+- 独立脚本逐一校验 `build/c2/` 下全部 9 组实验归档（共 18 次连续实板运行）：9/9 `benchmark.elf` SHA-256 与 `build-manifest.json` 逐字节一致，18/18 `results.bin` 均为 `10/10 CRC32 PASS`，18/18 `openocd.log` 均包含物理 DDR 像素抽样核验（`FREESCOPE_FRAMEBUFFER_SAMPLE`）及第二断点缓存安全关闭确认（`FREESCOPE_TEARDOWN_L2_CTRL: 0x00000000`）。
+- 独立运行 `build/host/host_ref.exe`：XRGB8888 / RGB565 共 20/20 场景 CRC 与 C1 参考完全一致。
+- 实板核心跃升（2160×1080，相对 C1 基线 `200.839 ms / 4.979 FPS`）：
+  - `C2-1a (MMU+L1)`：`28.717 ms`（`34.823 FPS`，`6.99×`）
+  - `C2-1b (MMU+L1+L2)`：`25.909 ms`（`38.596 FPS`，`7.75×`）
+  - `C2-5 NEON XRGB8888 (-O3, Dirty)`：`20.391 ms`（`49.040 FPS`，`9.85×`，`full_screen_fill` `1543.8 MB/s`）
+  - `C2-5 NEON RGB565 (-O3, Dirty)`：`11.601 ms`（`86.200 FPS`，`17.31×`，`full_screen_fill` `1564.1 MB/s`，`scope` `81.201 FPS`，`partial_refresh` `462.240 FPS`）
+- 验收通过并提交。
 
 ## 管理侧已核实的事实
 

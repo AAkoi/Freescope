@@ -7,6 +7,7 @@
 .extern __stack_top
 .extern __bss_start__
 .extern __bss_end__
+.weak freescope_cache_disable
 
 _start:
     /* Start C code in a known privileged mode with IRQs masked. */
@@ -26,6 +27,11 @@ _start:
     vmrs r0, fpexc
     orr r0, r0, #0x40000000
     vmsr fpexc, r0
+
+    /* Leave a pristine translation and cache state before touching .bss. */
+    ldr r0, =freescope_cache_disable
+    cmp r0, #0
+    blxne r0
 
     /* Clear zero-initialized globals for each volatile image run. */
     ldr r0, =__bss_start__

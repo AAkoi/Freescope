@@ -1,4 +1,4 @@
-# C1 项目状态
+# Zynq 裸机项目状态
 
 日期：2026-11-30
 
@@ -16,7 +16,14 @@
 - 本次 `-O2`、XRGB8888 的 `benchmark.elf` SHA-256 为 `cdb24b0441704b26588c69f8c6534c09ad6a65e0dee0f8684c86b44fc2a7a099`。Run 1 和 Run 2 的全场景平均 headless framebuffer 帧时间为 198.559 和 203.119 ms，分别为 5.036 和 4.923 FPS。
 - C1-5 已用硬件渲染和 flush 周期完成瓶颈排序。基线 MMU 关闭，DDR 数据访问绕过 D-cache，L2 控制寄存器为 0。C2 首项实验是 DDR Normal WB-WA 映射及 L1/L2 缓存，具体对照测量见 [OPTIMIZATION_LOG.md](OPTIMIZATION_LOG.md)。
 
-## 硬件运行阻塞（首次扫描时）
+## C2b 实板验证
+
+- 已按 Vitis 2022.2 参考顺序修复 MMU、SCU、ACTLR 和 PL310 初始化，加入 CR 697094 的 `SLCR_L2C_RAM` 设置，以及第二断点的缓存关闭验证。[架构说明](ARCHITECTURE.md)
+- 九组实验各完成两次连续 PS RAM 运行。每次均为 10/10 CRC32 PASS，物理 DDR 像素匹配，第二断点确认 MMU、I/D cache、SCU 与 PL310 关闭。逐场景数据、复跑差、C1 加速比、`.text` 和 ELF SHA-256 均已归档。[实板数据](BENCHMARK.md#c2-实验对照与状态)
+- `scripts/build.ps1` 默认采用最快的 XRGB8888 配置，即 MMU-L1-L2、`-O3`、dirty flush、NEON 与 DDR CRC 验证。实测为 20.391 ms/帧、49.040 headless FPS，相对 C1 加速 9.849204 倍。主机两种像素格式合计 20/20 CRC 与 C1 参考相符。[构建说明](docs/BUILD.md)
+- C3 的工作是测量 LVGL 真实 widget/scope，并在相同场景中比较裸机与 FreeRTOS 的耗时、内存和调度抖动。[C3 测量计划](OPTIMIZATION_LOG.md#c3-测量计划)
+
+## C1 首次扫描记录
 
 JTAG TAP 扫描可见，但启动模式寄存器在一次 DAP 正常读取时为 `0xF800025C = 0x00000005`。FreeSDR 文档要求冷启动时把启动绑带切到 JTAG，且现有下载脚本把低四位非零视为不能进行 RAM 流程。随后重复 DAP 访问返回 `DP CTRL/STAT=0xf0000020`、`AHB AP IDR=0x00000000`，没有下载 ELF。
 

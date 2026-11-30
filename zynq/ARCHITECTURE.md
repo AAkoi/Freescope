@@ -21,10 +21,36 @@ app/main.c
 
 ## 时间和结果
 
-每帧先读取 Cortex-A9 Global Timer，绘制完成后清理整个 framebuffer 的 D-cache，再读取结束时间。结果同时保存渲染周期、缓存清理周期、均值/最小值/最大值/P95 微秒、渲染 FPS、framebuffer FPS、CRC32、固定池大小和堆使用量。framebuffer FPS 的终点是缓存清理返回，不能当作物理显示刷新率。
+每帧先读取 Cortex-A9 Global Timer，绘制完成后清理 framebuffer，再读取结束时间。结果同时保存渲染周期、缓存清理周期、均值/最小值/最大值/P95 微秒、渲染 FPS、framebuffer FPS、CRC32、固定池大小和堆使用量。framebuffer FPS 的终点是缓存清理返回，不能当作物理显示刷新率。
 
 结果结构放在 OCM `0x00020000`，长度不超过 `0x1000`。代码和向量从 DDR `0x00100000` 开始，栈顶为 DDR `0x00200000`。栈最初放在 OCM `0x0003f000`，2026-11-30 首次硬件运行在 `0x0003efdc` 触发数据中止，说明低地址 OCM 别名只覆盖 192 KB；栈因此移到已由 `ps_init.elf` 初始化的 DDR。`ps_init.elf` 是独立的 OCM 初始化镜像，只调用归档的 `ps7_init()`，不包含 PL 下载动作。
 
 ## 场景
 
 共享场景包括全屏填充、矩形、图像 blit、Barlow 文本、alpha blend、移动图像、partial refresh、full refresh、多 widget 动画和等效 scope 波形加网格。当前 scope 场景是等效绘制，因为 simulator 的 C++ view 不是可直接链接的 C 库。
+
+## MMU 与缓存
+
+`FREESCOPE_CACHE_MODE` 提供三种构建配置。`Legacy` 保持 MMU 关闭，L1 I/D cache 控制位开启，但 DDR 仍按 Strongly-Ordered 访问，与 C1 的有效缓存状态一致。`MMU-L1` 启用 MMU 和 L1，PL310 关闭。`MMU-L1-L2` 启用 MMU、L1 和 PL310。
+
+`startup.S` 在 benchmark 清零 `.bss` 前调用 `freescope_cache_disable()`。启动缓存时仅对先前启用的 L1 D-cache 执行 clean+invalidate，否则只执行 invalidate。MMU 初始化先失效 SCU tags、TLB、指令缓存、分支预测器和 L1 D-cache，再构建 16 KiB 对齐的 4096 项 1 MiB 恒等映射表。
+
+| 地址范围 | Section 描述符低位 | 内存属性 |
+|---|---:|---|
+| `0x00000000..0x000FFFFF` | `0x11C12` | Normal Non-Cacheable，供低 OCM 结果回读 |
+| `0x00100000..0x1FFFFFFF` | `0x15DE6` | Shareable Normal WB-WA，内外层可缓存，domain 15 |
+| `0xE0000000..0xE02FFFFF`、`0xE1000000..0xE3FFFFFF`、`0xF8000000..0xF8FFFFFF` | `0x00C06` | Shareable Device |
+| `0xFFF00000..0xFFFFFFFF` | `0x04C0E` | Xilinx 高 OCM 属性 |
+| 其余地址 | `0x00000` | Translation fault |
+
+页表写入 DDR 后执行 `DSB` 并启用 SCU。随后设置 `TTBCR=0`、`TTBR0=section_table | 0x5B`、`DACR=0xFFFFFFFF`，经 `DSB/ISB` 在 SCTLR 启用 MMU、I-cache、D-cache 和分支预测，并在 ACTLR 启用 SMP 与 cache/TLB 广播。
+
+PL310 位于 `0xF8F02000`。L2 关闭时将 Aux Control 与 `0x72360000` 按位或，设置 Tag RAM 为 `0x111`、Data RAM 为 `0x121`，失效 `0xFFFF` ways，轮询 way 操作和 Cache Sync 完成后清除原始中断。按 CR 697094 解锁 SLCR，将 `SLCR_L2C_RAM` 设置为 `0x00020202` 并重新锁定，再启用 PL310，执行 Cache Sync，设置 ACTLR 的 D-side prefetch 和 L2 prefetch hint。范围清理先对 L1 执行 `DCCMVAC` 和 `DSB`，再逐 32 B 写入 PL310 Clean by PA `0xF8F027B0`，最后执行 Cache Sync 和 `DSB`。
+
+`FREESCOPE_DIRTY_FLUSH` 为 `partial_refresh` 的首帧保留全屏 clean。后续帧按旧位置与新位置生成矩形，并按行扩展为 32 B 对齐的 L1/L2 clean ranges。其他场景仍清理全屏。`FREESCOPE_VERIFY_DDR` 在每个场景完成后失效 framebuffer 对应的 L1/L2 cache lines，再从 DDR 重新读取并计算 CRC。硬件脚本还会通过 AHB-AP 读取 scope framebuffer 角落像素。
+
+`FREESCOPE_USE_NEON` 打开 fill、逐行 blit 和 alpha blend 向量内核。向量宽度后的像素或字节由标量尾部处理，alpha 通道沿用 `/255` 的整数舍入规则。关闭选项时，绘制沿用原标量路径。
+
+结果写入并清理至物理内存后，`bkpt #0` 保留启用状态，OpenOCD 回读 CP15、OCM 结果和物理 DDR 样本。PL310 与 SCU 由 CPU0 读取寄存器并将快照写入结果区，因为 AHB-AP 在 MMU 实验的结果断点直接读取 PL310 会报 sticky error。继续运行后，固件 clean+invalidate L1 和 PL310，关闭 L2、MMU、I/D cache 与分支预测，失效 TLB、I-cache 和分支预测器，清除 ACTLR 的 SMP、广播和预取位，再关闭 SCU。`bkpt #1` 用于验证关闭状态。
+
+默认构建采用双跑验证过的 XRGB8888、MMU-L1-L2、`-O3`、dirty flush、NEON 和 DDR CRC 验证。配置和实测见 [构建说明](docs/BUILD.md) 与 [硬件结果](BENCHMARK.md#c2-实验对照与状态)。

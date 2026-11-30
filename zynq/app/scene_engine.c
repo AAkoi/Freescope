@@ -4,6 +4,14 @@
 
 #include <stddef.h>
 
+#ifndef FREESCOPE_USE_NEON
+#define FREESCOPE_USE_NEON 0
+#endif
+
+#if FREESCOPE_USE_NEON
+#include <arm_neon.h>
+#endif
+
 static uint32_t clamp_u32(uint32_t value, uint32_t limit)
 {
     return value < limit ? value : limit;
@@ -21,6 +29,7 @@ static uint16_t color_rgb565(uint8_t red, uint8_t green, uint8_t blue)
                       (uint16_t)(blue >> 3));
 }
 
+#if !FREESCOPE_USE_NEON
 static void put_pixel(uint8_t *framebuffer,
                       uint32_t stride,
                       FreescopePixelFormat format,
@@ -40,6 +49,7 @@ static void put_pixel(uint8_t *framebuffer,
         *(uint32_t *)address = color;
     }
 }
+#endif
 
 static void fill_rect(uint8_t *framebuffer,
                       uint32_t stride,
@@ -54,9 +64,40 @@ static void fill_rect(uint8_t *framebuffer,
     uint32_t bottom = clamp_u32(top + height, FREESCOPE_HEIGHT);
     left = left < FREESCOPE_WIDTH ? left : FREESCOPE_WIDTH;
     top = top < FREESCOPE_HEIGHT ? top : FREESCOPE_HEIGHT;
+#if !FREESCOPE_USE_NEON
     const size_t pixel_bytes = freescope_pixel_bytes(format);
+#endif
     for (uint32_t y = top; y < bottom; ++y) {
-        uint8_t *row = framebuffer + (size_t)y * stride + (size_t)left * pixel_bytes;
+        uint8_t *row = framebuffer + (size_t)y * stride +
+                       (size_t)left * freescope_pixel_bytes(format);
+#if FREESCOPE_USE_NEON
+        if (format == FREESCOPE_PIXEL_RGB565) {
+            uint16_t pixel = color_rgb565((uint8_t)(color >> 16),
+                                          (uint8_t)(color >> 8),
+                                          (uint8_t)color);
+            uint16x8_t pixels = vdupq_n_u16(pixel);
+            uint32_t x = left;
+            for (; x + 8u <= right; x += 8u) {
+                vst1q_u16((uint16_t *)row, pixels);
+                row += 16u;
+            }
+            for (; x < right; ++x) {
+                *(uint16_t *)row = pixel;
+                row += 2u;
+            }
+        } else {
+            uint32x4_t pixels = vdupq_n_u32(color);
+            uint32_t x = left;
+            for (; x + 4u <= right; x += 4u) {
+                vst1q_u32((uint32_t *)row, pixels);
+                row += 16u;
+            }
+            for (; x < right; ++x) {
+                *(uint32_t *)row = color;
+                row += 4u;
+            }
+        }
+#else
         for (uint32_t x = left; x < right; ++x) {
             if (format == FREESCOPE_PIXEL_RGB565) {
                 *(uint16_t *)row = color_rgb565((uint8_t)(color >> 16),
@@ -67,6 +108,7 @@ static void fill_rect(uint8_t *framebuffer,
             }
             row += pixel_bytes;
         }
+#endif
     }
 }
 
@@ -106,6 +148,74 @@ static uint32_t blend(uint32_t background, uint32_t foreground, uint32_t alpha)
                       (uint8_t)blend_channel(background & 255u, foreground & 255u, alpha));
 }
 
+#if FREESCOPE_USE_NEON
+static uint32x4_t blend_channel_neon(uint32_t background, uint32_t foreground, uint32_t alpha)
+{
+    uint32x4_t numerator = vmulq_n_u32(vdupq_n_u32(background), 255u - alpha);
+    numerator = vaddq_u32(numerator, vmulq_n_u32(vdupq_n_u32(foreground), alpha));
+    numerator = vaddq_u32(numerator, vdupq_n_u32(127u));
+    numerator = vaddq_u32(numerator, vdupq_n_u32(1u));
+    numerator = vaddq_u32(numerator, vshrq_n_u32(numerator, 8));
+    return vshrq_n_u32(numerator, 8);
+}
+#endif
+
+#if FREESCOPE_USE_NEON
+static void fill_blended_rect(uint8_t *framebuffer,
+                              uint32_t stride,
+                              FreescopePixelFormat format,
+                              uint32_t left,
+                              uint32_t top,
+                              uint32_t width,
+                              uint32_t height,
+                              uint32_t background,
+                              uint32_t foreground,
+                              uint32_t alpha)
+{
+    uint32_t right = clamp_u32(left + width, FREESCOPE_WIDTH);
+    uint32_t bottom = clamp_u32(top + height, FREESCOPE_HEIGHT);
+    left = left < FREESCOPE_WIDTH ? left : FREESCOPE_WIDTH;
+    top = top < FREESCOPE_HEIGHT ? top : FREESCOPE_HEIGHT;
+    const uint32_t blended = blend(background, foreground, alpha);
+    for (uint32_t y = top; y < bottom; ++y) {
+        uint8_t *row = framebuffer + (size_t)y * stride +
+                       (size_t)left * freescope_pixel_bytes(format);
+        uint32_t x = left;
+        uint32x4_t red = blend_channel_neon((background >> 16) & 255u,
+                                            (foreground >> 16) & 255u, alpha);
+        uint32x4_t green = blend_channel_neon((background >> 8) & 255u,
+                                              (foreground >> 8) & 255u, alpha);
+        uint32x4_t blue = blend_channel_neon(background & 255u, foreground & 255u, alpha);
+        if (format == FREESCOPE_PIXEL_RGB565) {
+            uint32x4_t rgb565 = vorrq_u32(vorrq_u32(vshlq_n_u32(vshrq_n_u32(red, 3), 11),
+                                                     vshlq_n_u32(vshrq_n_u32(green, 2), 5)),
+                                          vshrq_n_u32(blue, 3));
+            uint16x4_t pixels = vmovn_u32(rgb565);
+            for (; x + 4u <= right; x += 4u) {
+                vst1_u16((uint16_t *)row, pixels);
+                row += 8u;
+            }
+            for (; x < right; ++x) {
+                *(uint16_t *)row = color_rgb565((uint8_t)(blended >> 16),
+                                                 (uint8_t)(blended >> 8),
+                                                 (uint8_t)blended);
+                row += 2u;
+            }
+        } else {
+            uint32x4_t pixels = vorrq_u32(vorrq_u32(vshlq_n_u32(red, 16), vshlq_n_u32(green, 8)), blue);
+            for (; x + 4u <= right; x += 4u) {
+                vst1q_u32((uint32_t *)row, pixels);
+                row += 16u;
+            }
+            for (; x < right; ++x) {
+                *(uint32_t *)row = blended;
+                row += 4u;
+            }
+        }
+    }
+}
+#endif
+
 static void image_pixel(uint32_t x, uint32_t y, uint32_t *color)
 {
     uint32_t red = (x * 3u + y + 17u) & 255u;
@@ -126,6 +236,37 @@ static void blit_image(uint8_t *framebuffer,
                        uint32_t image_width,
                        uint32_t image_height)
 {
+#if FREESCOPE_USE_NEON
+    union {
+        uint16_t rgb565[384u];
+        uint32_t xrgb8888[384u];
+    } source_pixels;
+    const uint8_t *source_row = (const uint8_t *)&source_pixels;
+    for (uint32_t y = 0; y < image_height; ++y) {
+        for (uint32_t x = 0; x < image_width; ++x) {
+            uint32_t color;
+            image_pixel(x, y, &color);
+            if (format == FREESCOPE_PIXEL_RGB565) {
+                source_pixels.rgb565[x] = color_rgb565((uint8_t)(color >> 16),
+                                                         (uint8_t)(color >> 8),
+                                                         (uint8_t)color);
+            } else {
+                source_pixels.xrgb8888[x] = color;
+            }
+        }
+        uint8_t *destination = framebuffer + (size_t)(top + y) * stride +
+                               (size_t)left * freescope_pixel_bytes(format);
+        size_t bytes = (size_t)image_width * freescope_pixel_bytes(format);
+        size_t offset = 0u;
+        for (; offset + 16u <= bytes; offset += 16u) {
+            uint8x16_t pixels = vld1q_u8(source_row + offset);
+            vst1q_u8(destination + offset, pixels);
+        }
+        for (; offset < bytes; ++offset) {
+            destination[offset] = source_row[offset];
+        }
+    }
+#else
     for (uint32_t y = 0; y < image_height; ++y) {
         for (uint32_t x = 0; x < image_width; ++x) {
             uint32_t color;
@@ -133,6 +274,7 @@ static void blit_image(uint8_t *framebuffer,
             put_pixel(framebuffer, stride, format, left + x, top + y, color);
         }
     }
+#endif
 }
 
 static void draw_text(uint8_t *framebuffer,
@@ -205,6 +347,36 @@ size_t freescope_framebuffer_bytes(FreescopePixelFormat format)
     return (size_t)FREESCOPE_WIDTH * FREESCOPE_HEIGHT * freescope_pixel_bytes(format);
 }
 
+static FreescopeDirtyRect partial_rectangle(uint32_t index, uint32_t frame)
+{
+    return (FreescopeDirtyRect){
+        40u + ((index * 181u + frame * 37u) % 1920u),
+        100u + ((index * 83u + frame * 19u) % 760u),
+        160u,
+        FREESCOPE_PARTIAL_RECT_HEIGHT
+    };
+}
+
+size_t freescope_scene_dirty_rectangles(FreescopeScene scene,
+                                        uint32_t frame_index,
+                                        uint32_t frame_count,
+                                        FreescopeDirtyRect *rectangles,
+                                        size_t capacity)
+{
+    if (scene != FREESCOPE_SCENE_PARTIAL_REFRESH || frame_index == 0u ||
+        capacity < 2u * FREESCOPE_PARTIAL_RECT_COUNT) {
+        return 0u;
+    }
+
+    const uint32_t t = frame_count == 0u ? 0u : frame_index % frame_count;
+    const uint32_t previous_t = frame_count == 0u ? 0u : (t + frame_count - 1u) % frame_count;
+    for (uint32_t index = 0u; index < FREESCOPE_PARTIAL_RECT_COUNT; ++index) {
+        rectangles[index] = partial_rectangle(index, previous_t);
+        rectangles[index + FREESCOPE_PARTIAL_RECT_COUNT] = partial_rectangle(index, t);
+    }
+    return 2u * FREESCOPE_PARTIAL_RECT_COUNT;
+}
+
 void freescope_render_scene(FreescopeScene scene,
                             uint32_t frame_index,
                             uint32_t frame_count,
@@ -248,8 +420,15 @@ void freescope_render_scene(FreescopeScene scene,
                                                   (uint8_t)(32u + row * 5u), 52u);
                 uint32_t foreground = color_xrgb(230u, (uint8_t)(80u + row * 11u),
                                                   (uint8_t)(70u + column * 7u));
+                uint32_t alpha = 40u + ((row + column) * 17u) % 200u;
+#if FREESCOPE_USE_NEON
+                fill_blended_rect(framebuffer, stride_bytes, format,
+                                  column * 120u, 90u + row * 100u, 108u, 78u,
+                                  background, foreground, alpha);
+#else
                 fill_rect(framebuffer, stride_bytes, format, column * 120u, 90u + row * 100u,
-                          108u, 78u, blend(background, foreground, 40u + ((row + column) * 17u) % 200u));
+                          108u, 78u, blend(background, foreground, alpha));
+#endif
             }
         }
         break;
@@ -262,10 +441,10 @@ void freescope_render_scene(FreescopeScene scene,
             clear(framebuffer, stride_bytes, format, color_xrgb(10, 15, 20));
             draw_border(framebuffer, stride_bytes, format, 0, 0, FREESCOPE_WIDTH, FREESCOPE_HEIGHT, 3, color_xrgb(90, 110, 120));
         }
-        for (uint32_t index = 0; index < 12u; ++index) {
-            uint32_t x = 40u + ((index * 181u + t * 37u) % 1920u);
-            uint32_t y = 100u + ((index * 83u + t * 19u) % 760u);
-            fill_rect(framebuffer, stride_bytes, format, x, y, 160u, 56u,
+        for (uint32_t index = 0; index < FREESCOPE_PARTIAL_RECT_COUNT; ++index) {
+            FreescopeDirtyRect rectangle = partial_rectangle(index, t);
+            fill_rect(framebuffer, stride_bytes, format, rectangle.left, rectangle.top,
+                      rectangle.width, rectangle.height,
                       color_xrgb((uint8_t)(20u + index * 12u), 170u, 220u));
         }
         break;

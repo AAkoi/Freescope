@@ -138,7 +138,10 @@ def main() -> None:
         existing = args.output.read_text(encoding="utf-8")
         marker = "## 硬件结果"
         prefix = existing.split(marker, 1)[0] if marker in existing else existing.rstrip() + "\n\n"
-        args.output.write_text(prefix + rendered, encoding="utf-8")
+        c2_marker = "\n## C2 实验对照与状态"
+        c2_offset = existing.find(c2_marker)
+        suffix = existing[c2_offset:] if c2_offset != -1 else ""
+        args.output.write_text(prefix + rendered + suffix, encoding="utf-8")
     else:
         args.output.write_text(rendered, encoding="utf-8")
 

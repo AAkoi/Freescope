@@ -1,4 +1,4 @@
-# C1 基准结果
+# C1 与 C2 实板基准
 
 ## 主机构建参考
 
@@ -37,11 +37,11 @@ cpsr: 0x80000197 pc: 0x001017a4
 
 - 移栈后的诊断停在异常处理器 `0x001017a4`，CPU0 为 Undefined instruction 模式，结果头已初始化，10 个场景的帧数均为 0。旧 ELF 反汇编显示场景循环入口 `0x00100098` 使用 `vmov.i32`，当时启动代码尚未开放 CP10/CP11 或设置 `FPEXC.EN`。
 - 共享启动代码现在先切到 SVC、屏蔽 IRQ/FIQ、启用 hard-float 所需的 VFP/NEON，再清零 `.bss`。启动缓存前清理并失效 L1 数据缓存，失效 L1 指令缓存和分支预测器。
-- 结果块现在用 `status=0` 表示运行中，`status=1` 表示全部场景已写入。OpenOCD 对运行中的 Cortex-A9 读取结果地址时返回 `target not halted`。脚本等待结果发布后的 `bkpt`，默认上限为 600 秒，停机后读取 `0x00020008` 并校验场景帧数和 CRC。
+- 结果块用 `status=0` 表示运行中，`status=1` 表示全部场景已写入。OpenOCD 对运行中的 Cortex-A9 读取结果地址时返回 `target not halted`。C1 脚本在结果发布后的 `bkpt` 停机读取 `0x00020008` 并校验场景帧数和 CRC，当时的等待上限为 600 秒。
 
 ## 正式运行来源
 
-- 构建经过 ARM clean，使用 Vitis 2022.2 的 ARM GCC 11.2.0，参数为 `-mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -O2`，XRGB8888，2160×1080，每场景 12 帧。Vivado v2022.2（Build 3671981）提供 PS 配置。CMake 3.29.3、Ninja 1.12.1、Python 3.11.9、Pillow 10.4.0。见 `build/arm/build-manifest.json` 和 `build/toolchain-versions.txt`。
+- 构建经过 ARM clean，使用 Vitis 2022.2 的 ARM GCC 11.2.0，参数为 `-mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -O2`，XRGB8888，2160×1080，每场景 12 帧。Vivado v2022.2（Build 3671981）提供 PS 配置。CMake 3.29.3、Ninja 1.12.1、Python 3.11.9、Pillow 10.4.0。工具版本见 `build/toolchain-versions.txt`。
 - `benchmark.elf` SHA-256 为 `cdb24b0441704b26588c69f8c6534c09ad6a65e0dee0f8684c86b44fc2a7a099`。`ps_init.elf` SHA-256 为 `8de447f2113c1c6c424db9ede245b23cc011bb0951ef91aa8f9e5592ec9f5424`。
 - 按 `bsp/ps7_init.c` 和归档 `ps7_parameters.xml`，PS_CLK 约 33.333333 MHz，ARM PLL ×40、APU ÷2，CPU 约 666.667 MHz。DDR PLL ×48、DDR_3X ÷4，DDR3 时钟约 400 MHz（800 MT/s，16 bit）。IO PLL ×30，FCLK0 ÷5÷2、FCLK1 ÷5÷1，归档配置分别约 100 和 200 MHz。以上为配置值。GTC 为 CPU 时钟的一半，固件用 333,333,343 Hz 换算。
 - xPack OpenOCD `0.12.0+dev-02228-ge5888bda3-dirty`（2025-10-04 22:44），经 FT2232H A 通道 D2XX bridge 运行 PS RAM。两次均记录 `BOOT_MODE=0x00000000`，DAP 读到 `AHB AP IDR=0x44770001`。PS 初始化回执均为 `0x5053494e 0x0 0x0 0x30800100`，依次为 magic、返回码、启动模式和版本寄存器读数。
@@ -108,3 +108,52 @@ python .\scripts\parse_results.py .\build\hardware-run\run-1\results.bin .\BENCH
 | Run 2 | 120 | 65,519,312.03 | 2,187,076.24 | 203.119 | 5.088 | 4.923 |
 
 两次合计 240 帧的 framebuffer 均值为 200.839 ms/帧。Run 2 比 Run 1 变化 +4.561 ms/帧（+2.297%）。
+
+## C2 实验对照与状态
+
+九组实验各完成两次连续 D2XX/OpenOCD PS RAM 运行。每次均读取到 `BOOT_MODE=0x00000000`，十个场景各运行 12 帧并获得 10/10 CRC32 PASS。`bkpt #0` 时 AHB-AP 直接回读 DDR framebuffer 的右下角像素。XRGB8888 在 `0x108E61FC` 读到 `0x00070C12`，RGB565 在 `0x104730FE` 读到 `0x0062`。`bkpt #1` 时确认 MMU、I/D cache、PL310 和 SCU 已关闭。每组目录包含两次 `openocd.log`、`results.bin`、`teardown-results.bin` 和逐场景报告。
+
+两次共 240 帧。framebuffer 时间包含渲染和 flush，FPS 为该时间的倒数，统计到物理 DDR 写回。各组 GTC 频率相同，因此 C1 加速比的精确值为 `16,067,112,416 / 该组总 GTC tick`。下表加速比显示到小数点后六位。Run 2 差值以 Run 1 为基准。
+
+| 实验 | 渲染 ms/帧 | flush ms/帧 | Run 1 / Run 2 framebuffer ms/帧 | 双跑均值 ms/帧 | headless FPS | 总 GTC tick | 相对 C1 | Run 2 差值 ms/帧（%） | 最大场景相对差 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| C1 基线 | 194.278 | 6.561 | 198.559 / 203.119 | 200.839 | 4.979 | 16,067,112,416 | 1.000000× | +4.560519（+2.296812%） | `rectangles` 2.508426% |
+| C2-1a | 22.149 | 6.567 | 28.649 / 28.785 | 28.717 | 34.823 | 2,297,351,181 | 6.993755× | +0.136602（+0.476820%） | `animated_multi_widget` 1.810113% |
+| C2-1b | 13.196 | 12.714 | 25.903 / 25.916 | 25.909 | 38.596 | 2,072,749,606 | 7.751594× | +0.013226（+0.051060%） | `full_screen_fill` 0.082037% |
+| C2-2 | 13.360 | 6.796 | 20.161 / 20.150 | 20.156 | 49.613 | 1,612,466,219 | 9.964309× | −0.011308（−0.056086%） | `text` 0.228220% |
+| C2-3 XRGB8888 | 13.194 | 11.748 | 24.942 / 24.942 | 24.942 | 40.093 | 1,995,361,806 | 8.052230× | +0.000467（+0.001874%） | `partial_refresh` 0.080744% |
+| C2-3 RGB565 | 13.358 | 6.329 | 19.679 / 19.694 | 19.687 | 50.796 | 1,574,937,512 | 10.201746× | +0.014939（+0.075915%） | `partial_refresh` 0.237319% |
+| C2-4 `-O3` | 9.375 | 11.737 | 21.111 / 21.113 | 21.112 | 47.366 | 1,688,961,456 | 9.513013× | +0.001088（+0.005153%） | `scope` 0.095649% |
+| C2-4 `-Os` | 20.845 | 11.756 | 32.600 / 32.602 | 32.601 | 30.674 | 2,608,065,908 | 6.160547× | +0.002613（+0.008015%） | `partial_refresh` 0.027215% |
+| C2-5 XRGB8888 | 8.649 | 11.743 | 20.382 / 20.401 | 20.391 | 49.040 | 1,631,310,771 | 9.849204× | +0.019658（+0.096448%） | `partial_refresh` 0.624506% |
+| C2-5 RGB565 | 5.275 | 6.326 | 11.601 / 11.601 | 11.601 | 86.200 | 928,072,207 | 17.312352× | −0.000352（−0.003035%） | `partial_refresh` 0.142765% |
+
+| 实验 | 缓存 | 像素格式 | 编译 | flush | NEON | `.text` 字节 | `benchmark.elf` SHA-256 | 两次 CRC |
+|---|---|---|---|---|---|---:|---|---|
+| C1 基线 | Legacy | XRGB8888 | `-O2` | 全帧 | 关闭 | 未记录 | `cdb24b0441704b26588c69f8c6534c09ad6a65e0dee0f8684c86b44fc2a7a099` | 10/10 + 10/10 |
+| [C2-1a](build/c2/c2_1a_mmu_l1_xrgb8888_o2/hardware-results.md) | MMU-L1 | XRGB8888 | `-O2` | 全帧 | 关闭 | 13,452 | `88a011d71cab3eea68eb04c7e2342d36156be9cf0fe9df52939b9d3e7d60e086` | 10/10 + 10/10 |
+| [C2-1b](build/c2/c2_1b_mmu_l1_l2_xrgb8888_o2/hardware-results.md) | MMU-L1-L2 | XRGB8888 | `-O2` | 全帧 | 关闭 | 13,932 | `e7d1b5f28d7752b7bf4a856e0806548add0af57a9655ab4cff30fefefa0b1419` | 10/10 + 10/10 |
+| [C2-2](build/c2/c2_2_rgb565_o2/hardware-results.md) | MMU-L1-L2 | RGB565 | `-O2` | 全帧 | 关闭 | 13,924 | `fcfd2bad122185d11fb49fa30dd942820fa705781c0a07d19bdce1e3da480596` | 10/10 + 10/10 |
+| [C2-3 XRGB8888](build/c2/c2_3_dirty_xrgb8888_o2/hardware-results.md) | MMU-L1-L2 | XRGB8888 | `-O2` | dirty | 关闭 | 14,444 | `edc3be6d006f82504d7c100e6a74a974ab800d765b66394af6e351b6504bec79` | 10/10 + 10/10 |
+| [C2-3 RGB565](build/c2/c2_3_dirty_rgb565_o2/hardware-results.md) | MMU-L1-L2 | RGB565 | `-O2` | dirty | 关闭 | 14,436 | `c590c28c6690eb6ec5be8d7d84b6a81eb43a0776a30455c1c72bf9dc71ddee07` | 10/10 + 10/10 |
+| [C2-4 `-O3`](build/c2/c2_4_xrgb8888_o3/hardware-results.md) | MMU-L1-L2 | XRGB8888 | `-O3` | dirty | 关闭 | 19,728 | `3b4923dc6725acff6fdf3f2810e207b6fbcede30428f57e7d84c7b46663e2429` | 10/10 + 10/10 |
+| [C2-4 `-Os`](build/c2/c2_4_xrgb8888_os/hardware-results.md) | MMU-L1-L2 | XRGB8888 | `-Os` | dirty | 关闭 | 13,096 | `7c53351758d7fd2fbce42420777ecf11463abc409d2d014282f631f0734a5474` | 10/10 + 10/10 |
+| [C2-5 XRGB8888](build/c2/c2_5_neon_xrgb8888/hardware-results.md) | MMU-L1-L2 | XRGB8888 | `-O3` | dirty | 开启 | 24,464 | `193a53283016ec7b48ac9e264f826eed52b1af7d9c98e7425e296166426fc362` | 10/10 + 10/10 |
+| [C2-5 RGB565](build/c2/c2_5_neon_rgb565/hardware-results.md) | MMU-L1-L2 | RGB565 | `-O3` | dirty | 开启 | 24,456 | `827f6e6b1df92708ebd0304585d9ab89ef5f9f8414991a48c9f0f077c6ea3f97` | 10/10 + 10/10 |
+
+| 实验 | `full_screen_fill` 有效写入 MB/s | `scope` headless FPS | `partial_refresh` headless FPS |
+|---|---:|---:|---:|
+| C1 基线 | 58.493 | 5.585 | 36.563 |
+| C2-1a | 533.347 | 37.076 | 110.249 |
+| C2-1b | 886.816 | 38.353 | 71.442 |
+| C2-2 | 443.544 | 50.032 | 127.381 |
+| C2-3 XRGB8888 | 886.815 | 38.336 | 234.284 |
+| C2-3 RGB565 | 443.544 | 50.025 | 317.299 |
+| C2-4 `-O3` | 1328.358 | 46.376 | 268.169 |
+| C2-4 `-Os` | 532.630 | 29.909 | 193.161 |
+| C2-5 XRGB8888 | 1543.810 | 46.521 | 270.367 |
+| C2-5 RGB565 | 1564.052 | 81.201 | 462.240 |
+
+`full_screen_fill` 的有效写入 MB/s 按 framebuffer 字节数与渲染时间计算，单位为十进制 MB。每组 `.text` 和 SHA-256 取自已回读验证的 ELF 构建清单，C1 的 ELF 哈希取自原始运行记录。九组共用的 `ps_init.elf` SHA-256 为 `9ddab0d0b74462233493a86fc1cc8f8ff65dedc5402fcd2d72019aa089f1451f`。无参数构建的 `benchmark.elf` 与 C2-5 XRGB8888 归档哈希相同。`host_ref` 的 20 个 CRC 与 C1 确认的两种格式参考值逐一匹配。[默认构建清单](build/arm/build-manifest.json)
+
+修复前的 C2-1a 在完成断点前超时。修复后的第一次冒烟到达结果断点，但 AHB-AP 直接读取 PL310 时触发 DAP sticky error。正式运行由 CPU0 在断点前把 PL310/SCU 寄存器值写入 OCM，再通过 AHB-AP 回读。物理 DDR 像素仍由 AHB-AP 直接读取。这些排查运行未计入上表。[修复前日志](build/c2/c2_1a_first_attempt/run-1/openocd.log) · [冒烟日志](build/c2/c2_1a_mmu_l1_xrgb8888_o2/smoke-retry/run-1/openocd.log)

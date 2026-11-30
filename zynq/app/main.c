@@ -15,7 +15,75 @@
 #define FREESCOPE_DEFAULT_RGB565 0
 #endif
 
+#ifndef FREESCOPE_DIRTY_FLUSH
+#define FREESCOPE_DIRTY_FLUSH 0
+#endif
+
+#ifndef FREESCOPE_VERIFY_DDR
+#define FREESCOPE_VERIFY_DDR 0
+#endif
+
 #define FREESCOPE_FRAMEBUFFER_ADDRESS 0x10000000u
+#define FREESCOPE_SCU_CONTROL_ADDRESS 0xF8F00000u
+#define FREESCOPE_PL310_CONTROL_ADDRESS 0xF8F02100u
+#define FREESCOPE_PL310_AUXILIARY_ADDRESS 0xF8F02104u
+#define FREESCOPE_PL310_TAG_RAM_ADDRESS 0xF8F02108u
+#define FREESCOPE_PL310_DATA_RAM_ADDRESS 0xF8F0210Cu
+
+#if FREESCOPE_DIRTY_FLUSH
+enum { DirtyRectCapacity = 2 * FREESCOPE_PARTIAL_RECT_COUNT };
+
+static void clean_framebuffer(FreescopeScene scene, uint32_t frame,
+                              FreescopePixelFormat format, uint8_t *framebuffer, uint32_t stride)
+{
+    FreescopeDirtyRect rectangles[DirtyRectCapacity];
+    size_t count = freescope_scene_dirty_rectangles(scene, frame, FREESCOPE_BENCHMARK_FRAMES,
+                                                     rectangles, DirtyRectCapacity);
+    if (count == 0u) {
+        freescope_cache_clean_range(framebuffer, freescope_framebuffer_bytes(format));
+        return;
+    }
+
+    const size_t pixel_bytes = freescope_pixel_bytes(format);
+    FreescopeCacheRange ranges[DirtyRectCapacity * FREESCOPE_PARTIAL_RECT_HEIGHT];
+    size_t range_count = 0;
+    for (uint32_t row = 0; row < FREESCOPE_HEIGHT; ++row) {
+        size_t starts[DirtyRectCapacity];
+        size_t ends[DirtyRectCapacity];
+        size_t spans = 0;
+        for (size_t index = 0; index < count; ++index) {
+            const FreescopeDirtyRect *rect = &rectangles[index];
+            if (row - rect->top >= rect->height) {
+                continue;
+            }
+            size_t begin = (rect->left * pixel_bytes) & ~(size_t)31u;
+            size_t end = ((rect->left + rect->width) * pixel_bytes + 31u) & ~(size_t)31u;
+            size_t pos = spans++;
+            while (pos > 0u && starts[pos - 1u] > begin) {
+                starts[pos] = starts[pos - 1u];
+                ends[pos] = ends[pos - 1u];
+                --pos;
+            }
+            starts[pos] = begin;
+            ends[pos] = end;
+        }
+        for (size_t span = 0; span < spans;) {
+            size_t begin = starts[span];
+            size_t end = ends[span++];
+            while (span < spans && starts[span] <= end) {
+                if (ends[span] > end) {
+                    end = ends[span];
+                }
+                ++span;
+            }
+            ranges[range_count++] = (FreescopeCacheRange){
+                framebuffer + (size_t)row * stride + begin, end - begin
+            };
+        }
+    }
+    freescope_cache_clean_ranges(ranges, range_count);
+}
+#endif
 
 static uint32_t cycles_to_us(uint64_t cycles, uint32_t timer_hz)
 {
@@ -73,7 +141,11 @@ static void run_scene(volatile FreescopeResults *results,
         freescope_render_scene(scene, frame, FREESCOPE_BENCHMARK_FRAMES, format, framebuffer, stride);
         uint64_t render_end = freescope_timer_cycles();
         uint64_t flush_start = render_end;
+#if FREESCOPE_DIRTY_FLUSH
+        clean_framebuffer(scene, frame, format, framebuffer, stride);
+#else
         freescope_cache_clean_range(framebuffer, freescope_framebuffer_bytes(format));
+#endif
         uint64_t flush_end = freescope_timer_cycles();
         uint32_t render_cycles = (uint32_t)(render_end - render_start);
         uint32_t framebuffer_cycles = (uint32_t)(flush_end - render_start);
@@ -117,6 +189,9 @@ static void run_scene(volatile FreescopeResults *results,
     entry->p95_framebuffer_us = cycles_to_us(entry->p95_framebuffer_cycles, timer_hz);
     entry->render_fps_milli = fps_milli(FREESCOPE_BENCHMARK_FRAMES, render_sum, timer_hz);
     entry->framebuffer_fps_milli = fps_milli(FREESCOPE_BENCHMARK_FRAMES, framebuffer_sum, timer_hz);
+#if FREESCOPE_VERIFY_DDR
+    freescope_cache_invalidate_range(framebuffer, freescope_framebuffer_bytes(format));
+#endif
     entry->crc32 = freescope_crc32(framebuffer, freescope_framebuffer_bytes(format));
     entry->heap_bytes = 0u;
     entry->pool_bytes = 0u;
@@ -131,6 +206,8 @@ int main(void)
     const uint32_t stride = FREESCOPE_WIDTH * (uint32_t)freescope_pixel_bytes(format);
     uint8_t *framebuffer = (uint8_t *)FREESCOPE_FRAMEBUFFER_ADDRESS;
     volatile FreescopeResults *results = (volatile FreescopeResults *)FREESCOPE_RESULT_ADDRESS;
+    volatile FreescopeHardwareSnapshot *hardware_snapshot =
+        (volatile FreescopeHardwareSnapshot *)FREESCOPE_HARDWARE_SNAPSHOT_ADDRESS;
 
     freescope_timer_init();
     freescope_cache_enable();
@@ -141,7 +218,24 @@ int main(void)
     }
     freescope_results_store(results);
     freescope_cache_clean_range((const void *)results, sizeof(*results));
+    __asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(hardware_snapshot->sctlr));
+    __asm__ volatile("mrc p15, 0, %0, c2, c0, 0" : "=r"(hardware_snapshot->ttbr0));
+    __asm__ volatile("mrc p15, 0, %0, c3, c0, 0" : "=r"(hardware_snapshot->domain_access));
+    __asm__ volatile("mrc p15, 0, %0, c1, c0, 1" : "=r"(hardware_snapshot->actlr));
+    hardware_snapshot->scu_control = *(volatile uint32_t *)FREESCOPE_SCU_CONTROL_ADDRESS;
+    hardware_snapshot->l2_control = *(volatile uint32_t *)FREESCOPE_PL310_CONTROL_ADDRESS;
+    hardware_snapshot->l2_auxiliary = *(volatile uint32_t *)FREESCOPE_PL310_AUXILIARY_ADDRESS;
+    hardware_snapshot->l2_tag_ram = *(volatile uint32_t *)FREESCOPE_PL310_TAG_RAM_ADDRESS;
+    hardware_snapshot->l2_data_ram = *(volatile uint32_t *)FREESCOPE_PL310_DATA_RAM_ADDRESS;
+    freescope_cache_clean_range((const void *)hardware_snapshot, sizeof(*hardware_snapshot));
     __asm__ volatile("bkpt #0" ::: "memory");
+    freescope_cache_disable();
+    __asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(hardware_snapshot->final_sctlr));
+    __asm__ volatile("mrc p15, 0, %0, c1, c0, 1" : "=r"(hardware_snapshot->final_actlr));
+    hardware_snapshot->final_scu_control = *(volatile uint32_t *)FREESCOPE_SCU_CONTROL_ADDRESS;
+    hardware_snapshot->final_l2_control = *(volatile uint32_t *)FREESCOPE_PL310_CONTROL_ADDRESS;
+    __asm__ volatile("dsb sy" ::: "memory");
+    __asm__ volatile("bkpt #1" ::: "memory");
     for (;;) {
         __asm__ volatile("wfe");
     }

@@ -5,7 +5,22 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(FREESCOPE_OPTIMIZATION "O2" CACHE STRING "ARM optimisation level")
 set_property(CACHE FREESCOPE_OPTIMIZATION PROPERTY STRINGS O2 O3 Os)
+set(FREESCOPE_CACHE_MODE "Legacy" CACHE STRING "Memory and cache mode")
+set_property(CACHE FREESCOPE_CACHE_MODE PROPERTY STRINGS Legacy MMU-L1 MMU-L1-L2)
+option(FREESCOPE_DIRTY_FLUSH "Clean only tracked dirty rectangles" OFF)
+option(FREESCOPE_USE_NEON "Use NEON scene kernels" OFF)
+option(FREESCOPE_VERIFY_DDR "Invalidate caches before checking framebuffer CRCs" OFF)
 option(BUILD_ARM "Build the Cortex-A9 ELF images" ON)
+
+if(FREESCOPE_CACHE_MODE STREQUAL "Legacy")
+    set(FREESCOPE_CACHE_MODE_VALUE 0)
+elseif(FREESCOPE_CACHE_MODE STREQUAL "MMU-L1")
+    set(FREESCOPE_CACHE_MODE_VALUE 1)
+elseif(FREESCOPE_CACHE_MODE STREQUAL "MMU-L1-L2")
+    set(FREESCOPE_CACHE_MODE_VALUE 2)
+else()
+    message(FATAL_ERROR "FREESCOPE_CACHE_MODE must be Legacy, MMU-L1, or MMU-L1-L2")
+endif()
 
 set(FREESCOPE_APP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/app")
 set(FREESCOPE_BSP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/bsp")
@@ -23,6 +38,7 @@ if(BUILD_ARM)
         app/scene_engine.c
         bsp/cache.c
         bsp/memory.c
+        bsp/mmu.c
         bsp/ps7_init.c
         bsp/result_writer.c
         bsp/startup.S
@@ -32,6 +48,12 @@ if(BUILD_ARM)
     )
     target_include_directories(benchmark.elf PRIVATE "${FREESCOPE_APP_DIR}" "${FREESCOPE_BSP_DIR}"
         "${CMAKE_CURRENT_SOURCE_DIR}/lvgl_port")
+    target_compile_definitions(benchmark.elf PRIVATE
+        FREESCOPE_CACHE_MODE=${FREESCOPE_CACHE_MODE_VALUE}
+        FREESCOPE_DIRTY_FLUSH=$<BOOL:${FREESCOPE_DIRTY_FLUSH}>
+        FREESCOPE_USE_NEON=$<BOOL:${FREESCOPE_USE_NEON}>
+        FREESCOPE_VERIFY_DDR=$<BOOL:${FREESCOPE_VERIFY_DDR}>
+    )
     target_compile_options(benchmark.elf PRIVATE
         -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
         -${FREESCOPE_OPTIMIZATION} -ffreestanding -fno-builtin
@@ -59,7 +81,7 @@ if(BUILD_ARM)
     target_include_directories(ps_init.elf PRIVATE "${FREESCOPE_BSP_DIR}")
     target_compile_options(ps_init.elf PRIVATE
         -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
-        -${FREESCOPE_OPTIMIZATION} -ffreestanding -fno-builtin
+        -O2 -ffreestanding -fno-builtin
         -fno-exceptions -fno-rtti -Wall -Wextra
     )
     target_link_options(ps_init.elf PRIVATE

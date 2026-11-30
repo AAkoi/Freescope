@@ -53,6 +53,25 @@ typedef struct {
     FreescopeSceneResult scenes[FREESCOPE_RESULT_MAX_SCENES];
 } FreescopeResults;
 
+typedef struct {
+    uint32_t sctlr;
+    uint32_t ttbr0;
+    uint32_t domain_access;
+    uint32_t actlr;
+    uint32_t scu_control;
+    uint32_t l2_control;
+    uint32_t l2_auxiliary;
+    uint32_t l2_tag_ram;
+    uint32_t l2_data_ram;
+    uint32_t final_sctlr;
+    uint32_t final_actlr;
+    uint32_t final_scu_control;
+    uint32_t final_l2_control;
+} FreescopeHardwareSnapshot;
+
+#define FREESCOPE_HARDWARE_SNAPSHOT_ADDRESS \
+    (FREESCOPE_RESULT_ADDRESS + (uint32_t)sizeof(FreescopeResults))
+
 void freescope_results_reset(FreescopeResults *results, FreescopePixelFormat format, uint32_t frames);
 void freescope_results_store(volatile FreescopeResults *results);
 

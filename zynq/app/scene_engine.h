@@ -23,9 +23,18 @@ typedef enum {
     FREESCOPE_SCENE_COUNT
 } FreescopeScene;
 
+typedef struct {
+    uint32_t left;
+    uint32_t top;
+    uint32_t width;
+    uint32_t height;
+} FreescopeDirtyRect;
+
 #define FREESCOPE_WIDTH 2160u
 #define FREESCOPE_HEIGHT 1080u
 #define FREESCOPE_SCENE_NAME_MAX 32u
+#define FREESCOPE_PARTIAL_RECT_COUNT 12u
+#define FREESCOPE_PARTIAL_RECT_HEIGHT 56u
 
 const char *freescope_scene_name(FreescopeScene scene);
 size_t freescope_pixel_bytes(FreescopePixelFormat format);
@@ -38,6 +47,12 @@ void freescope_render_scene(FreescopeScene scene,
                             FreescopePixelFormat format,
                             uint8_t *framebuffer,
                             uint32_t stride_bytes);
+
+size_t freescope_scene_dirty_rectangles(FreescopeScene scene,
+                                        uint32_t frame_index,
+                                        uint32_t frame_count,
+                                        FreescopeDirtyRect *rectangles,
+                                        size_t capacity);
 
 uint32_t freescope_crc32(const uint8_t *data, size_t size);
 
