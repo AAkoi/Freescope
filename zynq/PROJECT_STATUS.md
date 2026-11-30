@@ -10,7 +10,11 @@
 - 已生成 XRGB8888/RGB565 的十个共享场景、Barlow 位图、主机 CRC 参考和固定结果结构。
 - 已验证 ARM ELF 为 ARM32、hard-float，入口 `0x00100020`，代码位于 DDR 第一 MiB 以上。
 
-## 硬件运行阻塞
+## 2026-11-30 更新：启动绑带已切到 JTAG
+
+重新扫描后 `BOOT_MODE 0xF800025C = 0x00000000`、`AHB AP IDR = 0x44770001`，此前记录的阻塞已解除。易失性运行尚未执行：`scripts/run_hardware.ps1` 在管理侧被运行环境权限检查拒绝，板卡未写入。恢复方式见 `docs/BUILD.md` 的硬件运行一节，或由用户在 PowerShell 中直接执行。
+
+## 硬件运行阻塞（首次扫描时）
 
 JTAG TAP 扫描可见，但启动模式寄存器在一次 DAP 正常读取时为 `0xF800025C = 0x00000005`。FreeSDR 文档要求冷启动时把启动绑带切到 JTAG，且现有下载脚本把低四位非零视为不能进行 RAM 流程。随后重复 DAP 访问返回 `DP CTRL/STAT=0xf0000020`、`AHB AP IDR=0x00000000`，没有下载 ELF。
 

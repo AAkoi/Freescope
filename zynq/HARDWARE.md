@@ -66,7 +66,21 @@ JTAG tap: zynq.cpu tap/device found: 0x4ba00477 (ARM, part 0xba00, version 0x4)
 
 `0x23727093` 与文档预期 `0x03727093` 的差异只在版本位，配置使用 `-ignore-version`。扫描只证明 TAP 可访问，没有初始化 DDR、下载 ELF 或写持久存储。
 
-随后在 DAP 可响应的一次原生读取中，`0xF800025C = 0x00000005`，`0xF8007080 = 0x30800100`。现有脚本把低四位非零视为非冷启动 JTAG，文档要求把启动绑带切到 JTAG 后断电重上。证据为本次工具输出和 `freesdr-fw/docs/硬件测试固件.md:42`、`freesdr-fw/docs/烧录步骤.md:57-59`。之后的重复 DAP 尝试返回 `DP CTRL/STAT=0xf0000020`、`AHB AP IDR=0x00000000`，没有继续下载。
+### 2026-11-30 第二次扫描（用户切换启动绑带后）
+
+用户把启动绑带切到 JTAG 并重新上电后再次扫描，TAP 与 DAP 均可访问：
+
+```text
+Native CPU JTAG IDCODE=0x4ba00477
+DP CTRL/STAT=0xf0000000
+AHB AP IDR=0x44770001
+BOOT_MODE 0xF800025C = 0x00000000
+MIO boot pins 0xF8000258 = 0x00400002
+```
+
+启动模式寄存器低四位为 0，满足 FreeSDR 文档规定的冷启动 JTAG 条件，DAP 也返回了有效的 IDR。**这一状态下的易失性下载可以执行，但本次尚未执行**：管理侧调用 `scripts/run_hardware.ps1` 时被运行环境的权限检查拒绝（Remote Shell Writes），板卡上没有写入任何内容。
+
+首次扫描时的阻塞记录保留如下，供对照：`0xF800025C = 0x00000005`，`0xF8007080 = 0x30800100`，之后的 DAP 访问返回 `DP CTRL/STAT=0xf0000020`、`AHB AP IDR=0x00000000`。证据为当次工具输出和 `freesdr-fw/docs/硬件测试固件.md:42`、`freesdr-fw/docs/烧录步骤.md:57-59`。
 
 ## 工具链和编译选项
 
