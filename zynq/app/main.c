@@ -1,0 +1,125 @@
+#include "scene_engine.h"
+#include "expected_crc.h"
+
+#include "../bsp/cache.h"
+#include "../bsp/result_writer.h"
+#include "../bsp/timer.h"
+
+#include <stdint.h>
+
+#ifndef FREESCOPE_BENCHMARK_FRAMES
+#define FREESCOPE_BENCHMARK_FRAMES 12u
+#endif
+
+#ifndef FREESCOPE_DEFAULT_RGB565
+#define FREESCOPE_DEFAULT_RGB565 0
+#endif
+
+#define FREESCOPE_FRAMEBUFFER_ADDRESS 0x10000000u
+
+static uint32_t cycles_to_us(uint64_t cycles, uint32_t timer_hz)
+{
+    return (uint32_t)((cycles * 1000000ull + timer_hz / 2u) / timer_hz);
+}
+
+static uint32_t fps_milli(uint32_t frames, uint64_t cycles, uint32_t timer_hz)
+{
+    if (cycles == 0u) {
+        return 0u;
+    }
+    return (uint32_t)(((uint64_t)frames * timer_hz * 1000ull + cycles / 2u) / cycles);
+}
+
+static uint32_t percentile95(const uint32_t *samples, uint32_t count)
+{
+    uint32_t sorted[FREESCOPE_BENCHMARK_FRAMES];
+    for (uint32_t index = 0; index < count; ++index) {
+        sorted[index] = samples[index];
+    }
+    for (uint32_t left = 0; left < count; ++left) {
+        for (uint32_t right = left + 1u; right < count; ++right) {
+            if (sorted[right] < sorted[left]) {
+                uint32_t swap = sorted[left];
+                sorted[left] = sorted[right];
+                sorted[right] = swap;
+            }
+        }
+    }
+    uint32_t position = (count * 95u + 99u) / 100u;
+    if (position == 0u) {
+        position = 1u;
+    }
+    return sorted[position - 1u];
+}
+
+static void run_scene(volatile FreescopeResults *results,
+                      FreescopeScene scene,
+                      FreescopePixelFormat format,
+                      uint8_t *framebuffer,
+                      uint32_t stride,
+                      uint32_t timer_hz)
+{
+    uint32_t render_samples[FREESCOPE_BENCHMARK_FRAMES];
+    uint64_t render_sum = 0u;
+    uint64_t flush_sum = 0u;
+    uint32_t render_min = 0xffffffffu;
+    uint32_t render_max = 0u;
+    for (uint32_t frame = 0; frame < FREESCOPE_BENCHMARK_FRAMES; ++frame) {
+        uint64_t render_start = freescope_timer_cycles();
+        freescope_render_scene(scene, frame, FREESCOPE_BENCHMARK_FRAMES, format, framebuffer, stride);
+        uint64_t render_end = freescope_timer_cycles();
+        uint64_t flush_start = render_end;
+        freescope_cache_clean_range(framebuffer, freescope_framebuffer_bytes(format));
+        uint64_t flush_end = freescope_timer_cycles();
+        uint32_t render_cycles = (uint32_t)(render_end - render_start);
+        render_samples[frame] = render_cycles;
+        render_sum += render_cycles;
+        flush_sum += flush_end - flush_start;
+        if (render_cycles < render_min) {
+            render_min = render_cycles;
+        }
+        if (render_cycles > render_max) {
+            render_max = render_cycles;
+        }
+    }
+    FreescopeSceneResult *entry = (FreescopeSceneResult *)&results->scenes[scene];
+    entry->frames = FREESCOPE_BENCHMARK_FRAMES;
+    entry->render_cycles = render_sum;
+    entry->flush_cycles = flush_sum;
+    entry->min_cycles = render_min;
+    entry->max_cycles = render_max;
+    entry->p95_cycles = percentile95(render_samples, FREESCOPE_BENCHMARK_FRAMES);
+    entry->mean_us = cycles_to_us(render_sum / FREESCOPE_BENCHMARK_FRAMES, timer_hz);
+    entry->min_us = cycles_to_us(render_min, timer_hz);
+    entry->max_us = cycles_to_us(render_max, timer_hz);
+    entry->p95_us = cycles_to_us(entry->p95_cycles, timer_hz);
+    entry->render_fps_milli = fps_milli(FREESCOPE_BENCHMARK_FRAMES, render_sum, timer_hz);
+    entry->framebuffer_fps_milli = fps_milli(FREESCOPE_BENCHMARK_FRAMES, render_sum + flush_sum, timer_hz);
+    entry->crc32 = freescope_crc32(framebuffer, freescope_framebuffer_bytes(format));
+    entry->heap_bytes = 0u;
+    entry->pool_bytes = 256u * 1024u;
+    entry->crc_pass = freescope_expected_crc[format][scene] == entry->crc32 ? 1u : 0u;
+}
+
+int main(void)
+{
+    const FreescopePixelFormat format = FREESCOPE_DEFAULT_RGB565 != 0
+                                            ? FREESCOPE_PIXEL_RGB565
+                                            : FREESCOPE_PIXEL_XRGB8888;
+    const uint32_t stride = FREESCOPE_WIDTH * (uint32_t)freescope_pixel_bytes(format);
+    uint8_t *framebuffer = (uint8_t *)FREESCOPE_FRAMEBUFFER_ADDRESS;
+    volatile FreescopeResults *results = (volatile FreescopeResults *)FREESCOPE_RESULT_ADDRESS;
+
+    freescope_timer_init();
+    freescope_cache_enable();
+    freescope_results_reset((FreescopeResults *)results, format, FREESCOPE_BENCHMARK_FRAMES);
+    results->ps7_init_status = 0u;
+    for (uint32_t scene = 0; scene < FREESCOPE_SCENE_COUNT; ++scene) {
+        run_scene(results, (FreescopeScene)scene, format, framebuffer, stride, freescope_timer_hz());
+    }
+    freescope_cache_clean_range((const void *)results, sizeof(*results));
+    freescope_results_store(results);
+    for (;;) {
+        __asm__ volatile("wfe");
+    }
+}

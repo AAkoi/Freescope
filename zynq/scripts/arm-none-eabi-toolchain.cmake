@@ -1,0 +1,11 @@
+set(CMAKE_SYSTEM_NAME Generic)
+set(CMAKE_SYSTEM_PROCESSOR arm)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+
+set(FREESCOPE_ARM_BIN "G:/dowmload/Vivado20222/Vitis/2022.2/gnu/aarch32/nt/gcc-arm-none-eabi/bin")
+set(CMAKE_C_COMPILER "${FREESCOPE_ARM_BIN}/arm-none-eabi-gcc.exe")
+set(CMAKE_ASM_COMPILER "${FREESCOPE_ARM_BIN}/arm-none-eabi-gcc.exe")
+set(CMAKE_AR "${FREESCOPE_ARM_BIN}/arm-none-eabi-ar.exe")
+set(CMAKE_OBJCOPY "${FREESCOPE_ARM_BIN}/arm-none-eabi-objcopy.exe")
+set(CMAKE_SIZE "${FREESCOPE_ARM_BIN}/arm-none-eabi-size.exe")
+set(CMAKE_RANLIB "${FREESCOPE_ARM_BIN}/arm-none-eabi-ranlib.exe")
