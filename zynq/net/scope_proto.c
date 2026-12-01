@@ -3,6 +3,7 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 static size_t str_len(const char *s)
 {
@@ -194,6 +195,13 @@ void freescope_scope_config_init(FreescopeScopeConfig *cfg)
     cfg->channel_mask = 0x0Fu; /* CH1..CH4 enabled */
     cfg->trig_level_mv = 0;
     cfg->trig_edge = FS_TRIG_RISE;
+    for (size_t i = 0u; i < FREESCOPE_MAX_CHANNELS; ++i) {
+        cfg->volts_per_div_mv[i] = 200u;
+        cfg->offset_mv[i] = 0;
+        cfg->ch_coupling[i] = 0u;
+    }
+    cfg->timebase_ns_div = 1000u;
+    cfg->trig_source = 0u;
     cfg->stream_crc_enabled = 1u;
     cfg->stream_transport = FS_STREAM_NONE;
     cfg->stream_fps = 60u;
@@ -208,6 +216,7 @@ void freescope_line_accum_init(FreescopeLineAccumulator *acc)
     acc->len = 0u;
     acc->overflowed = 0u;
     acc->bad_char = 0u;
+    acc->has_pending = 0u;
     acc->buf[0] = '\0';
 }
 
@@ -216,6 +225,9 @@ void freescope_line_accum_feed(FreescopeLineAccumulator *acc, const uint8_t *dat
 {
     for (size_t i = 0u; i < len; ++i) {
         uint8_t b = data[i];
+        if (b != (uint8_t)'\n') {
+            acc->has_pending = 1u;
+        }
         if (b == (uint8_t)'\r') {
             continue;
         }
@@ -233,6 +245,7 @@ void freescope_line_accum_feed(FreescopeLineAccumulator *acc, const uint8_t *dat
             acc->len = 0u;
             acc->overflowed = 0u;
             acc->bad_char = 0u;
+            acc->has_pending = 0u;
             acc->buf[0] = '\0';
             continue;
         }
@@ -290,8 +303,127 @@ size_t freescope_proto_handle_command(FreescopeScopeConfig *cfg,
     const char *arg = NULL;
 
     if (str_ieq(clean, "*IDN?")) {
-        sb_puts(&sb, "Freescope,Z7020-NetBase,0001,v0.1-baremetal\n");
+        sb_puts(&sb, "Freescope,Z7020-NetBase,0001,v0.2-web\n");
         return sb.pos;
+    }
+
+    if (str_ieq(clean, "STATE?")) {
+        sb_puts(&sb, "{\"acq\":\"");
+        sb_puts(&sb, cfg->acq_mode == FS_ACQ_RUN ? "RUN" :
+                     (cfg->acq_mode == FS_ACQ_SINGLE ? "SINGLE" : "STOP"));
+        sb_puts(&sb, "\",\"rate\":"); sb_put_u64(&sb, cfg->sample_rate_hz);
+        sb_puts(&sb, ",\"depth\":"); sb_put_u64(&sb, cfg->depth_points);
+        sb_puts(&sb, ",\"tb_ns\":"); sb_put_u64(&sb, cfg->timebase_ns_div);
+        sb_puts(&sb, ",\"mask\":"); sb_put_u64(&sb, cfg->channel_mask);
+        sb_puts(&sb, ",\"trig_src\":"); sb_put_u64(&sb, (uint32_t)cfg->trig_source + 1u);
+        sb_puts(&sb, ",\"trig_mv\":"); sb_put_i32(&sb, cfg->trig_level_mv);
+        sb_puts(&sb, ",\"trig_edge\":\"");
+        sb_puts(&sb, cfg->trig_edge == FS_TRIG_RISE ? "RISE" : "FALL");
+        sb_puts(&sb, "\",\"crc\":"); sb_put_u64(&sb, cfg->stream_crc_enabled);
+        sb_puts(&sb, ",\"ch\":[");
+        for (size_t i = 0u; i < FREESCOPE_MAX_CHANNELS; ++i) {
+            if (i != 0u) sb_putc(&sb, ',');
+            sb_puts(&sb, "{\"on\":"); sb_put_u64(&sb, (cfg->channel_mask >> i) & 1u);
+            sb_puts(&sb, ",\"mv\":"); sb_put_u64(&sb, cfg->volts_per_div_mv[i]);
+            sb_puts(&sb, ",\"off\":"); sb_put_i32(&sb, cfg->offset_mv[i]);
+            sb_putc(&sb, '}');
+        }
+        sb_puts(&sb, "]}\n");
+        return sb.pos;
+    }
+
+    if (str_ieq(clean, "ACQ:AUTO")) {
+        cfg->acq_mode = FS_ACQ_RUN;
+        cfg->timebase_ns_div = 1000u;
+        cfg->trig_source = 0u;
+        cfg->trig_level_mv = 0;
+        cfg->trig_edge = FS_TRIG_RISE;
+        for (size_t i = 0u; i < FREESCOPE_MAX_CHANNELS; ++i) {
+            cfg->volts_per_div_mv[i] = 200u;
+            cfg->offset_mv[i] = 0;
+        }
+        sb_puts(&sb, "OK\n");
+        return sb.pos;
+    }
+
+    if (str_iprefix(clean, "WS:FPS ", &arg) || str_iprefix(clean, "WS:DEPTH ", &arg)) {
+        int depth_command = (to_upper_ascii(clean[3]) == 'D');
+        uint32_t value = 0u; const char *rest = NULL;
+        if (!parse_u32_token(arg, &value, &rest) || *rest != '\0' ||
+            (depth_command ? (value < 256u || value > 2048u) : (value < 1u || value > 60u))) {
+            sb_puts(&sb, "ERR RANGE\n");
+        } else if (depth_command) { cfg->depth_points = value; sb_puts(&sb, "OK\n"); }
+        else { cfg->stream_fps = value; sb_puts(&sb, "OK\n"); }
+        return sb.pos;
+    }
+    if (str_iprefix(clean, "WS:STREAM ", &arg)) {
+        arg = skip_spaces(arg);
+        if (str_ieq(arg, "ON")) cfg->acq_mode = FS_ACQ_RUN;
+        else if (str_ieq(arg, "OFF")) cfg->acq_mode = FS_ACQ_STOP;
+        else { sb_puts(&sb, "ERR BAD_ARG\n"); return sb.pos; }
+        sb_puts(&sb, "OK\n");
+        return sb.pos;
+    }
+
+    if (str_iprefix(clean, "TIM:SCALE ", &arg)) {
+        uint32_t ns = 0u;
+        const char *rest = NULL;
+        if (!parse_u32_token(arg, &ns, &rest) || *rest != '\0' || ns < 20u || ns > 1000000u) {
+            sb_puts(&sb, "ERR RANGE\n");
+        } else {
+            cfg->timebase_ns_div = ns;
+            sb_puts(&sb, "OK\n");
+        }
+        return sb.pos;
+    }
+    if (str_iprefix(clean, "TRIG:SOUR ", &arg)) {
+        uint32_t source = 0u;
+        const char *rest = NULL;
+        if (!parse_u32_token(arg, &source, &rest) || *rest != '\0' || source < 1u || source > 4u) {
+            sb_puts(&sb, "ERR RANGE\n");
+        } else {
+            cfg->trig_source = (uint8_t)(source - 1u);
+            sb_puts(&sb, "OK\n");
+        }
+        return sb.pos;
+    }
+
+    if ((clean[0] == 'C' || clean[0] == 'c') && (clean[1] == 'H' || clean[1] == 'h') &&
+        clean[2] >= '1' && clean[2] <= '4') {
+        uint8_t ch = (uint8_t)(clean[2] - '1');
+        uint8_t bit = (uint8_t)(1u << ch);
+        const char *field = clean + 3;
+        if (str_ieq(field, ":STATE?")) {
+            sb_puts(&sb, (cfg->channel_mask & bit) ? "ON\n" : "OFF\n");
+            return sb.pos;
+        }
+        if (str_iprefix(field, ":STATE ", &arg)) {
+            arg = skip_spaces(arg);
+            if (str_ieq(arg, "ON") || str_ieq(arg, "1")) {
+                cfg->channel_mask |= bit;
+                sb_puts(&sb, "OK\n");
+            } else if (str_ieq(arg, "OFF") || str_ieq(arg, "0")) {
+                cfg->channel_mask &= (uint8_t)(~bit);
+                sb_puts(&sb, "OK\n");
+            } else {
+                sb_puts(&sb, "ERR BAD_ARG\n");
+            }
+            return sb.pos;
+        }
+        if (str_iprefix(field, ":SCALE ", &arg)) {
+            uint32_t mv = 0u; const char *rest = NULL;
+            if (!parse_u32_token(arg, &mv, &rest) || *rest != '\0' || mv < 10u || mv > 5000u) {
+                sb_puts(&sb, "ERR RANGE\n");
+            } else { cfg->volts_per_div_mv[ch] = mv; sb_puts(&sb, "OK\n"); }
+            return sb.pos;
+        }
+        if (str_iprefix(field, ":OFFSET ", &arg)) {
+            int32_t mv = 0; const char *rest = NULL;
+            if (!parse_i32_token(arg, &mv, &rest) || *rest != '\0' || mv < -5000 || mv > 5000) {
+                sb_puts(&sb, "ERR RANGE\n");
+            } else { cfg->offset_mv[ch] = mv; sb_puts(&sb, "OK\n"); }
+            return sb.pos;
+        }
     }
 
     if (str_ieq(clean, "SYST:STAT?")) {
@@ -355,6 +487,10 @@ size_t freescope_proto_handle_command(FreescopeScopeConfig *cfg,
         sb_put_u64(&sb, t->stream_frames);
         sb_puts(&sb, " stream_drops=");
         sb_put_u64(&sb, t->stream_drops);
+        sb_puts(&sb, " web_http_requests="); sb_put_u64(&sb, t->web_http_requests);
+        sb_puts(&sb, " ws_clients="); sb_put_u64(&sb, t->ws_clients);
+        sb_puts(&sb, " ws_frames_sent="); sb_put_u64(&sb, t->ws_frames_sent);
+        sb_puts(&sb, " ws_frames_dropped="); sb_put_u64(&sb, t->ws_frames_dropped);
         sb_putc(&sb, '\n');
         return sb.pos;
     }
@@ -425,29 +561,6 @@ size_t freescope_proto_handle_command(FreescopeScopeConfig *cfg,
         cfg->depth_points = depth;
         sb_puts(&sb, "OK\n");
         return sb.pos;
-    }
-
-    if ((clean[0] == 'C' || clean[0] == 'c') &&
-        (clean[1] == 'H' || clean[1] == 'h') &&
-        clean[2] >= '1' && clean[2] <= '4') {
-        uint8_t bit = (uint8_t)(1u << (unsigned)(clean[2] - '1'));
-        if (str_ieq(clean + 3, ":STATE?")) {
-            sb_puts(&sb, (cfg->channel_mask & bit) ? "ON\n" : "OFF\n");
-            return sb.pos;
-        }
-        if (str_iprefix(clean + 3, ":STATE ", &arg)) {
-            arg = skip_spaces(arg);
-            if (str_ieq(arg, "ON") || str_ieq(arg, "1")) {
-                cfg->channel_mask |= bit;
-                sb_puts(&sb, "OK\n");
-            } else if (str_ieq(arg, "OFF") || str_ieq(arg, "0")) {
-                cfg->channel_mask &= (uint8_t)(~bit);
-                sb_puts(&sb, "OK\n");
-            } else {
-                sb_puts(&sb, "ERR BAD_ARG\n");
-            }
-            return sb.pos;
-        }
     }
 
     if (str_ieq(clean, "TRIG:LEVEL?")) {
@@ -668,6 +781,12 @@ static void put_le32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
+static void put_le64(uint8_t *p, uint64_t v)
+{
+    put_le32(p, (uint32_t)v);
+    put_le32(p + 4, (uint32_t)(v >> 32));
+}
+
 static uint16_t get_le16(const uint8_t *p)
 {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
@@ -677,6 +796,11 @@ static uint32_t get_le32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
            ((uint32_t)p[3] << 24);
+}
+
+static uint64_t get_le64(const uint8_t *p)
+{
+    return (uint64_t)get_le32(p) | ((uint64_t)get_le32(p + 4) << 32);
 }
 
 size_t freescope_pack_wave_header(const FreescopeWaveHeader *hdr, uint8_t *out, size_t out_cap)
@@ -804,4 +928,118 @@ size_t freescope_generate_wave_frame(const FreescopeScopeConfig *cfg, uint32_t s
         return 0u;
     }
     return FREESCOPE_WAVE_HDR_BYTES + payload_bytes;
+}
+
+size_t freescope_pack_wave_header_v2(const FreescopeWaveHeader *hdr,
+                                     const FreescopeWaveMetaV2 *meta,
+                                     uint8_t *out, size_t out_cap)
+{
+    if (hdr == NULL || meta == NULL || out == NULL || out_cap < FREESCOPE_WAVE_V2_HDR_BYTES) {
+        return 0u;
+    }
+    FreescopeWaveHeader v2 = *hdr;
+    v2.version = FREESCOPE_WAVE_V2_VERSION;
+    v2.header_bytes = FREESCOPE_WAVE_V2_HDR_BYTES;
+    if (freescope_pack_wave_header(&v2, out, out_cap) != FREESCOPE_WAVE_HDR_BYTES) {
+        return 0u;
+    }
+    size_t p = FREESCOPE_WAVE_HDR_BYTES;
+    put_le64(out + p, meta->sample_rate_hz); p += 8u;
+    put_le64(out + p, (uint64_t)meta->trigger_offset_ps); p += 8u;
+    put_le32(out + p, meta->timebase_ns_div); p += 4u;
+    put_le32(out + p, (uint32_t)meta->trig_level_uv); p += 4u;
+    out[p++] = meta->acq_mode; out[p++] = meta->trig_source;
+    out[p++] = meta->trig_edge; out[p++] = meta->reserved;
+    for (size_t i = 0u; i < 4u; ++i, p += 4u) put_le32(out + p, meta->volts_per_div_uv[i]);
+    for (size_t i = 0u; i < 4u; ++i, p += 4u) put_le32(out + p, (uint32_t)meta->offset_uv[i]);
+    for (size_t i = 0u; i < 4u; ++i) out[p++] = meta->ch_coupling[i];
+    return p;
+}
+
+int freescope_unpack_wave_header_v2(const uint8_t *in, size_t in_len,
+                                    FreescopeWaveHeader *hdr, FreescopeWaveMetaV2 *meta)
+{
+    if (in == NULL || hdr == NULL || meta == NULL || in_len < FREESCOPE_WAVE_V2_HDR_BYTES) return 0;
+    hdr->magic = get_le32(in); hdr->version = get_le16(in + 4); hdr->header_bytes = get_le16(in + 6);
+    hdr->seq = get_le32(in + 8); hdr->timestamp_us = get_le32(in + 12);
+    hdr->channel_mask = in[16]; hdr->sample_format = in[17]; hdr->flags = get_le16(in + 18);
+    hdr->point_count = get_le32(in + 20); hdr->payload_bytes = get_le32(in + 24);
+    hdr->payload_crc32 = get_le32(in + 28);
+    if (hdr->magic != FREESCOPE_WAVE_MAGIC || hdr->version != FREESCOPE_WAVE_V2_VERSION ||
+        hdr->header_bytes != FREESCOPE_WAVE_V2_HDR_BYTES) return 0;
+    size_t p = FREESCOPE_WAVE_HDR_BYTES;
+    meta->sample_rate_hz = get_le64(in + p); p += 8u;
+    meta->trigger_offset_ps = (int64_t)get_le64(in + p); p += 8u;
+    meta->timebase_ns_div = get_le32(in + p); p += 4u;
+    meta->trig_level_uv = (int32_t)get_le32(in + p); p += 4u;
+    meta->acq_mode = in[p++]; meta->trig_source = in[p++]; meta->trig_edge = in[p++]; meta->reserved = in[p++];
+    for (size_t i = 0u; i < 4u; ++i, p += 4u) meta->volts_per_div_uv[i] = get_le32(in + p);
+    for (size_t i = 0u; i < 4u; ++i, p += 4u) meta->offset_uv[i] = (int32_t)get_le32(in + p);
+    for (size_t i = 0u; i < 4u; ++i) meta->ch_coupling[i] = in[p++];
+    memset(meta->meta_reserved, 0, sizeof(meta->meta_reserved));
+    return 1;
+}
+
+size_t freescope_generate_wave_frame_v2(const FreescopeScopeConfig *cfg, uint32_t seq,
+                                        uint32_t timestamp_us, size_t max_payload_bytes,
+                                        uint8_t *out_buf, size_t out_cap)
+{
+    if (cfg == NULL || out_buf == NULL || out_cap < FREESCOPE_WAVE_V2_HDR_BYTES) return 0u;
+    uint8_t mask = (uint8_t)(cfg->channel_mask & 0x0Fu);
+    if (mask == 0u) mask = 1u;
+    uint32_t channels = freescope_active_channel_count(mask);
+    uint32_t pts = cfg->depth_points;
+    if (pts < FREESCOPE_MIN_DEPTH) pts = FREESCOPE_MIN_DEPTH;
+    if (pts > FREESCOPE_MAX_DEPTH) pts = FREESCOPE_MAX_DEPTH;
+    size_t payload_cap = out_cap - FREESCOPE_WAVE_V2_HDR_BYTES;
+    if (max_payload_bytes > 0u && max_payload_bytes < payload_cap) payload_cap = max_payload_bytes;
+    uint32_t max_pts = (uint32_t)(payload_cap / channels);
+    if (pts > max_pts) pts = max_pts;
+    if (pts == 0u) return 0u;
+    uint8_t *payload = out_buf + FREESCOPE_WAVE_V2_HDR_BYTES;
+    size_t at = 0u;
+    uint32_t cycles = (cfg->timebase_ns_div * 10u) / 1000u;
+    if (cycles < 1u) cycles = 1u;
+    if (cycles > 32u) cycles = 32u;
+    for (uint32_t ch = 0u; ch < FREESCOPE_MAX_CHANNELS; ++ch) {
+        if ((mask & (1u << ch)) == 0u) continue;
+        uint32_t scale = cfg->volts_per_div_mv[ch] == 0u ? 200u : cfg->volts_per_div_mv[ch];
+        int32_t amplitude = (int32_t)(20000u / scale);
+        if (amplitude < 16) amplitude = 16;
+        if (amplitude > 112) amplitude = 112;
+        uint32_t trigger_phase = (uint32_t)(((int64_t)cfg->trig_level_mv + 10000LL) * 64LL / 20000LL) & 63u;
+        if (cfg->trig_edge == FS_TRIG_FALL) trigger_phase = (trigger_phase + 32u) & 63u;
+        if (cfg->acq_mode == FS_ACQ_STOP) trigger_phase = 0u;
+        uint32_t phase_shift = ((ch * 7u) + trigger_phase) & 63u;
+        for (uint32_t i = 0u; i < pts; ++i) {
+            uint32_t idx = (uint32_t)(((uint64_t)i * cycles * 64u) / pts + phase_shift) & 63u;
+            int32_t raw;
+            if (ch == 0u) raw = k_sine64[idx];
+            else if (ch == 1u) raw = k_sine64[(idx + 16u) & 63u];
+            else if (ch == 2u) raw = idx < 32u ? 90 : -90;
+            else raw = idx < 32u ? (int32_t)idx * 6 - 96 : (63 - (int32_t)idx) * 6 - 96;
+            int32_t sample = raw * amplitude / 100;
+            if (sample > 127) sample = 127;
+            if (sample < -128) sample = -128;
+            payload[at++] = (uint8_t)(int8_t)sample;
+        }
+    }
+    FreescopeWaveHeader hdr = {FREESCOPE_WAVE_MAGIC, FREESCOPE_WAVE_V2_VERSION,
+        FREESCOPE_WAVE_V2_HDR_BYTES, seq, timestamp_us, mask, 0u,
+        (uint16_t)(1u | (cfg->stream_crc_enabled ? 4u : 0u)), pts,
+        (uint32_t)at, cfg->stream_crc_enabled ? freescope_crc32(payload, at) : 0u};
+    FreescopeWaveMetaV2 meta = {0};
+    meta.sample_rate_hz = cfg->sample_rate_hz;
+    meta.timebase_ns_div = cfg->timebase_ns_div;
+    meta.trig_level_uv = cfg->trig_level_mv * 1000;
+    meta.acq_mode = (uint8_t)cfg->acq_mode;
+    meta.trig_source = cfg->trig_source;
+    meta.trig_edge = (uint8_t)cfg->trig_edge;
+    for (size_t i = 0u; i < 4u; ++i) {
+        meta.volts_per_div_uv[i] = cfg->volts_per_div_mv[i] * 1000u;
+        meta.offset_uv[i] = cfg->offset_mv[i] * 1000;
+        meta.ch_coupling[i] = cfg->ch_coupling[i];
+    }
+    size_t header_size = freescope_pack_wave_header_v2(&hdr, &meta, out_buf, out_cap);
+    return header_size == FREESCOPE_WAVE_V2_HDR_BYTES ? header_size + at : 0u;
 }

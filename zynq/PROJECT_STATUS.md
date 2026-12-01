@@ -38,3 +38,8 @@ Vitis/Vivado 2022.2，ARM GCC 11.2.0，OpenOCD 0.12.0+dev，CMake 3.29.3，Ninja
 # C4 status
 
 All five C4c ARM and Host targets built. Ten volatile Zynq-7020 runs completed both breakpoints with 30/30 phase CRC matches and zero steady-state allocations. The prebuilt quad and single fast paths reached 110.12 and 227.43–227.69 headless DDR FPS. The physical quad framebuffer matched the Host byte for byte. The SCU enable bit cleared at teardown, with raw readback `0x2` against the requested `0x0`. [C4c results](BENCHMARK.md#c4c-real-scopemodel-workload-on-zynq-7020)
+
+## N1 / N2 嵌入式网口服务器与 Web 波形端
+
+- N1 裸机千兆网口基线（`31b38f8`）与 N2 嵌入式浏览器 Web 波形端（HTTP `:80` + RFC 6455 WebSocket `/ws` + 96 B `WaveHeader v2` + `6,063 B` gzip `.rodata` MXO5 单页应用）均已完成真机双跑验证与 2 轮独立只读安全审查（0 Blocker / 0 High）。
+- 最终镜像 `bac2e0f4...`（`.text = 138,446 B`）实板 Run 1/2 全部通过：板→电脑 `929.85 / 929.84 Mbps`、TCP 波形 `3,962.93 / 3,948.76 FPS`、UDP 2k–20k FPS 严格 0 丢包、SCPI RTT `512.7 / 525.9 µs`、60 FPS WS v2 波形 160/160 帧 CRC32 PASS、真实浏览器直连 `http://192.168.2.1/` 稳定 `60 FPS · 2.01 Mbps`（4,934 帧 0 丢帧、0 错误），且全套 lwIP 固定池与 GEM0 硬件错误全为 0、`SYST:TEARDOWN` 干净停机。见 [NET_BENCHMARK.md](NET_BENCHMARK.md)。

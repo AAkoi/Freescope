@@ -63,3 +63,40 @@
   5. `[Low]` `scope_proto.c` 拒绝嵌入 `\0` 及非法控制字符（`ERR INVALID_LINE\n`）并补充主机单测与实板测试；`CMakeLists.txt` 对 `net_server.elf` 与 `net_proto_tests` 启用 `-Werror`；调试期历史观察明确标注非归档对比数据；
   6. 完成最终 `-Werror` 镜像 `661fd5d0...` 的 Run 1 / Run 2 独立实板双跑回归（见上表）。
 - **Round 5（`tmp/codex-out/N1_review_r5_last.txt`）**：**N1 范围内 0 Blocker、0 High**（全部硬件安全红线、PHY Clause-22、IRQ/GIC、MMU/DMA/L1/L2 缓存一致性、lwIP 单上下文、TCP 零拷贝关闭生命周期、固定池可观测性、波形帧 CRC/端序与 Run 1/2 镜像三哈希绑定全部 `PASS`）。报告中 1 条外部 High 为并发任务 C3 修改共享入口 `zynq/app/main.c` 导致的旧 `benchmark.elf` 重建问题（非 N1 修改）；N1 自身仅余 1 条边界 Medium（纯 `\r` 持续输入未计入未完成行期限，登记至 Phase 2 收口）及 1 条已即时清理的 Low（`run-2/status.json` 诊断残留已删除并加入脚本清理清单）。N1 满足“关闭全部 N1 Blocker/High 问题 + 最终镜像实板双跑回归通过”的基线结项门槛。
+
+---
+
+## 5. N2 嵌入式 Web 波形端（HTTP `:80` + RFC 6455 WebSocket + WaveHeader v2）实板验证
+
+日期：2026-12-01
+
+### 5.1 最终镜像与资源占用
+
+- **目标镜像**：`zynq/build/arm-net/net_server.elf`（裸机单核 CPU0，MMU/L1/L2 + `-O3 -Werror` + lwIP 2.1.1 RAW，100% 向后兼容 N1 `:5025` / `:5026` / `:5027`）
+- **代码与静态前端体积**：`.text = 138,446 B`（`net_server.bin = 138,512 B`），内置 MXO5 深色单页 Web 波形端 `zynq/net/web/index.html`（`17,102 B` 原始 HTML+CSS+JS，零外部 CDN）经 gzip-9 压缩为 **`6,063 B`** 放入 `.rodata`（SHA-256 `954df1cc7b2c206766e21fe6e4e629ffb9c67eb23a522afcf10d5244dc862ca4`），应用层稳态零 `malloc`。
+- **最终构建指纹（SHA-256，绑定至 `zynq/build/net_n2/run-{1,2}/`）**：
+  - `net_server.elf`：`bac2e0f4c33f3944f531453b4d970798450f35bd6779174b0e73b61fce6d61ba`
+  - `net_server.bin`：`ffc6c00704e77ba27a535bc17922fce64280d7ba718cfae5e56b0a6879118e25`
+  - `ps_init.elf`：`9ddab0d0b74462233493a86fc1cc8f8ff65dedc5402fcd2d72019aa089f1451f`
+
+### 5.2 N2 + N1 全量连续双跑实板汇总（`zynq/build/net_n2/run-1` / `run-2`）
+
+| 测试项 | 指标 | Run 1 | Run 2 | 结论 |
+|---|---|---:|---:|---|
+| **原生 MPSSE 加载+逐字节校验** | `138,512 B` 耗时 | `3.609 s` | `3.579 s` | PASS |
+| **纯 `\r` 10 s 期限驱逐**（收口 N1 R5 Medium） | 0/4/8 s 注入 `\r`，绝对期限驱逐 | `10.73 s` 驱逐 | `10.72 s` 驱逐 | PASS |
+| **HTTP `:80` 静态资源与边界校验** | `GET /`（gzip `6,063 B`）、`/health`、`/api/status`、`404`/`405`/`431`、非法 WS 握手 `400`、10 s HTTP 头 trickle 驱逐 | 全通过 | 全通过 | PASS |
+| **WebSocket `/ws`（RFC 6455 + v2 96 B 帧头）** | 握手、`*IDN?`/`STATE?`/动态调档响应、`Ping→Pong`、**60 FPS v2 波形流 160/160 帧 CRC32**、未掩码帧 1002 拒接、10 s 半帧 trickle 驱逐、慢客户端背压隔离（并发快客户端 2 s 收 `118/117` 帧） | 全通过 | 全通过 | PASS |
+| **真实浏览器直连 `http://192.168.2.1/`** | 真实浏览器实测（`1440×900`） | 稳定 **`60 FPS · 2.01 Mbps`**，累计 **`4,934` 帧 / `0` 丢帧**、lwIP 峰值 `928 B`、`0` 控制台错误、可拖拽 `X1/X2/Y1/Y2` 光标与实时 `Δt`/`1/Δt`/`ΔV`、四通道实时 `Vpp/Freq/RMS/Mean` 读数 | — | PASS |
+| **Ping（50 包）** | 成功率 / RTT | `50/50`，`0 ms` | `50/50`，`0 ms` | PASS |
+| **SCPI RTT（500 次 `BENCH:ECHO`）** | 均值 / P95 / P99 | `512.71 / 561.1 / 586.4 µs` | `525.86 / 566.9 / 624.5 µs` | PASS |
+| **TCP 波形流（1,000 帧 × 4ch × 4,096 点）** | CRC ON / CRC OFF | `2,052.29 / 3,962.93 FPS`（`520.44 Mbps`） | `2,047.66 / 3,948.76 FPS`（`518.58 Mbps`） | PASS |
+| **UDP 波形流（2k / 5k / 10k / 20k FPS）** | 丢包率 / CRC 错误 | 全 `0.0%` 丢包 / `0` 错（`22.9–225.6 Mbps`） | 全 `0.0%` 丢包 / `0` 错（`22.7–227.2 Mbps`） | PASS |
+| **纯 TCP 双向 32 MiB 吞吐** | 板→电脑 / 电脑→板 | **`929.85 / 359.65 Mbps`** | **`929.84 / 345.98 Mbps`** | PASS |
+| **lwIP 池水位与全部错误 / GEM0 硬件错误** | `mem_max` / `*_err` / `hw_*` | `5,632 B` / `0` / `0` | `5,632 B` / `0` / `0` | PASS |
+| **优雅停机（`SYST:TEARDOWN`）** | `state=3`、`TXGO=0`、`PC=0x00100650`、`CPSR=0x60000193`、MMU/L1/L2/SCU/GIC/GEM0 全关 | PASS | PASS | PASS |
+
+### 5.3 N2 独立只读代码与安全审查闭环
+
+- **Round 1（`tmp/scripts/N2_review_r1_last.txt`）**：**0 Blocker / 0 High**，2 Medium（WS 半帧慢速 trickle 占位；Web 前端拖拽光标与四通道实时测量未补齐）+ 2 Low（规范 16 B Base64 Key 与逗号分隔 `Connection` token 校验；ARM32 64 位帧长移位转 `uint64_t`）→ 全部修复并补齐单测与实板测试。
+- **Round 2（`tmp/scripts/N2_review_r2_last.txt`）**：**0 Blocker / 0 High**（硬件安全、lwIP 零拷贝生命周期、HTTP/WS 慢速驱逐与归档绑定全部 `PASS`），顺手收口 `parse_decimal` 溢出检查、RFC 6455 Close 1 字节/保留码校验、合并 `CH<1..4>` 分支及前端 `Depth` 下拉框不因全局 `4096` 置空，随后完成最终镜像 `bac2e0f4...` 的 Run 1 / Run 2 全量实板回归通过。

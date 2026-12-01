@@ -138,6 +138,9 @@ if(BUILD_ARM)
             net/net_main.c
             net/gem0_driver.c
             net/scope_proto.c
+            net/ws_proto.c
+            net/web_assets.c
+            net/web_server.c
             net/scope_server.c
             net/lwip_port/sys_arch_baremetal.c
             bsp/cache.c
@@ -183,7 +186,7 @@ else()
         target_compile_options(host_ref PRIVATE -O2 -Wall -Wextra -Wpedantic -Wshadow -Wconversion)
     endif()
 
-    add_executable(net_proto_tests net/tests/net_proto_tests.c net/scope_proto.c)
+    add_executable(net_proto_tests net/tests/net_proto_tests.c net/scope_proto.c net/ws_proto.c)
     target_include_directories(net_proto_tests PRIVATE "${FREESCOPE_NET_DIR}")
     if(MSVC)
         target_compile_options(net_proto_tests PRIVATE /W4 /WX)

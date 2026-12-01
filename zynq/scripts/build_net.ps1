@@ -10,6 +10,10 @@ $armBuild = Join-Path $root 'build\arm-net'
 $toolchain = Join-Path $PSScriptRoot 'arm-net-toolchain.cmake'
 $compilerPath = 'G:\dowmload\Vivado20222\Vitis\2022.2\gnu\aarch32\nt\gcc-arm-none-eabi\x86_64-oesdk-mingw32\usr\bin\arm-xilinx-eabi'
 $armBinCmake = $compilerPath -replace '\\', '/'
+$python = (Get-Command python -ErrorAction Stop).Source
+
+& $python (Join-Path $root 'net\web\build_web_assets.py')
+if ($LASTEXITCODE -ne 0) { throw 'Embedded web asset generation failed' }
 
 if ($Clean) {
     if (Test-Path $armBuild) { Remove-Item -Recurse -Force $armBuild }

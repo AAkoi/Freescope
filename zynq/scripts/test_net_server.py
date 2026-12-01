@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
+import os
 import re
 import socket
 import statistics
@@ -12,10 +14,41 @@ import struct
 import subprocess
 import time
 import zlib
+from urllib.parse import urlsplit
 from pathlib import Path
 
 WAVE_HDR = struct.Struct("<IHHIIBBHIII")
 WAVE_MAGIC = 0x46535746
+WAVE_V2_HDR = struct.Struct("<IHHIIBBHIII")
+
+
+def connect_tcp(host: str, port: int, timeout: float) -> socket.socket:
+    proxy = os.environ.get("ALL_PROXY") or os.environ.get("all_proxy") or os.environ.get("HTTPS_PROXY")
+    if not proxy:
+        return socket.create_connection((host, port), timeout=timeout)
+    parsed = urlsplit(proxy if "://" in proxy else "http://" + proxy)
+    proxy_host = parsed.hostname
+    proxy_port = parsed.port or 80
+    if proxy_host is None:
+        raise RuntimeError(f"Invalid TCP proxy URL: {proxy}")
+    sock = socket.create_connection((proxy_host, proxy_port), timeout=timeout)
+    target = f"{host}:{port}"
+    sock.sendall(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nProxy-Connection: Keep-Alive\r\n\r\n".encode("ascii"))
+    response = bytearray()
+    while b"\r\n\r\n" not in response:
+        chunk = sock.recv(256)
+        if not chunk:
+            sock.close()
+            raise ConnectionError("TCP proxy closed during CONNECT")
+        response.extend(chunk)
+        if len(response) > 2048:
+            sock.close()
+            raise ConnectionError("TCP proxy CONNECT response exceeded 2048 bytes")
+    if not response.startswith(b"HTTP/1.1 200") and not response.startswith(b"HTTP/1.0 200"):
+        sock.close()
+        raise ConnectionError(f"TCP proxy rejected {target}: {bytes(response)!r}")
+    sock.settimeout(timeout)
+    return sock
 
 
 def recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -78,6 +111,252 @@ def net_work_delta(stat_before: dict[str, str], stat_after: dict[str, str]) -> d
     }
 
 
+def test_pure_cr_deadline(host: str) -> dict:
+    s = socket.create_connection((host, 5025), timeout=3.0)
+    s.settimeout(0.4)
+    started = time.monotonic()
+    try:
+        for mark in (0.0, 4.0, 8.0):
+            wait = mark - (time.monotonic() - started)
+            if wait > 0:
+                time.sleep(wait)
+            s.sendall(b"\r")
+            if mark < 8.0:
+                try:
+                    data = s.recv(1)
+                    if not data:
+                        raise RuntimeError("pure-CR client was evicted before its absolute deadline")
+                except socket.timeout:
+                    pass
+        time.sleep(max(0.0, 10.5 - (time.monotonic() - started)))
+        try:
+            data = s.recv(1)
+        except socket.timeout as exc:
+            raise RuntimeError("pure-CR trickle bypassed the 10 second line deadline") from exc
+        if data:
+            raise RuntimeError(f"unexpected response to incomplete CR line: {data!r}")
+    finally:
+        s.close()
+    return {"trickle_seconds": round(time.monotonic() - started, 2), "evicted": True}
+
+
+def http_request(host: str, request: bytes) -> tuple[bytes, bytes]:
+    s = socket.create_connection((host, 80), timeout=4.0)
+    try:
+        s.sendall(request)
+        chunks = bytearray()
+        while b"\r\n\r\n" not in chunks:
+            part = s.recv(4096)
+            if not part:
+                break
+            chunks.extend(part)
+        boundary = chunks.find(b"\r\n\r\n")
+        if boundary < 0:
+            return bytes(chunks), b""
+        head, body = bytes(chunks[:boundary]), bytearray(chunks[boundary + 4 :])
+        length = 0
+        for line in head.split(b"\r\n"):
+            if line.lower().startswith(b"content-length:"):
+                length = int(line.split(b":", 1)[1])
+        while len(body) < length:
+            part = s.recv(min(4096, length - len(body)))
+            if not part:
+                break
+            body.extend(part)
+        return head, bytes(body)
+    finally:
+        s.close()
+
+
+def ws_masked(opcode: int, payload: bytes) -> bytes:
+    mask = b"\x17\x52\xa9\x03"
+    if len(payload) <= 125:
+        head = bytes((0x80 | opcode, 0x80 | len(payload)))
+    elif len(payload) <= 65535:
+        head = bytes((0x80 | opcode, 0xFE, len(payload) >> 8, len(payload) & 255))
+    else:
+        raise ValueError("test payload too large")
+    return head + mask + bytes(value ^ mask[i & 3] for i, value in enumerate(payload))
+
+
+def ws_read_frame(sock: socket.socket) -> tuple[int, bytes]:
+    first = recv_exact(sock, 2)
+    length = first[1] & 0x7F
+    if length == 126:
+        length = struct.unpack(">H", recv_exact(sock, 2))[0]
+    elif length == 127:
+        length = struct.unpack(">Q", recv_exact(sock, 8))[0]
+    return first[0] & 0x0F, recv_exact(sock, length)
+
+
+def ws_connect(host: str) -> socket.socket:
+    s = socket.create_connection((host, 80), timeout=4.0)
+    key = "dGhlIHNhbXBsZSBub25jZQ=="
+    s.sendall(("GET /ws HTTP/1.1\r\nHost: " + host +
+               "\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\n"
+               "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + key + "\r\n\r\n").encode())
+    response = bytearray()
+    while b"\r\n\r\n" not in response:
+        response.extend(s.recv(512))
+    if b"101 Switching Protocols" not in response or b"Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" not in response:
+        raise RuntimeError(f"WebSocket handshake failed: {bytes(response)!r}")
+    s.settimeout(2.0)
+    return s
+
+
+def test_http_ws(host: str) -> dict:
+    index_head, compressed = http_request(host, b"GET / HTTP/1.1\r\nHost: scope\r\nConnection: close\r\n\r\n")
+    raw = gzip.decompress(compressed)
+    assert b"200 OK" in index_head and b"<title>Freescope Web Scope</title>" in raw and b"new WebSocket" in raw
+    health_head, health = http_request(host, b"GET /health HTTP/1.1\r\nHost: scope\r\n\r\n")
+    assert b"200 OK" in health_head and health == b"ok\n"
+    api_head, api = http_request(host, b"GET /api/status HTTP/1.1\r\nHost: scope\r\n\r\n")
+    assert b"200 OK" in api_head and json.loads(api)["web_http_requests"] >= 3
+    missing, _ = http_request(host, b"GET /missing HTTP/1.1\r\nHost: scope\r\n\r\n")
+    post, _ = http_request(host, b"POST / HTTP/1.1\r\nHost: scope\r\nContent-Length: 0\r\n\r\n")
+    assert b"404 Not Found" in missing and b"405 Method Not Allowed" in post
+
+    oversized = socket.create_connection((host, 80), timeout=3.0)
+    oversized.settimeout(3.0)
+    oversized.sendall(b"GET / HTTP/1.1\r\nX-Fill: " + b"A" * 2100)
+    assert b"431" in oversized.recv(256)
+    oversized.close()
+
+    slow = socket.create_connection((host, 80), timeout=3.0)
+    slow.settimeout(0.5)
+    start = time.monotonic()
+    try:
+        slow.sendall(b"GET / HTTP/1.1\r\nHost: scope\r\nX-Trickle: a")
+        for mark in (4.0, 8.0):
+            time.sleep(max(0.0, mark - (time.monotonic() - start)))
+            slow.sendall(b"a")
+        time.sleep(max(0.0, 10.5 - (time.monotonic() - start)))
+        try:
+            if slow.recv(1):
+                raise RuntimeError("HTTP header trickle unexpectedly returned data")
+        except (ConnectionResetError, BrokenPipeError):
+            pass
+    finally:
+        slow.close()
+
+    ws = ws_connect(host)
+    ws.sendall(ws_masked(1, b"*IDN?"))
+    idn_seen = False
+    while not idn_seen:
+        opcode, ident = ws_read_frame(ws)
+        idn_seen = opcode == 1 and b"Freescope," in ident
+    ws.sendall(ws_masked(1, b"TIM:SCALE 500"))
+    ws.sendall(ws_masked(1, b"TRIG:LEVEL 100"))
+    ws.sendall(ws_masked(1, b"ACQ:AUTO"))
+    ws.sendall(ws_masked(9, b"ping"))
+    pong = False
+    scale_payload = None
+    while scale_payload is None:
+        opcode, payload = ws_read_frame(ws)
+        if opcode == 10 and payload == b"ping":
+            pong = True
+        elif opcode == 2 and len(payload) >= 96:
+            fields = WAVE_HDR.unpack_from(payload)
+            if fields[0] == WAVE_MAGIC and fields[1] == 2 and fields[2] == 96 and fields[5] & 1:
+                scale_payload = payload[96 : 96 + fields[8]]
+    ws.sendall(ws_masked(1, b"CH1:SCALE 500"))
+    received = 1
+    v2_frames = 1
+    crc_checked = 1
+    changed_after_scale = False
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        try:
+            opcode, payload = ws_read_frame(ws)
+        except socket.timeout:
+            continue
+        if opcode == 10 and payload == b"ping":
+            pong = True
+        elif opcode == 2:
+            received += 1
+            if len(payload) >= 96:
+                fields = WAVE_HDR.unpack_from(payload)
+                magic, version, header_bytes = fields[:3]
+                seq, ts, mask, fmt, flags, pts, nbytes, crc = fields[3:]
+                if magic == WAVE_MAGIC and version == 2 and header_bytes == 96 and len(payload) == 96 + nbytes:
+                    v2_frames += 1
+                    if flags & 4 and (zlib.crc32(payload[96:]) & 0xFFFFFFFF) == crc:
+                        crc_checked += 1
+                    else:
+                        print(f"  [WS CRC MISMATCH] seq={seq} flags=0x{flags:x} got=0x{zlib.crc32(payload[96:]) & 0xFFFFFFFF:08x} hdr=0x{crc:08x} nbytes={nbytes}", flush=True)
+                    if mask & 1 and payload[96 : 96 + pts] != scale_payload:
+                        changed_after_scale = True
+        if received >= 160 and pong:
+            break
+    ws.close()
+    assert received >= 160 and v2_frames == received and crc_checked == received and pong and changed_after_scale, (
+        f"ws check failed: received={received} v2={v2_frames} crc={crc_checked} pong={pong} scale_changed={changed_after_scale}"
+    )
+
+    bad_ws_key, _ = http_request(
+        host,
+        b"GET /ws HTTP/1.1\r\nHost: scope\r\nUpgrade: websocket\r\nConnection: notupgrade\r\n"
+        b"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: invalidkey\r\n\r\n",
+    )
+    assert b"400 Bad Request" in bad_ws_key, f"expected 400 on invalid WS handshake, got {bad_ws_key!r}"
+
+    bad = ws_connect(host)
+    bad.sendall(b"\x81\x01x")
+    opcode, payload = ws_read_frame(bad)
+    bad.close()
+    assert opcode == 8 and len(payload) >= 2 and struct.unpack(">H", payload[:2])[0] == 1002
+
+    # Partial WS masked-frame trickle must be evicted by the 10 s absolute deadline
+    ws_trickle = ws_connect(host)
+    ws_trickle.sendall(ws_masked(1, b"WS:STREAM OFF"))
+    time.sleep(0.15)
+    ws_trickle.settimeout(0.4)
+    try:
+        while ws_trickle.recv(4096):
+            pass
+    except socket.timeout:
+        pass
+    t0 = time.monotonic()
+    try:
+        # Masked 10-byte text frame header (2 bytes) + trickle 1 mask byte at 4s and 8s (never completed)
+        ws_trickle.sendall(b"\x81\x8a")
+        for mark in (4.0, 8.0):
+            time.sleep(max(0.0, mark - (time.monotonic() - t0)))
+            ws_trickle.sendall(b"\x11")
+        time.sleep(max(0.0, 10.6 - (time.monotonic() - t0)))
+        evicted = False
+        try:
+            data = ws_trickle.recv(16)
+            evicted = (data == b"")
+        except (ConnectionResetError, BrokenPipeError):
+            evicted = True
+        assert evicted, "WS partial-frame trickle bypassed 10 s deadline"
+    finally:
+        ws_trickle.close()
+    slow_reader = ws_connect(host)
+    slow_reader.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    slow_reader.sendall(ws_masked(1, b"WS:DEPTH 1024"))
+    fast_reader = ws_connect(host)
+    fast_reader.sendall(ws_masked(1, b"WS:DEPTH 1024"))
+    fast_reader.settimeout(0.5)
+    fast_deadline = time.monotonic() + 2.0
+    fast_frames = 0
+    while time.monotonic() < fast_deadline:
+        try:
+            opcode, payload = ws_read_frame(fast_reader)
+        except socket.timeout:
+            continue
+        if opcode == 2:
+            fast_frames += 1
+    slow_reader.close()
+    fast_reader.close()
+    assert fast_frames >= 90, f"slow WebSocket reader stalled a second client: {fast_frames} frames"
+    return {"http_gzip_bytes": len(compressed), "ws_frames": received, "v2_crc_frames": crc_checked,
+            "ping_pong": pong, "scale_waveform_changed": changed_after_scale,
+            "unmasked_close_1002": True, "header_trickle_evicted": True,
+            "slow_client_isolated": True, "fast_client_frames": fast_frames}
+
+
 def run_ping(host: str, source_ip: str, count: int) -> dict:
     proc = subprocess.run(
         ["ping", "-S", source_ip, "-n", str(count), "-w", "1000", host],
@@ -112,7 +391,7 @@ def test_control_and_resilience(host: str) -> dict:
     c = ControlClient(host)
     try:
         idn = c.cmd("*IDN?")
-        assert idn == "Freescope,Z7020-NetBase,0001,v0.1-baremetal", f"Bad IDN: {idn}"
+        assert idn == "Freescope,Z7020-NetBase,0001,v0.2-web", f"Bad IDN: {idn}"
         stat = parse_kv(c.cmd("SYST:STAT?"))
         assert stat.get("mode") == "baremetal", f"Bad stat: {stat}"
         assert stat.get("phy_id") == "0x001cc870", f"Unexpected PHY ID: {stat}"
@@ -132,13 +411,20 @@ def test_control_and_resilience(host: str) -> dict:
         assert c.cmd("TRIG:LEVEL?") == "-125"
         assert c.cmd("TRIG:EDGE FALL") == "OK"
         assert c.cmd("TRIG:EDGE?") == "FALL"
+        assert c.cmd("CH1:SCALE 500") == "OK"
+        assert c.cmd("CH1:OFFSET -25") == "OK"
+        assert c.cmd("TIM:SCALE 500") == "OK"
+        assert c.cmd("TRIG:SOUR 2") == "OK"
+        state = json.loads(c.cmd("STATE?"))
+        assert state["tb_ns"] == 500 and state["trig_src"] == 2 and state["ch"][0]["mv"] == 500
+        assert c.cmd("ACQ:AUTO") == "OK"
         assert c.cmd("BOGUS:CMD").startswith("ERR")
 
         # Resilience: partial, coalesced, and oversized lines
         c.sock.sendall(b"*ID")
         time.sleep(0.01)
         c.sock.sendall(b"N?\r\nACQ:MODE?\n")
-        assert c.cmd("BENCH:ECHO sync") == "Freescope,Z7020-NetBase,0001,v0.1-baremetal"
+        assert c.cmd("BENCH:ECHO sync") == "Freescope,Z7020-NetBase,0001,v0.2-web"
         # Drain the two queued responses
         r2 = c.cmd("BENCH:ECHO sync2")
         assert r2 == "RUN", f"Expected RUN got {r2}"
@@ -158,7 +444,7 @@ def test_control_and_resilience(host: str) -> dict:
             nul_data += chunk
         nul_lines = [ln.decode("ascii", errors="replace").strip() for ln in nul_data.splitlines()]
         assert nul_lines[0] == "ERR INVALID_LINE", f"Embedded NUL not rejected: {nul_lines}"
-        assert nul_lines[1] == "Freescope,Z7020-NetBase,0001,v0.1-baremetal", f"Post-NUL recovery failed: {nul_lines}"
+        assert nul_lines[1] == "Freescope,Z7020-NetBase,0001,v0.2-web", f"Post-NUL recovery failed: {nul_lines}"
     finally:
         s_nul.close()
 
@@ -173,7 +459,7 @@ def test_control_and_resilience(host: str) -> dict:
             data += chunk
         lines = [ln.decode("ascii", errors="replace").strip() for ln in data.splitlines()]
         assert lines[0] == "ERR LINE_TOO_LONG", f"Oversized line handling failed: {lines}"
-        assert lines[1] == "Freescope,Z7020-NetBase,0001,v0.1-baremetal", f"Recovery failed: {lines}"
+        assert lines[1] == "Freescope,Z7020-NetBase,0001,v0.2-web", f"Recovery failed: {lines}"
         s.close()
 
     # Incomplete-line / idle-slot saturation + 5th-client rejection + timeout recovery check:
@@ -241,7 +527,7 @@ def test_control_and_resilience(host: str) -> dict:
         # Confirm server immediately accepts and answers a fresh control client with ctrl_cli == 1.
         c_rec = ControlClient(host, timeout=3.0)
         try:
-            assert c_rec.cmd("*IDN?") == "Freescope,Z7020-NetBase,0001,v0.1-baremetal"
+            assert c_rec.cmd("*IDN?") == "Freescope,Z7020-NetBase,0001,v0.2-web"
             rec_stat = parse_kv(c_rec.cmd("SYST:STAT?"))
             recovered_ctrl_cli = int(rec_stat.get("ctrl_cli", "0"))
             assert recovered_ctrl_cli == 1, f"Expected ctrl_cli==1 after eviction, got {recovered_ctrl_cli}"
@@ -619,6 +905,11 @@ def main() -> None:
     print("[1/6] Ping test (50 packets)...", flush=True)
     results["ping"] = run_ping(args.host, args.source_ip, 50)
     print(f"  Ping OK: {results['ping']['received']}/{results['ping']['sent']} avg={results['ping']['avg_ms']}ms")
+
+    print("[N2/1] Pure-CR control deadline and embedded HTTP/WebSocket checks...", flush=True)
+    results["pure_cr_deadline"] = test_pure_cr_deadline(args.host)
+    results["http_ws"] = test_http_ws(args.host)
+    print(f"  N2 HTTP gzip={results['http_ws']['http_gzip_bytes']} B, v2 frames={results['http_ws']['ws_frames']}, pure-CR eviction verified")
 
     print("[2/6] Control SCPI-lite, NUL rejection, 4-slot trickle eviction & baseline...", flush=True)
     results["control"] = test_control_and_resilience(args.host)

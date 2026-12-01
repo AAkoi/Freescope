@@ -1,4 +1,5 @@
 #include "scope_proto.h"
+#include "ws_proto.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,7 +55,7 @@ static void test_commands(void)
     char resp[FREESCOPE_CTRL_RESP_MAX];
 
     size_t n = freescope_proto_handle_command(&cfg, &tel, "*IDN?", resp, sizeof(resp));
-    CHECK(n > 0 && strcmp(resp, "Freescope,Z7020-NetBase,0001,v0.1-baremetal\n") == 0,
+    CHECK(n > 0 && strcmp(resp, "Freescope,Z7020-NetBase,0001,v0.2-web\n") == 0,
           "*IDN? response mismatch");
 
     n = freescope_proto_handle_command(&cfg, &tel, "  syst:stat?  ", resp, sizeof(resp));
@@ -96,6 +97,20 @@ static void test_commands(void)
 
     freescope_proto_handle_command(&cfg, &tel, "TRIG:EDGE FALL", resp, sizeof(resp));
     CHECK(strcmp(resp, "OK\n") == 0 && cfg.trig_edge == FS_TRIG_FALL, "TRIG:EDGE FALL");
+    freescope_proto_handle_command(&cfg, &tel, "CH1:SCALE 500", resp, sizeof(resp));
+    CHECK(strcmp(resp, "OK\n") == 0 && cfg.volts_per_div_mv[0] == 500u, "CH1 scale control");
+    freescope_proto_handle_command(&cfg, &tel, "CH1:OFFSET -125", resp, sizeof(resp));
+    CHECK(strcmp(resp, "OK\n") == 0 && cfg.offset_mv[0] == -125, "CH1 offset control");
+    freescope_proto_handle_command(&cfg, &tel, "TIM:SCALE 500", resp, sizeof(resp));
+    CHECK(strcmp(resp, "OK\n") == 0 && cfg.timebase_ns_div == 500u, "timebase control");
+    freescope_proto_handle_command(&cfg, &tel, "TRIG:SOUR 4", resp, sizeof(resp));
+    CHECK(strcmp(resp, "OK\n") == 0 && cfg.trig_source == 3u, "trigger source control");
+    freescope_proto_handle_command(&cfg, &tel, "STATE?", resp, sizeof(resp));
+    CHECK(strstr(resp, "\"rate\":100000000") != NULL && strstr(resp, "\"mv\":500") != NULL,
+          "STATE snapshot fields");
+    freescope_proto_handle_command(&cfg, &tel, "ACQ:AUTO", resp, sizeof(resp));
+    CHECK(strcmp(resp, "OK\n") == 0 && cfg.timebase_ns_div == 1000u &&
+          cfg.volts_per_div_mv[0] == 200u && cfg.acq_mode == FS_ACQ_RUN, "ACQ:AUTO defaults");
 
     freescope_proto_handle_command(&cfg, &tel, "STREAM:START TCP 120", resp, sizeof(resp));
     CHECK(strcmp(resp, "OK\n") == 0 && cfg.stream_transport == FS_STREAM_TCP &&
@@ -129,33 +144,42 @@ static void test_line_framing(void)
     const char *p1 = "*ID";
     const char *p2 = "N?\r\nACQ:MODE?\n";
     freescope_line_accum_feed(&acc, (const uint8_t *)p1, strlen(p1), on_line, &log);
-    CHECK(log.count == 0, "partial line should not fire");
+    CHECK(log.count == 0 && acc.has_pending != 0u, "partial line should be pending");
     freescope_line_accum_feed(&acc, (const uint8_t *)p2, strlen(p2), on_line, &log);
     CHECK(log.count == 2 && log.overflow_count == 0 && strcmp(log.last, "ACQ:MODE?") == 0,
           "coalesced lines failed");
+    CHECK(acc.has_pending == 0u, "newline resets pending-line state");
+    const uint8_t cr = '\r';
+    freescope_line_accum_feed(&acc, &cr, 1u, on_line, &log);
+    CHECK(acc.has_pending != 0u, "pure carriage return arms pending-line deadline");
+    freescope_line_accum_feed(&acc, &cr, 1u, on_line, &log);
+    CHECK(acc.has_pending != 0u, "continued carriage return trickle remains pending");
+    const uint8_t newline = '\n';
+    freescope_line_accum_feed(&acc, &newline, 1u, on_line, &log);
+    CHECK(acc.has_pending == 0u, "carriage return line completes only on newline");
 
     /* Oversized line defense */
     uint8_t huge[400];
     memset(huge, 'A', sizeof(huge) - 1u);
     huge[sizeof(huge) - 1u] = '\n';
     freescope_line_accum_feed(&acc, huge, sizeof(huge), on_line, &log);
-    CHECK(log.count == 3 && log.overflow_count == 1, "oversized line must be flagged");
+    CHECK(log.count == 4 && log.overflow_count == 1, "oversized line must be flagged");
 
     /* Recovery after overflow */
     const char *ok = "*IDN?\n";
     freescope_line_accum_feed(&acc, (const uint8_t *)ok, strlen(ok), on_line, &log);
-    CHECK(log.count == 4 && log.overflow_count == 1 && log.invalid_count == 0 &&
+    CHECK(log.count == 5 && log.overflow_count == 1 && log.invalid_count == 0 &&
               strcmp(log.last, "*IDN?") == 0,
           "line accumulator did not recover after overflow");
 
     /* Embedded NUL injection defense */
     static const uint8_t nul_cmd[] = "ACQ:RATE 1000\0junk\n";
     freescope_line_accum_feed(&acc, nul_cmd, sizeof(nul_cmd) - 1u, on_line, &log);
-    CHECK(log.count == 5 && log.invalid_count == 1, "embedded NUL must be rejected");
+    CHECK(log.count == 6 && log.invalid_count == 1, "embedded NUL must be rejected");
 
     /* Recovery after invalid control character */
     freescope_line_accum_feed(&acc, (const uint8_t *)ok, strlen(ok), on_line, &log);
-    CHECK(log.count == 6 && log.invalid_count == 1 && strcmp(log.last, "*IDN?") == 0,
+    CHECK(log.count == 7 && log.invalid_count == 1 && strcmp(log.last, "*IDN?") == 0,
           "line accumulator did not recover after embedded NUL");
 }
 
@@ -204,6 +228,55 @@ static void test_wave_frames(void)
     CHECK(freescope_unpack_wave_header(udp_buf, udp_total, &hdr) == 1 &&
               hdr.point_count == 352u && hdr.payload_bytes == 1408u,
           "UDP clamped header mismatch");
+
+    static uint8_t v2_buf[96u + 4u * 1024u];
+    cfg.depth_points = 1024u;
+    size_t v2_total = freescope_generate_wave_frame_v2(&cfg, 91u, 1234u, 0u, v2_buf, sizeof(v2_buf));
+    FreescopeWaveMetaV2 meta;
+    CHECK(v2_total == 96u + 4096u, "v2 frame size");
+    CHECK(freescope_unpack_wave_header_v2(v2_buf, v2_total, &hdr, &meta) == 1 &&
+          hdr.version == 2u && hdr.header_bytes == 96u && hdr.seq == 91u &&
+          meta.sample_rate_hz == cfg.sample_rate_hz && meta.timebase_ns_div == cfg.timebase_ns_div,
+          "v2 header/meta round trip");
+    CHECK(hdr.payload_crc32 == freescope_crc32(v2_buf + 96u, hdr.payload_bytes), "v2 payload CRC");
+}
+
+static void test_ws_protocol(void)
+{
+    char accept[29];
+    CHECK(freescope_ws_accept_value("dGhlIHNhbXBsZSBub25jZQ==", accept) == 28u &&
+          strcmp(accept, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") == 0, "RFC6455 accept vector");
+    FreescopeHttpParser parser;
+    freescope_http_parser_init(&parser);
+    const char *part1 = "GET /ws HTTP/1.1\r\nHost: scope\r\nUpgrade: web";
+    const char *part2 = "socket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    CHECK(freescope_http_parser_feed(&parser, (const uint8_t *)part1, strlen(part1)) == 0,
+          "HTTP parser retains partial request");
+    CHECK(freescope_http_parser_feed(&parser, (const uint8_t *)part2, strlen(part2)) == 1 &&
+          parser.route == WEB_ROUTE_WS_UPGRADE && parser.status == 200u, "HTTP websocket route");
+    /* Reject substring Connection token ("notupgrade") and non-16-byte Base64 keys */
+    freescope_http_parser_init(&parser);
+    const char *bad_conn = "GET /ws HTTP/1.1\r\nHost: scope\r\nUpgrade: websocket\r\nConnection: notupgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    CHECK(freescope_http_parser_feed(&parser, (const uint8_t *)bad_conn, strlen(bad_conn)) < 0 &&
+          parser.status == 400u, "HTTP rejects Connection: notupgrade");
+    freescope_http_parser_init(&parser);
+    const char *bad_key = "GET /ws HTTP/1.1\r\nHost: scope\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: shortkey\r\n\r\n";
+    CHECK(freescope_http_parser_feed(&parser, (const uint8_t *)bad_key, strlen(bad_key)) < 0 &&
+          parser.status == 400u, "HTTP rejects non-16-byte Sec-WebSocket-Key");
+    uint8_t header[10];
+    CHECK(freescope_ws_encode_header(2u, 1u, 65536u, header, sizeof(header)) == 10u &&
+          header[0] == 0x82u && header[1] == 127u && header[7] == 1u && header[8] == 0u && header[9] == 0u,
+          "large websocket header encoding");
+    /* Reject 1-byte Close payload and invalid Close code (1005) per RFC 6455 §5.5.1 */
+    FreescopeWsDecoder dec;
+    freescope_ws_decoder_init(&dec);
+    const uint8_t bad_close_1b[7] = {0x88u, 0x81u, 0u, 0u, 0u, 0u, 0x03u};
+    CHECK(freescope_ws_decoder_feed(&dec, bad_close_1b, sizeof(bad_close_1b), NULL, NULL) == 1002u,
+          "WS rejects 1-byte Close frame");
+    freescope_ws_decoder_init(&dec);
+    const uint8_t bad_close_1005[8] = {0x88u, 0x82u, 0u, 0u, 0u, 0u, 0x03u, 0xEDu};
+    CHECK(freescope_ws_decoder_feed(&dec, bad_close_1005, sizeof(bad_close_1005), NULL, NULL) == 1002u,
+          "WS rejects reserved Close code 1005");
 }
 
 int main(void)
@@ -211,6 +284,7 @@ int main(void)
     test_commands();
     test_line_framing();
     test_wave_frames();
+    test_ws_protocol();
     if (g_failures != 0) {
         fprintf(stderr, "net_proto_tests FAILED (%d failures)\n", g_failures);
         return 1;

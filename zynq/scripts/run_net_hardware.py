@@ -27,7 +27,7 @@ OPENOCD_SCRIPTS = r"G:\dowmload\openocd\openocd\scripts"
 BRIDGE = FREESDR_SCRIPTS / "freesdr_d2xx_openocd.py"
 TARGET_CFG = OPENOCD_SCRIPTS + "/target/zynq_7000.cfg"
 
-STATUS_STRUCT = struct.Struct("<51I")
+STATUS_STRUCT = struct.Struct("<55I")
 STATUS_FIELDS = (
     "magic", "version", "state", "error_code",
     "ip_addr_be", "netmask_be", "gw_addr_be", "mac_hi", "mac_lo",
@@ -43,6 +43,7 @@ STATUS_FIELDS = (
     "teardown_gicd_ctlr", "teardown_gicc_ctlr",
     "lwip_mem_err", "lwip_mem_max", "lwip_pbuf_err", "lwip_seg_err",
     "lwip_other_pool_err", "net_work_ms",
+    "web_http_requests", "ws_clients", "ws_frames_sent", "ws_frames_dropped",
 )
 
 
@@ -137,10 +138,16 @@ def action_start(arm_build: Path, output: Path, wait_seconds: int) -> None:
         if {{($mode & 0xf) != 0}} {{ error "PS RAM download requires JTAG boot mode" }}
         targets zynq.cpu0
         halt
+        reg cpsr 0x000001d3
+        arm mcr 15 0 12 0 0 0
         set old_sctlr [arm mrc 15 0 1 0 0]
-        if {{($old_sctlr & 1) != 0}} {{
+        if {{($old_sctlr & 0x1805) != 0}} {{
             arm mcr 15 0 1 0 0 [expr {{$old_sctlr & ~0x1805}}]
         }}
+        mww 0xe000b000 0
+        mww 0xf8f01000 0
+        mww 0xf8f00100 0
+        mww 0xf8f02100 0
         targets zynq.ahb
         write_memory 0x00020000 32 {{0 0 0 0}}
         load_image {{{ps_init.as_posix()}}}

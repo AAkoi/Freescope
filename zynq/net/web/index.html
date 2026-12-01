@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Freescope Web Scope</title>
+<style>
+:root{color-scheme:dark;--bg:#0A0D10;--grid:#1F2830;--chrome:#1A1F24;--head:#283038;--border:#303A44;--text:#d8e0e7;--muted:#84909b;--c1:#F4D834;--c2:#3FDA71;--c3:#FF8B34;--c4:#39C3E1}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:13px system-ui,Segoe UI,sans-serif;user-select:none}
+.top{height:52px;background:var(--chrome);border-bottom:1px solid var(--border);display:flex;align-items:center;gap:10px;padding:0 14px}
+.brand{font-weight:700;color:#fff;letter-spacing:.4px}
+.brand b{background:#d8a321;color:#16191c;padding:4px 7px;border-radius:3px;margin-right:7px}
+.status{color:var(--muted);font:12px ui-monospace,monospace}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#68727b;margin-right:6px}
+.dot.on{background:#3FDA71}
+.grow{flex:1}
+button,select,input{background:#252c32;border:1px solid var(--border);color:var(--text);border-radius:4px;padding:5px 9px;font-size:12px}
+button{cursor:pointer}
+button:hover{border-color:#748391}
+button.active{background:#2d4a63;border-color:#5ba4e6;color:#fff}
+.main{display:flex;height:calc(100vh - 52px)}
+.view{position:relative;flex:1;min-width:0;background:var(--bg);touch-action:none}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#trace{pointer-events:none}
+.hud{position:absolute;left:12px;bottom:12px;background:#13191dd9;padding:7px 11px;border:1px solid var(--border);border-radius:4px;color:var(--text);font:12px ui-monospace,monospace;pointer-events:none}
+aside{width:320px;overflow:auto;background:var(--chrome);border-left:1px solid var(--border);padding:10px}
+.card{border:1px solid var(--border);border-radius:5px;margin-bottom:9px;overflow:hidden}
+.card h3{font-size:12px;margin:0;padding:7px 10px;background:var(--head);display:flex;justify-content:space-between;align-items:center}
+.row{display:flex;align-items:center;gap:8px;padding:6px 10px}
+.row label{color:var(--muted);width:68px;font-size:12px}
+.row input[type=range]{flex:1;min-width:0;padding:0}
+.row select,.row input[type=number]{flex:1;min-width:0}
+.stats{padding:5px 10px 7px;color:var(--muted);font:11px ui-monospace,monospace;line-height:1.45;border-top:1px solid #222930}
+.ch{font-weight:700}.ch1{color:var(--c1)}.ch2{color:var(--c2)}.ch3{color:var(--c3)}.ch4{color:var(--c4)}
+.hidden{display:none!important}
+@media(max-width:760px){aside{width:260px}.top{gap:6px;padding:0 7px}}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><b>F</b>FREESCOPE</div>
+  <span class="status"><i class="dot" id="dot"></i><span id="conn">192.168.2.1 · connecting</span></span>
+  <span class="status" id="rate">0 FPS · 0.00 Mbps</span>
+  <span class="status" id="seq">Seq 0 · Drops 0</span>
+  <span class="grow"></span>
+  <button id="btnRun" onclick="cmd('ACQ:MODE RUN')">Run</button>
+  <button id="btnStop" onclick="cmd('ACQ:MODE STOP')">Stop</button>
+  <button id="btnSingle" onclick="cmd('ACQ:MODE SINGLE')">Single</button>
+  <button onclick="cmd('ACQ:AUTO')">AutoSet</button>
+  <button id="cursorBtn">Cursors</button>
+  <button onclick="savePng()">PNG</button>
+  <button onclick="saveCsv()">CSV</button>
+  <button id="panelBtn" title="Toggle panel">Panel</button>
+</header>
+<div class="main">
+  <div class="view" id="view">
+    <canvas id="grid"></canvas>
+    <canvas id="trace"></canvas>
+    <div class="hud" id="cursorReadout">Waiting for waveform stream...</div>
+  </div>
+  <aside id="panel">
+    <section id="channels"></section>
+    <div class="card">
+      <h3>Horizontal</h3>
+      <div class="row"><label>Timebase</label><select id="tb"><option>50</option><option>100</option><option>200</option><option>500</option><option selected>1000</option><option>2000</option><option>5000</option><option>10000</option><option>50000</option><option>100000</option></select><span>ns/div</span></div>
+      <div class="row"><label>Depth</label><select id="depth"><option>256</option><option>512</option><option selected>1024</option><option>2048</option></select><span>pts</span></div>
+    </div>
+    <div class="card">
+      <h3>Trigger</h3>
+      <div class="row"><label>Source</label><select id="source"><option value="1">CH1</option><option value="2">CH2</option><option value="3">CH3</option><option value="4">CH4</option></select></div>
+      <div class="row"><label>Slope</label><select id="edge"><option>RISE</option><option>FALL</option></select></div>
+      <div class="row"><label>Level</label><input id="trig" type="number" value="0" min="-5000" max="5000" step="10"><span>mV</span></div>
+    </div>
+    <div class="card">
+      <h3>Stream &amp; Board</h3>
+      <div class="row"><label>Stream</label><select id="fps"><option>15</option><option>30</option><option selected>60</option></select><span>FPS</span></div>
+      <div class="row"><label>CRC32</label><input type="checkbox" id="crc" checked></div>
+      <div class="stats" id="telemetry">Board telemetry loading...</div>
+    </div>
+  </aside>
+</div>
+<script>
+const colors=['#F4D834','#3FDA71','#FF8B34','#39C3E1'];
+const crcTab=new Uint32Array(256);
+for(let i=0;i<256;i++){let c=i;for(let b=0;b<8;b++)c=(c&1)?(0xedb88320^(c>>>1)):(c>>>1);crcTab[i]=c>>>0;}
+function crc32(a){let c=0xffffffff;for(let i=0;i<a.length;i++)c=crcTab[(c^a[i])&255]^(c>>>8);return(c^0xffffffff)>>>0;}
+function fmtUnit(v,u){const a=Math.abs(v);if(!isFinite(a))return'--';if(a===0)return'0 '+u;if(a>=1e6)return(v/1e6).toFixed(2)+' M'+u;if(a>=1e3)return(v/1e3).toFixed(2)+' k'+u;if(a>=1)return v.toFixed(3)+' '+u;if(a>=1e-3)return(v*1e3).toFixed(2)+' m'+u;if(a>=1e-6)return(v*1e6).toFixed(2)+' \u00b5'+u;return(v*1e9).toFixed(1)+' n'+u;}
+
+let ws,lastFrame=null,lastMeta=null,lastSeq=0,frames=0,bytes=0,drops=0,drawPending=false;
+let cursors=false,cur={x1:.3,x2:.7,y1:.25,y2:.75},drag=null,lastMeasTs=0;
+const view=document.querySelector('#view'),grid=document.querySelector('#grid'),trace=document.querySelector('#trace');
+const g=grid.getContext('2d'),t=trace.getContext('2d');
+
+function resize(){
+  for(const c of [grid,trace]){const r=c.getBoundingClientRect(),d=devicePixelRatio||1;c.width=Math.max(1,Math.round(r.width*d));c.height=Math.max(1,Math.round(r.height*d));}
+  drawGrid();scheduleDraw();
+}
+addEventListener('resize',resize);
+
+function drawGrid(){
+  const w=grid.width,h=grid.height,d=devicePixelRatio||1;
+  g.fillStyle='#0A0D10';g.fillRect(0,0,w,h);
+  g.strokeStyle='#1F2830';g.lineWidth=d;
+  for(let x=0;x<=10;x++){g.beginPath();g.moveTo(w*x/10,0);g.lineTo(w*x/10,h);g.stroke();}
+  for(let y=0;y<=8;y++){g.beginPath();g.moveTo(0,h*y/8);g.lineTo(w,h*y/8);g.stroke();}
+  g.strokeStyle='#384550';g.beginPath();g.moveTo(w/2,0);g.lineTo(w/2,h);g.moveTo(0,h/2);g.lineTo(w,h/2);g.stroke();
+}
+
+function measureChannel(samples,scaleV,offV,totalTimeSec){
+  const n=samples.length;if(n<4)return null;
+  let mn=127,mx=-128,sum=0,sumSq=0;
+  for(let i=0;i<n;i++){const v=(samples[i]/128)*4*scaleV+offV;if(v<mn)mn=v;if(v>mx)mx=v;sum+=v;sumSq+=v*v;}
+  const mean=sum/n,rms=Math.sqrt(sumSq/n),vpp=mx-mn,mid=(mx+mn)/2;
+  let first=-1,last=-1,crosses=0;
+  for(let i=1;i<n;i++){
+    const a=(samples[i-1]/128)*4*scaleV+offV-mid,b=(samples[i]/128)*4*scaleV+offV-mid;
+    if(a<=0&&b>0){if(first<0)first=i;else{last=i;crosses++;}}
+  }
+  const freq=(crosses>0&&last>first)?(crosses*n/((last-first)*totalTimeSec)):0;
+  return {vpp,rms,mean,freq};
+}
+
+function updateMeasurements(now){
+  if(!lastFrame||!lastMeta||now-lastMeasTs<250)return;
+  lastMeasTs=now;
+  const n=lastMeta.points,totalTime=(lastMeta.tb*10)*1e-9;
+  let off=0;
+  for(let ch=0;ch<4;ch++){
+    const el=document.querySelector('#meas'+ch);
+    if(!(lastMeta.mask&(1<<ch))){if(el)el.textContent='OFF';continue;}
+    const samples=lastFrame.subarray(off,off+n);off+=n;
+    const m=measureChannel(samples,lastMeta.scales[ch]/1000,lastMeta.offsets[ch]/1000,totalTime);
+    if(el&&m)el.textContent=`Vpp ${fmtUnit(m.vpp,'V')} · Freq ${m.freq>0?fmtUnit(m.freq,'Hz'):'--'}\nRMS ${fmtUnit(m.rms,'V')} · Mean ${fmtUnit(m.mean,'V')}`;
+  }
+}
+
+function draw(){
+  drawPending=false;if(!lastFrame||!lastMeta)return;
+  const w=trace.width,h=trace.height,d=devicePixelRatio||1,n=lastMeta.points,mask=lastMeta.mask;
+  t.clearRect(0,0,w,h);
+  let offset=0;
+  for(let ch=0;ch<4;ch++){
+    if(!(mask&(1<<ch)))continue;
+    const samples=lastFrame.subarray(offset,offset+n);offset+=n;
+    const scaleMv=Math.max(1,lastMeta.scales[ch]);
+    const offDiv=lastMeta.offsets[ch]/scaleMv;
+    t.strokeStyle=colors[ch];t.lineWidth=1.5*d;t.beginPath();
+    for(let i=0;i<n;i++){
+      const x=i*w/(n-1),y=h/2-((samples[i]/128)*4+offDiv)*(h/8);
+      if(i===0)t.moveTo(x,y);else t.lineTo(x,y);
+    }
+    t.stroke();
+  }
+  const hud=document.querySelector('#cursorReadout');
+  const totalSec=lastMeta.tb*10*1e-9;
+  const srcCh=Math.max(0,Math.min(3,(lastMeta.trigSrc||0)));
+  const srcScaleV=lastMeta.scales[srcCh]/1000;
+  if(cursors){
+    t.font=`${11*d}px ui-monospace,monospace`;
+    t.lineWidth=d;t.setLineDash([6*d,4*d]);
+    const px1=w*cur.x1,px2=w*cur.x2,py1=h*cur.y1,py2=h*cur.y2;
+    t.strokeStyle='#e2ebf3cc';
+    t.beginPath();t.moveTo(px1,0);t.lineTo(px1,h);t.moveTo(px2,0);t.lineTo(px2,h);t.stroke();
+    t.strokeStyle='#6cc6ffbb';
+    t.beginPath();t.moveTo(0,py1);t.lineTo(w,py1);t.moveTo(0,py2);t.lineTo(w,py2);t.stroke();
+    t.setLineDash([]);
+    t.fillStyle='#e2ebf3';t.fillText('X1',px1+4*d,14*d);t.fillText('X2',px2+4*d,14*d);
+    t.fillStyle='#6cc6ff';t.fillText('Y1',6*d,py1-4*d);t.fillText('Y2',6*d,py2-4*d);
+    const dt=Math.abs(cur.x2-cur.x1)*totalSec,invDt=dt>0?1/dt:0;
+    const dv=Math.abs(cur.y2-cur.y1)*8*srcScaleV;
+    hud.textContent=`\u0394t ${fmtUnit(dt,'s')}  |  1/\u0394t ${fmtUnit(invDt,'Hz')}  |  \u0394V(CH${srcCh+1}) ${fmtUnit(dv,'V')}  |  ${n} pts · ${fmtUnit(lastMeta.tb*1e-9,'s')}/div`;
+  } else {
+    hud.textContent=`${n} pts · ${fmtUnit(lastMeta.rate,'Sa/s')} · ${fmtUnit(lastMeta.tb*1e-9,'s')}/div · Trig CH${srcCh+1} ${lastMeta.trigMv} mV`;
+  }
+  updateMeasurements(performance.now());
+}
+function scheduleDraw(){if(!drawPending){drawPending=true;requestAnimationFrame(draw);}}
+
+view.addEventListener('pointerdown',e=>{
+  if(!cursors)return;
+  const r=view.getBoundingClientRect(),nx=(e.clientX-r.left)/r.width,ny=(e.clientY-r.top)/r.height;
+  const cand=[['x1',Math.abs(nx-cur.x1)*r.width],['x2',Math.abs(nx-cur.x2)*r.width],['y1',Math.abs(ny-cur.y1)*r.height],['y2',Math.abs(ny-cur.y2)*r.height]];
+  cand.sort((a,b)=>a[1]-b[1]);
+  if(cand[0][1]<=16){drag=cand[0][0];view.setPointerCapture(e.pointerId);}
+});
+view.addEventListener('pointermove',e=>{
+  if(!drag)return;
+  const r=view.getBoundingClientRect(),nx=Math.max(0.01,Math.min(0.99,(e.clientX-r.left)/r.width)),ny=Math.max(0.01,Math.min(0.99,(e.clientY-r.top)/r.height));
+  cur[drag]=drag[0]==='x'?nx:ny;scheduleDraw();
+});
+view.addEventListener('pointerup',()=>{drag=null;});
+view.addEventListener('pointercancel',()=>{drag=null;});
+
+function connect(){
+  ws=new WebSocket(`ws://${location.host}/ws`);ws.binaryType='arraybuffer';
+  ws.onopen=()=>{
+    document.querySelector('#dot').classList.add('on');
+    document.querySelector('#conn').textContent=`${location.hostname} · WS`;
+    cmd('STATE?');cmd('WS:FPS '+document.querySelector('#fps').value);cmd('WS:DEPTH '+document.querySelector('#depth').value);cmd('WS:STREAM ON');
+  };
+  ws.onclose=()=>{
+    document.querySelector('#dot').classList.remove('on');
+    document.querySelector('#conn').textContent='reconnecting...';
+    setTimeout(connect,1000);
+  };
+  ws.onmessage=e=>{
+    if(typeof e.data==='string'){try{applyState(JSON.parse(e.data));}catch{}return;}
+    const a=new Uint8Array(e.data);if(a.length<100)return;
+    const d=new DataView(e.data),magic=d.getUint32(0,true),version=d.getUint16(4,true),header=d.getUint16(6,true);
+    if(magic!==0x46535746||version!==2||header!==96)return;
+    const pts=d.getUint32(20,true),mask=a[16],payload=d.getUint32(24,true),rate=Number(d.getBigUint64(32,true)),tb=d.getUint32(48,true);
+    if(96+payload>a.length)return;
+    const p=a.subarray(96,96+payload);
+    if(document.querySelector('#crc').checked&&((d.getUint16(18,true)&4)!==0)&&crc32(p)!==d.getUint32(28,true)){drops++;return;}
+    lastFrame=new Int8Array(e.data,96,payload);
+    const scales=[],offsets=[];
+    for(let i=0;i<4;i++)scales.push(d.getUint32(60+i*4,true)/1000);
+    for(let i=0;i<4;i++)offsets.push(d.getInt32(76+i*4,true)/1000);
+    const trigMv=Math.round(d.getInt32(52,true)/1000),trigSrc=a[57];
+    lastMeta={points:pts,mask,rate,tb,scales,offsets,trigMv,trigSrc};
+    lastSeq=d.getUint32(8,true);frames++;bytes+=a.length;scheduleDraw();
+  };
+}
+function cmd(s){if(ws&&ws.readyState===1)ws.send(s);}
+function applyState(s){
+  if(!s||!s.ch)return;
+  document.querySelector('#tb').value=String(s.tb_ns);
+  const depthEl=document.querySelector('#depth');
+  if(Array.from(depthEl.options).some(o=>o.value===String(s.depth)))depthEl.value=String(s.depth);
+  document.querySelector('#source').value=String(s.trig_src);
+  document.querySelector('#edge').value=s.trig_edge;
+  document.querySelector('#trig').value=s.trig_mv;
+  document.querySelector('#btnRun').classList.toggle('active',s.acq==='RUN');
+  document.querySelector('#btnStop').classList.toggle('active',s.acq==='STOP');
+  document.querySelector('#btnSingle').classList.toggle('active',s.acq==='SINGLE');
+  s.ch.forEach((c,i)=>{
+    const sc=document.querySelector('#scale'+i),of=document.querySelector('#off'+i),on=document.querySelector('#on'+i);
+    if(sc)sc.value=String(c.mv);if(of)of.value=c.off;if(on)on.checked=!!c.on;
+  });
+}
+
+setInterval(()=>{
+  document.querySelector('#rate').textContent=`${frames} FPS · ${(bytes*8/1e6).toFixed(2)} Mbps`;
+  document.querySelector('#seq').textContent=`Seq ${lastSeq} · Drops ${drops}`;
+  frames=0;bytes=0;
+},1000);
+
+function pollTelemetry(){
+  fetch('/api/status').then(r=>r.json()).then(s=>{
+    document.querySelector('#telemetry').textContent=`PHY ${s.link_mbps||0} Mbps · lwIP ${s.mem_max||0} B · HW err ${s.hw_errors||0}\nHTTP ${s.web_http_requests||0} · WS ${s.ws_clients||0} · Drop ${s.ws_frames_dropped||0}`;
+  }).catch(()=>{});
+}
+pollTelemetry();setInterval(pollTelemetry,2000);
+
+const channels=document.querySelector('#channels');
+for(let i=0;i<4;i++){
+  channels.insertAdjacentHTML('beforeend',
+    `<div class="card"><h3 class="ch ch${i+1}"><span>CH${i+1}</span><input id="on${i}" type="checkbox" checked></h3>`+
+    `<div class="row"><label>V/div</label><select id="scale${i}"><option>50</option><option>100</option><option selected>200</option><option>500</option><option>1000</option><option>2000</option></select><span>mV</span></div>`+
+    `<div class="row"><label>Offset</label><input id="off${i}" type="range" min="-2000" max="2000" step="20" value="0"></div>`+
+    `<div class="stats" id="meas${i}" style="white-space:pre">Vpp -- · Freq --\nRMS -- · Mean --</div></div>`);
+  document.querySelector('#on'+i).onchange=e=>cmd(`CH${i+1}:STATE ${e.target.checked?'ON':'OFF'}`);
+  document.querySelector('#scale'+i).onchange=e=>cmd(`CH${i+1}:SCALE ${e.target.value}`);
+  document.querySelector('#off'+i).onchange=e=>cmd(`CH${i+1}:OFFSET ${e.target.value}`);
+}
+document.querySelector('#tb').onchange=e=>cmd('TIM:SCALE '+e.target.value);
+document.querySelector('#depth').onchange=e=>cmd('WS:DEPTH '+e.target.value);
+document.querySelector('#source').onchange=e=>cmd('TRIG:SOUR '+e.target.value);
+document.querySelector('#edge').onchange=e=>cmd('TRIG:EDGE '+e.target.value);
+document.querySelector('#trig').onchange=e=>cmd('TRIG:LEVEL '+e.target.value);
+document.querySelector('#fps').onchange=e=>cmd('WS:FPS '+e.target.value);
+document.querySelector('#crc').onchange=e=>cmd('STREAM:CRC '+(e.target.checked?'ON':'OFF'));
+document.querySelector('#cursorBtn').onclick=e=>{cursors=!cursors;e.target.classList.toggle('active',cursors);scheduleDraw();};
+document.querySelector('#panelBtn').onclick=()=>document.querySelector('#panel').classList.toggle('hidden');
+
+function savePng(){
+  const c=document.createElement('canvas');c.width=grid.width;c.height=grid.height;
+  const x=c.getContext('2d');x.drawImage(grid,0,0);x.drawImage(trace,0,0);
+  const a=document.createElement('a');a.href=c.toDataURL('image/png');a.download='freescope.png';a.click();
+}
+function saveCsv(){
+  if(!lastFrame||!lastMeta)return;
+  const rows=['time_s,CH1_V,CH2_V,CH3_V,CH4_V'],n=lastMeta.points,step=(lastMeta.tb*10*1e-9)/Math.max(1,n-1);
+  let off=0,all=[];for(let ch=0;ch<4;ch++){if(lastMeta.mask&(1<<ch)){all[ch]=lastFrame.subarray(off,off+n);off+=n;}}
+  for(let i=0;i<n;i++){
+    const row=[(i*step).toExponential(8)];
+    for(let ch=0;ch<4;ch++)row.push(all[ch]?(((all[ch][i]/128)*4*lastMeta.scales[ch]/1000)+lastMeta.offsets[ch]/1000).toExponential(8):'');
+    rows.push(row.join(','));
+  }
+  const url=URL.createObjectURL(new Blob([rows.join('\n')],{type:'text/csv'}));
+  const a=document.createElement('a');a.href=url;a.download='freescope.csv';a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+resize();connect();
+</script>
+</body>
+</html>

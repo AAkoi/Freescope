@@ -8,6 +8,7 @@
 #include "net_status.h"
 #include "netif/ethernet.h"
 #include "scope_server.h"
+#include "web_server.h"
 #include "timer.h"
 
 #include <stdint.h>
@@ -85,6 +86,10 @@ static void publish_telemetry(uint32_t state, uint32_t err_code)
     g_net_status.stream_frames_dropped = tel.stream_drops;
     g_net_status.bench_sink_bytes = (uint32_t)tel.bench_sink_bytes;
     g_net_status.bench_source_bytes = (uint32_t)tel.bench_source_bytes;
+    g_net_status.web_http_requests = tel.web_http_requests;
+    g_net_status.ws_clients = tel.ws_clients;
+    g_net_status.ws_frames_sent = tel.ws_frames_sent;
+    g_net_status.ws_frames_dropped = tel.ws_frames_dropped;
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
@@ -151,6 +156,15 @@ int main(void)
         __asm__ volatile("bkpt #1");
         return 2;
     }
+    if (!freescope_web_server_init()) {
+        publish_telemetry(FREESCOPE_NET_STATE_ERROR, 5u);
+        freescope_scope_server_teardown();
+        freescope_gem0_teardown();
+        freescope_gic_disable();
+        freescope_cache_disable();
+        __asm__ volatile("bkpt #1");
+        return 5;
+    }
 
     freescope_gic_enable_cpu_irqs();
     publish_telemetry(FREESCOPE_NET_STATE_RUNNING, 0u);
@@ -166,6 +180,7 @@ int main(void)
         uint32_t rx_work = freescope_gem0_poll(&g_netif);
         sys_check_timeouts();
         uint32_t tx_work = freescope_scope_server_poll();
+        tx_work += freescope_web_server_poll();
         uint64_t iter_end = freescope_timer_cycles();
 
         if (rx_work != 0u || tx_work != 0u) {
@@ -186,6 +201,7 @@ int main(void)
 
     /* Clean teardown: verify reply ACK, stop server, stop GEM0 DMA, disable GIC, snapshot, disable caches/MMU. */
     int td_acked = freescope_scope_server_teardown_acked();
+    freescope_web_server_teardown();
     freescope_scope_server_teardown();
     int gem_idle = freescope_gem0_teardown();
     freescope_gic_disable();

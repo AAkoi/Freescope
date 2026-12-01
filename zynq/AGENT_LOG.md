@@ -96,6 +96,16 @@
   - `C4-4`（Regime B，同核 FreeRTOS 高优先级实时 `dsp::SignalPipeline` + UI 渲染，Quad 1 GSPS）：渲染循环 `live` **`9.098 / 9.094 ms`**（**`109.91 / 109.96 FPS`**，100% ≤ 16.67 ms），单帧软件 ADC 仿真耗时 `63.206 / 63.339 ms`（独立统计），峰值堆 `171 KiB`。
 - 零回归核验：严格编译 `model_tests` 与 `render_tests` 零告警全通过（`sizeof(ScopeModel) = 63,224 B` Host / `55,064 B` ARM），`check_core_purity.py --strict` 0 违规，`ninja -C simulator/build-pc2` 干净，`zynq/scripts/build.ps1` 20/20 CRC PASS，未触碰 `dsp/` 及平行 N1 网口文件。验收通过并提交。
 
+### N1 复核提交与 N2 嵌入式 Web 波形端（2026-12-01）
+
+- 独立复核 N1 裸机千兆网口基线（`build_net.ps1` `-Werror` + `net_proto_tests` PASS，Run 1/2 实板归档三哈希绑定一致）并独立提交 `31b38f8`。
+- 在 N1 基础上实现并验收 **N2 嵌入式浏览器 Web 波形端**：
+  - 新增纯零分配 C 协议与服务端模块 `ws_proto.[ch]`、`web_server.[ch]`、`web/index.html`、`web/build_web_assets.py` -> `web_assets.[ch]`（`17,102 B` 原始 MXO5 单页前端 gzip-9 压缩为 `6,063 B` 驻留 `.rodata`，零 CDN），实现 HTTP `:80`（`/`、`/health`、`/api/status`、`404`/`405`/`431`）与 RFC 6455 WebSocket `/ws`（Text 复用 SCPI-lite + `STATE?` JSON 同步，Binary 直推 96 B `WaveHeader v2` 60 FPS 波形流 + 慢客户端背压独立丢旧帧）。
+  - 同步收口 N1 Round 5 遗留的纯 `\r` 未完成行 10 s 期限 Medium，并在实板修复 `web_recv` `tcp_recved()` 先于 `tcp_close()` 顺序、`WEB_CONTROL_QUEUE_SLOTS=8`、异常中断后 CPU0 侧 GIC/GEM0/PL310 启动清理等问题。
+  - 经 2 轮独立只读安全审查（Round 1 & Round 2 均 **0 Blocker / 0 High**）关闭全部 Medium/Low（WS 半帧 10 s 绝对期限驱逐、规范 16 B Base64 Key 与逗号分隔 `Connection` token、`uint64_t` 帧长移位、overflow-safe `parse_decimal`、RFC 6455 Close 状态码校验、前端拖拽 `X1/X2/Y1/Y2` 光标与实时 `Δt`/`1/Δt`/`ΔV`、四通道实时 `Vpp/Freq/RMS/Mean` 与 `Depth` 下拉框同步）。
+  - 最终镜像 `bac2e0f4...`（`.text = 138,446 B`）连续两轮真机实测（`build/net_n2/run-{1,2}/`）全部 PASS：板→电脑 `929.85 / 929.84 Mbps`、电脑→板 `359.65 / 345.98 Mbps`、TCP 波形 `2,052.3 / 3,962.9 FPS`（R1）与 `2,047.7 / 3,948.8 FPS`（R2）、UDP 2k–20k FPS 0 丢包、SCPI RTT `512.7 / 525.9 µs`、WS 60 FPS v2 波形 160/160 帧 CRC32 PASS、纯 `\r` / HTTP / WS trickle 10 s 驱逐与慢客户端隔离全通过、lwIP 峰值 `5,632 B`（0 错误）、GEM0 0 错误、`SYST:TEARDOWN` 干净停机。
+  - 真实浏览器直连 Zynq-7020 `http://192.168.2.1/` 实测验证：稳定 `60 FPS · 2.01 Mbps` 连续接收 `4,934` 帧（0 丢帧、0 控制台错误、lwIP 峰值 `928 B`），拖拽光标与四通道实时测量均目视验收通过；`zynq/scripts/build.ps1` 20/20 CRC 零回归。验收通过并提交。
+
 ## 管理侧已核实的事实
 
 - 版本管理：`G:\Freescope` 已初始化 git，作者和提交者为用户本人身份（取自 `G:\freesdr\freesdr-fw` 的本地配置），提交信息不含 AI 名称或协作者行。外部私有仓库 `AAkoi/Freescope`（visibility=private）已创建，基线提交已推送。

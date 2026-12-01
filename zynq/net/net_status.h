@@ -64,6 +64,10 @@ typedef struct {
     uint32_t lwip_seg_err;
     uint32_t lwip_other_pool_err;
     uint32_t net_work_ms;
+    uint32_t web_http_requests;
+    uint32_t ws_clients;
+    uint32_t ws_frames_sent;
+    uint32_t ws_frames_dropped;
 } FreescopeNetStatus;
 
 #endif

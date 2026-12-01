@@ -6,6 +6,7 @@
 #include "lwip/tcp.h"
 #include "lwip/udp.h"
 #include "timer.h"
+#include "web_server.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -69,6 +70,15 @@ static CtrlClient *g_teardown_cli = NULL;
 static int g_teardown_reply_acked = 0;
 static uint64_t g_net_work_us = 0u;
 static uint64_t g_loop_total_us = 0u;
+
+FreescopeScopeConfig *freescope_scope_server_config(void) { return &g_cfg; }
+
+size_t freescope_scope_server_handle_command(const char *line, char *out, size_t out_cap)
+{
+    FreescopeServerTelemetry tel;
+    freescope_scope_server_get_telemetry(&tel);
+    return freescope_proto_handle_command(&g_cfg, &tel, line, out, out_cap);
+}
 
 /* Static zero-copy TCP waveform ring buffers (ACK-tracked, zero payload heap copy). */
 static uint8_t g_wave_slots[WAVE_RING_SLOTS][WAVE_FRAME_BUF_SIZE]
@@ -175,6 +185,8 @@ void freescope_scope_server_get_telemetry(FreescopeServerTelemetry *out)
     out->lwip_other_pool_err = other_pool_err;
     out->net_work_us = g_net_work_us;
     out->loop_total_us = g_loop_total_us;
+    freescope_web_server_get_stats(&out->web_http_requests, &out->ws_clients,
+                                   &out->ws_frames_sent, &out->ws_frames_dropped);
 }
 
 static int ctrl_close_client(CtrlClient *cli)
@@ -352,8 +364,7 @@ static err_t ctrl_poll_cb(void *arg, struct tcp_pcb *tpcb)
     }
     uint64_t now = freescope_timer_cycles();
     uint64_t idle_us = cycles_to_us(now - cli->last_activity_cycles);
-    int has_partial = (cli->line_acc.len > 0u || cli->line_acc.overflowed != 0u ||
-                       cli->line_acc.bad_char != 0u);
+    int has_partial = cli->line_acc.has_pending != 0u;
     int line_expired = (has_partial && cli->line_start_cycles != 0u &&
                         cycles_to_us(now - cli->line_start_cycles) >= CTRL_LINE_TIMEOUT_US);
     if (idle_us >= CTRL_IDLE_TIMEOUT_US || line_expired) {
@@ -407,8 +418,7 @@ static err_t ctrl_recv_cb(void *arg, struct tcp_pcb *tpcb, struct pbuf *p, err_t
         return ERR_ABRT;
     }
     if (cli->active) {
-        if (cli->line_acc.len == 0u && cli->line_acc.overflowed == 0u &&
-            cli->line_acc.bad_char == 0u) {
+        if (cli->line_acc.has_pending == 0u) {
             cli->line_start_cycles = 0u;
         } else if (cli->line_start_cycles == 0u) {
             cli->line_start_cycles = now;

@@ -7,6 +7,8 @@
 #define FREESCOPE_WAVE_MAGIC 0x46535746u /* Little-endian uint32 magic (wire bytes 46 57 53 46) */
 #define FREESCOPE_WAVE_VERSION 1u
 #define FREESCOPE_WAVE_HDR_BYTES 32u
+#define FREESCOPE_WAVE_V2_VERSION 2u
+#define FREESCOPE_WAVE_V2_HDR_BYTES 96u
 #define FREESCOPE_MAX_CHANNELS 4u
 #define FREESCOPE_MIN_DEPTH 64u
 #define FREESCOPE_MAX_DEPTH 16384u
@@ -46,12 +48,32 @@ typedef struct {
 } FreescopeWaveHeader;
 
 typedef struct {
+    uint64_t sample_rate_hz;
+    int64_t trigger_offset_ps;
+    uint32_t timebase_ns_div;
+    int32_t trig_level_uv;
+    uint8_t acq_mode;
+    uint8_t trig_source;
+    uint8_t trig_edge;
+    uint8_t reserved;
+    uint32_t volts_per_div_uv[4];
+    int32_t offset_uv[4];
+    uint8_t ch_coupling[4];
+    uint8_t meta_reserved[4];
+} FreescopeWaveMetaV2;
+
+typedef struct {
     FreescopeAcqMode acq_mode;
     uint32_t sample_rate_hz;
     uint32_t depth_points;
     uint8_t channel_mask; /* bit0..3 -> CH1..CH4 */
     int32_t trig_level_mv;
     FreescopeTrigEdge trig_edge;
+    uint32_t volts_per_div_mv[4];
+    int32_t offset_mv[4];
+    uint8_t ch_coupling[4];
+    uint32_t timebase_ns_div;
+    uint8_t trig_source;
     uint8_t stream_crc_enabled;
     FreescopeStreamTransport stream_transport;
     uint32_t stream_fps;
@@ -96,6 +118,10 @@ typedef struct {
     uint32_t bench_source_us;
     uint32_t udp_tx_frames;
     uint64_t udp_tx_bytes;
+    uint32_t web_http_requests;
+    uint32_t ws_clients;
+    uint32_t ws_frames_sent;
+    uint32_t ws_frames_dropped;
 } FreescopeServerTelemetry;
 
 #define FREESCOPE_LINE_OK 0
@@ -107,6 +133,7 @@ typedef struct {
     size_t len;
     uint8_t overflowed;
     uint8_t bad_char;
+    uint8_t has_pending;
 } FreescopeLineAccumulator;
 
 void freescope_scope_config_init(FreescopeScopeConfig *cfg);
@@ -146,5 +173,14 @@ int freescope_unpack_wave_header(const uint8_t *in, size_t in_len, FreescopeWave
 size_t freescope_generate_wave_frame(const FreescopeScopeConfig *cfg, uint32_t seq,
                                      uint32_t timestamp_us, size_t max_payload_bytes,
                                      uint8_t *out_buf, size_t out_cap);
+
+size_t freescope_pack_wave_header_v2(const FreescopeWaveHeader *hdr,
+                                     const FreescopeWaveMetaV2 *meta,
+                                     uint8_t *out, size_t out_cap);
+int freescope_unpack_wave_header_v2(const uint8_t *in, size_t in_len,
+                                    FreescopeWaveHeader *hdr, FreescopeWaveMetaV2 *meta);
+size_t freescope_generate_wave_frame_v2(const FreescopeScopeConfig *cfg, uint32_t seq,
+                                        uint32_t timestamp_us, size_t max_payload_bytes,
+                                        uint8_t *out_buf, size_t out_cap);
 
 #endif
