@@ -6,6 +6,7 @@
 #define SECTION_SIZE 0x00100000u
 
 #define NORMAL_NON_CACHEABLE 0x00011C12u
+#define STRONGLY_ORDERED 0x00000C02u
 #define NORMAL_WB_WA 0x00015DE6u
 #define DEVICE_SHAREABLE 0x00000C06u
 #define OCM_HIGH 0x00004C0Eu
@@ -73,6 +74,12 @@ void freescope_mmu_enable(void)
         uint32_t address = index * SECTION_SIZE;
         section_table[index] = address | NORMAL_WB_WA;
     }
+#ifdef FREESCOPE_NET_DMA_NC_SECTION
+    /* Strongly-Ordered bypasses PL310 write buffer so BD updates are immediately
+       visible to GEM0 DMA before MMIO STARTTX kicks. */
+    section_table[FREESCOPE_NET_DMA_NC_SECTION] =
+        ((uint32_t)(FREESCOPE_NET_DMA_NC_SECTION) * SECTION_SIZE) | STRONGLY_ORDERED;
+#endif
 
     for (uint32_t index = 0xE00u; index < 0xE03u; ++index) {
         uint32_t address = index * SECTION_SIZE;

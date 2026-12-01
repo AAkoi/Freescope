@@ -1,0 +1,12 @@
+set(CMAKE_SYSTEM_NAME Generic)
+set(CMAKE_SYSTEM_PROCESSOR arm)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+
+set(FREESCOPE_ARM_WRAPPER "G:/dowmload/Vivado20222/Vitis/2022.2/gnu/aarch32/nt/gcc-arm-none-eabi/bin")
+set(FREESCOPE_ARM_BIN64 "G:/dowmload/Vivado20222/Vitis/2022.2/gnu/aarch32/nt/gcc-arm-none-eabi/x86_64-oesdk-mingw32/usr/bin/arm-xilinx-eabi")
+set(CMAKE_C_COMPILER "${FREESCOPE_ARM_WRAPPER}/arm-none-eabi-gcc.exe")
+set(CMAKE_ASM_COMPILER "${FREESCOPE_ARM_WRAPPER}/arm-none-eabi-gcc.exe")
+set(CMAKE_AR "${FREESCOPE_ARM_BIN64}/arm-xilinx-eabi-ar.exe")
+set(CMAKE_OBJCOPY "${FREESCOPE_ARM_BIN64}/arm-xilinx-eabi-objcopy.exe")
+set(CMAKE_SIZE "${FREESCOPE_ARM_BIN64}/arm-xilinx-eabi-size.exe")
+set(CMAKE_RANLIB "${FREESCOPE_ARM_BIN64}/arm-xilinx-eabi-ranlib.exe")

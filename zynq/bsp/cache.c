@@ -220,16 +220,18 @@ void freescope_cache_invalidate_range(const void *address, size_t size)
     }
     uintptr_t start = (uintptr_t)address & ~(uintptr_t)31u;
     uintptr_t end = ((uintptr_t)address + size + 31u) & ~(uintptr_t)31u;
-    for (uintptr_t line = start; line < end; line += 32u) {
-        __asm__ volatile("mcr p15, 0, %0, c7, c6, 1" :: "r"(line) : "memory");
-    }
-    data_sync_barrier();
 #if FREESCOPE_CACHE_MODE == 2
+    /* Outer cache (PL310 L2) must be invalidated before inner L1 to prevent
+       speculative prefetch from refilling L1 with stale L2 lines. */
     for (uintptr_t line = start; line < end; line += 32u) {
         *(volatile uint32_t *)PL310_INVALIDATE_PA = (uint32_t)line;
     }
     pl310_cache_sync();
 #endif
+    for (uintptr_t line = start; line < end; line += 32u) {
+        __asm__ volatile("mcr p15, 0, %0, c7, c6, 1" :: "r"(line) : "memory");
+    }
+    data_sync_barrier();
 }
 
 void freescope_cache_disable(void)
