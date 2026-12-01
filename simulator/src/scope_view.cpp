@@ -126,6 +126,9 @@ bool ScopeView::syncMenuVisibility()
             lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
         }
     }
+    if(!open) {
+        openDropdownTile_ = -1;
+    }
     if(!open && keyboardOpen_) {
         keyboardOpen_ = false;
         keyboardTileIndex_ = -1;
@@ -155,8 +158,17 @@ void ScopeView::refresh()
         lv_obj_invalidate_area(status_, &clock);
     }
     if(stateChanged || (!directWaveformMode_ && waveform != waveformRevision_) ||
-       dragging || wasDragging_) {
+       hostBadge_.revision != hostBadgeRevision_ || dragging || wasDragging_) {
         lv_obj_invalidate(diagram_);
+        hostBadgeRevision_ = hostBadge_.revision;
+    }
+    else if(directWaveformMode_ && waveform != waveformRevision_ && model_.resultTable().visible &&
+            clockChanged) {
+        const auto strip = ui::pixelArea(0, kDiagramY + kDiagramH - kResultTableH, kScreenW - 1, kSignalBarY - 1);
+        lv_obj_invalidate_area(diagram_, &strip);
+    }
+    if(waveform != waveformRevision_ && model_.menuOpen() && model_.page() == MenuPage::Measurement) {
+        lv_obj_invalidate(dialog_);
     }
     if(stateChanged && keyboardOpen_) lv_obj_invalidate(keyboard_);
 
@@ -196,6 +208,20 @@ void ScopeView::invalidateDiagram()
 DiagramGeometry ScopeView::diagramGeometry() const
 {
     return computeGeometry();
+}
+
+void ScopeView::setHostBadge(const HostBadgeState& badge)
+{
+    hostBadge_ = badge;
+    if(diagram_ != nullptr) {
+        lv_obj_invalidate(diagram_);
+    }
+}
+
+void ScopeView::setHostActionHandler(HostActionHandler handler, void* context)
+{
+    hostActionHandler_ = handler;
+    hostActionContext_ = context;
 }
 
 void ScopeView::refreshTimer(lv_timer_t* timer)

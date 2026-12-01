@@ -40,7 +40,7 @@ void drawNavIcon(const Pen& pen, Icon icon)
             }
             break;
         case Icon::Math:
-            drawText(pen.layer, "f(x)", pen.px(-16), pen.py(-11), static_cast<int>(32 * pen.scale),
+            drawText(pen.layer, "f(x)", pen.px(-22), pen.py(-11), 44,
                      font(FontSize::Small, true), pen.color, LV_TEXT_ALIGN_CENTER);
             break;
         case Icon::Settings:

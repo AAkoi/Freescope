@@ -10,7 +10,8 @@ using namespace ui;
 namespace {
 
 enum DialogHit { HitClose = 1, HitChannelTab = 2, HitSection = 3, HitStep = 4,
-                 HitTile = 5, HitSlider = 6, HitSlotSave = 7, HitSlotRecall = 8 };
+                 HitTile = 5, HitSlider = 6, HitSlotSave = 7, HitSlotRecall = 8,
+                 HitDropdownOption = 9, HitTileDelete = 10 };
 
 constexpr int kTabRowH = 62;
 constexpr int kTileH = 80;
@@ -110,6 +111,16 @@ void ScopeView::drawDialog(lv_layer_t* layer)
     const int gridX = o.x1 + railW + 18;
     const int gridW = o.x2 - 18 - gridX + 1;
     const int colW = (gridW - 14) / 2;
+    if(openDropdownTile_ >= 0 &&
+       (dropdownPage_ != model_.page() || dropdownSection_ != d.activeSection ||
+        static_cast<std::size_t>(openDropdownTile_) >= d.tiles.size() ||
+        d.tiles[static_cast<std::size_t>(openDropdownTile_)].kind != TileKind::Dropdown ||
+        !d.tiles[static_cast<std::size_t>(openDropdownTile_)].enabled)) {
+        openDropdownTile_ = -1;
+    }
+    int dropdownTileX = 0;
+    int dropdownTileY = 0;
+    int dropdownTileW = 0;
     for(std::size_t i = 0; i < d.tiles.size(); ++i) {
         const DialogTile& t = d.tiles[i];
         const int x = gridX + t.column * (colW + 14);
@@ -117,16 +128,22 @@ void ScopeView::drawDialog(lv_layer_t* layer)
         const int y = top + 12 + t.row * (kTileH + kTileGap);
         const int idx = static_cast<int>(i);
         const bool pressed = pressedTile_ == tileToken(idx, 0);
+        const bool isOpenDropdown = idx == openDropdownTile_;
+        const bool isActiveTarget = t.enabled && idx == model_.activeTile() &&
+                                    t.kind != TileKind::Action && t.kind != TileKind::MeasurementItem;
         const lv_color_t ink = t.enabled ? textPrimary() : textDisabled();
         fillRect(layer, x, y, x + w - 1, y + kTileH - 1, pressed ? slateSteel() : duskSlate());
         if(t.kind != TileKind::Action) {
             fillRect(layer, x, y + 30, x + w - 1, y + kTileH - 1, inkSlate());
         }
+        if(isActiveTarget) {
+            fillRect(layer, x, y, x + 3, y + kTileH - 1, accent());
+        }
         if(t.kind != TileKind::Action) {
             drawText(layer, t.title, x + 12, y + 5, w - 24, font(FontSize::Tiny), textSecondary());
         }
         const int cy = y + 55;
-        if(t.enabled && t.kind != TileKind::Slot) {
+        if(t.enabled && t.kind != TileKind::Slot && t.kind != TileKind::MeasurementItem) {
             dialogHits_.push_back({{x, y, x + w - 1, y + kTileH - 1}, HitTile, idx, 0});
         }
         switch(t.kind) {
@@ -164,7 +181,14 @@ void ScopeView::drawDialog(lv_layer_t* layer)
                 break;
             }
             case TileKind::Dropdown:
-                fillRect(layer, x + w - 44, y + 30, x + w - 1, y + kTileH - 1, slateSteel());
+                fillRect(layer, x + w - 44, y + 30, x + w - 1, y + kTileH - 1,
+                         isOpenDropdown ? accent() : slateSteel());
+                if(isOpenDropdown) {
+                    strokeRect(layer, x, y, x + w - 1, y + kTileH - 1, accent(), 2);
+                    dropdownTileX = x;
+                    dropdownTileY = y;
+                    dropdownTileW = w;
+                }
                 drawIcon(layer, Icon::Chevron, x + w - 22, cy, ink, 0.8);
                 drawText(layer, t.value, x + 12, cy - 14, w - 66, font(FontSize::Body, true), ink,
                          LV_TEXT_ALIGN_RIGHT);
@@ -173,11 +197,24 @@ void ScopeView::drawDialog(lv_layer_t* layer)
                 drawText(layer, t.value, x + 12, cy - 14, w - 24, font(FontSize::Body), ink);
                 break;
             case TileKind::Action:
-                fillRect(layer, x, y, x + w - 1, y + kTileH - 1, pressed ? accent() : slateSteel());
+                fillRect(layer, x, y, x + w - 1, y + kTileH - 1,
+                         !t.enabled ? deepSlate() : (pressed ? accent() : slateSteel()));
                 drawText(layer, t.value.empty() ? std::string_view(t.title) : std::string_view(t.value),
                          x, y + kTileH / 2 - 14, w,
                          font(FontSize::Body, true), ink, LV_TEXT_ALIGN_CENTER);
                 break;
+            case TileKind::MeasurementItem: {
+                constexpr int delW = 46;
+                const int delX = x + w - delW;
+                const bool delPressed = pressedTile_ == tileToken(idx, -1);
+                drawText(layer, t.value, x + 12, cy - 14, w - delW - 22, font(FontSize::Body, true),
+                         t.value == "---" ? textDisabled() : textPrimary());
+                fillRect(layer, delX, y + 30, x + w - 1, y + kTileH - 1,
+                         delPressed ? stopRed() : slateSteel());
+                drawIcon(layer, Icon::Close, delX + delW / 2, cy, textPrimary(), 0.65);
+                dialogHits_.push_back({{delX, y + 30, x + w - 1, y + kTileH - 1}, HitTileDelete, idx, -1});
+                break;
+            }
             case TileKind::Slot: {
                 const int buttonY = y + 37;
                 const int saveX = x + w - 214;
@@ -198,15 +235,60 @@ void ScopeView::drawDialog(lv_layer_t* layer)
             }
         }
     }
+
+    /* Floating dropdown overlay (rendered last so it sits above all tiles). */
+    if(openDropdownTile_ >= 0) {
+        const DropdownOptionList opts = model_.dropdownOptions(openDropdownTile_);
+        if(opts.count > 0) {
+            constexpr int kOptH = 42;
+            const int cols = opts.count > 6 ? 2 : 1;
+            const int rows = static_cast<int>((opts.count + static_cast<std::size_t>(cols) - 1U) /
+                                              static_cast<std::size_t>(cols));
+            const int popW = cols > 1 ? gridW : dropdownTileW;
+            const int popX = cols > 1 ? gridX : dropdownTileX;
+            const int popH = rows * kOptH + 4;
+            int popY = dropdownTileY + kTileH + 2;
+            if(popY + popH > o.y2 - 8) {
+                popY = std::max(top + 4, dropdownTileY - popH - 2);
+            }
+            const int itemW = (popW - 4) / cols;
+            fillRect(layer, popX, popY, popX + popW - 1, popY + popH - 1, wellSlate());
+            strokeRect(layer, popX, popY, popX + popW - 1, popY + popH - 1, accent(), 2);
+            for(std::size_t k = 0; k < opts.count; ++k) {
+                const int col = static_cast<int>(k) % cols;
+                const int row = static_cast<int>(k) / cols;
+                const int ix = popX + 2 + col * itemW;
+                const int iy = popY + 2 + row * kOptH;
+                const int iw = (col == cols - 1) ? (popX + popW - 2 - ix) : itemW;
+                const bool selected = static_cast<int>(k) == opts.selected;
+                fillRect(layer, ix, iy, ix + iw - 1, iy + kOptH - 2,
+                         selected ? accent() : inkSlate());
+                drawText(layer, opts.labels[k], ix + 14, iy + 9, iw - 28,
+                         font(FontSize::Small, selected), textPrimary());
+                dialogHits_.push_back({{ix, iy, ix + iw - 1, iy + kOptH - 2},
+                                       HitDropdownOption, static_cast<int>(k), openDropdownTile_});
+            }
+        }
+    }
 }
 
 void ScopeView::onDialogInput(lv_event_code_t code, const lv_point_t& p)
 {
     HitRegion* hit = hitAt(dialogHits_, p);
     if(code == LV_EVENT_PRESSED) {
+        if(openDropdownTile_ >= 0) {
+            if(hit != nullptr && hit->kind == HitDropdownOption) {
+                pressedTile_ = -1;
+            }
+            else {
+                pressedTile_ = -1;
+            }
+            return;
+        }
         pressedTile_ = (hit != nullptr && (hit->kind == HitTile || hit->kind == HitStep ||
-                                            hit->kind == HitSlotSave || hit->kind == HitSlotRecall))
-                           ? tileToken(hit->a, hit->kind == HitStep ? hit->b : 0) : -1;
+                                            hit->kind == HitSlotSave || hit->kind == HitSlotRecall ||
+                                            hit->kind == HitTileDelete))
+                           ? tileToken(hit->a, (hit->kind == HitStep || hit->kind == HitTileDelete) ? hit->b : 0) : -1;
         if(hit != nullptr && (hit->kind == HitSlotSave || hit->kind == HitSlotRecall)) {
             pressedTile_ = tileToken(hit->a, hit->b);
         }
@@ -222,6 +304,33 @@ void ScopeView::onDialogInput(lv_event_code_t code, const lv_point_t& p)
     else if(code == LV_EVENT_PRESSING && sliderDrag_ >= 0) {
         updateDialogSlider(sliderDrag_, p.x);
     }
+    else if(code == LV_EVENT_RELEASED && openDropdownTile_ >= 0) {
+        if(hit != nullptr && hit->kind == HitDropdownOption) {
+            model_.selectDropdownOption(hit->b, hit->a);
+            openDropdownTile_ = -1;
+        }
+        else if(hit != nullptr && hit->kind == HitTile && hit->a == openDropdownTile_) {
+            openDropdownTile_ = -1;
+        }
+        else if(hit != nullptr && hit->kind == HitTile &&
+                hit->a >= 0 && static_cast<std::size_t>(hit->a) < model_.dialog().tiles.size() &&
+                model_.dialog().tiles[static_cast<std::size_t>(hit->a)].kind == TileKind::Dropdown) {
+            openDropdownTile_ = hit->a;
+            dropdownPage_ = model_.page();
+            dropdownSection_ = model_.dialog().activeSection;
+        }
+        else if(hit != nullptr && hit->kind == HitClose) {
+            openDropdownTile_ = -1;
+            model_.dispatch(UiAction::CloseMenu);
+        }
+        else {
+            openDropdownTile_ = -1;
+        }
+        pressedTile_ = -1;
+        lv_obj_invalidate(dialog_);
+        refresh();
+        return;
+    }
     else if(code == LV_EVENT_RELEASED && hit != nullptr) {
         if(sliderDrag_ >= 0) {
             updateDialogSlider(sliderDrag_, p.x);
@@ -236,24 +345,36 @@ void ScopeView::onDialogInput(lv_event_code_t code, const lv_point_t& p)
             case HitTile:
                 if(pressed == tileToken(hit->a, 0)) {
                     const auto& dialog = model_.dialog();
-                    const bool textTile = hit->a >= 0 &&
-                        static_cast<std::size_t>(hit->a) < dialog.tiles.size() &&
-                        dialog.tiles[static_cast<std::size_t>(hit->a)].kind == TileKind::Text;
-                    if(textTile) {
-                        const std::uint32_t now = lv_tick_get();
-                        if(lastTextTapTile_ == hit->a && now - lastTextTapTick_ <= 500U) {
+                    if(hit->a >= 0 && static_cast<std::size_t>(hit->a) < dialog.tiles.size()) {
+                        const auto kind = dialog.tiles[static_cast<std::size_t>(hit->a)].kind;
+                        if(kind == TileKind::Dropdown) {
                             lastTextTapTile_ = -1;
-                            openKeyboard(hit->a);
+                            openDropdownTile_ = (openDropdownTile_ == hit->a) ? -1 : hit->a;
+                            dropdownPage_ = model_.page();
+                            dropdownSection_ = dialog.activeSection;
+                            lv_obj_invalidate(dialog_);
+                        }
+                        else if(kind == TileKind::Text) {
+                            const std::uint32_t now = lv_tick_get();
+                            if(lastTextTapTile_ == hit->a && now - lastTextTapTick_ <= 500U) {
+                                lastTextTapTile_ = -1;
+                                openKeyboard(hit->a);
+                            }
+                            else {
+                                lastTextTapTile_ = hit->a;
+                                lastTextTapTick_ = now;
+                            }
                         }
                         else {
-                            lastTextTapTile_ = hit->a;
-                            lastTextTapTick_ = now;
+                            lastTextTapTile_ = -1;
+                            model_.dispatch(UiAction::TileActivate, hit->a, 0);
                         }
                     }
-                    else {
-                        lastTextTapTile_ = -1;
-                        model_.dispatch(UiAction::TileActivate, hit->a, 0);
-                    }
+                }
+                break;
+            case HitTileDelete:
+                if(pressed == tileToken(hit->a, hit->b)) {
+                    model_.dispatch(UiAction::TileActivate, hit->a, hit->b);
                 }
                 break;
             case HitSlotSave:

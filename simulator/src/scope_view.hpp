@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "lvgl.h"
@@ -21,7 +22,24 @@ struct HitRegion {
 };
 
 enum DiagramHitKind { HitDiagramSelect = 1, HitDiagramClose = 2, HitDiagramAdd = 3,
-                      HitInfoPanel = 10, HitInfoClear = 11, HitToast = 12 };
+                      HitInfoPanel = 10, HitInfoClear = 11, HitToast = 12,
+                      HitHostToggle = 20, HitHostRecord = 21 };
+
+enum class HostUiEvent { ToggleLiveMode, ToggleRecord };
+
+struct HostBadgeState {
+    bool visible = false;
+    bool liveMode = false;
+    bool connected = false;
+    bool warning = false;
+    bool recording = false;
+    bool canRecord = false;
+    std::string modeLabel = "SIM";
+    std::string detailText;
+    std::uint64_t revision = 0;
+};
+
+using HostActionHandler = void (*)(HostUiEvent event, void* context);
 
 struct DiagramGeometry {
     std::array<lv_area_t, 4> areas{};
@@ -44,6 +62,10 @@ public:
     void setDirectWaveformMode(bool enabled);
     void invalidateDiagram();
     DiagramGeometry diagramGeometry() const;
+    bool notificationsOpen() const { return infoOpen_; }
+    bool keyboardOpen() const { return keyboardOpen_; }
+    void setHostBadge(const HostBadgeState& badge);
+    void setHostActionHandler(HostActionHandler handler, void* context);
 
 private:
     enum DragKind { DragNone, DragSplitX, DragSplitY, DragPan, DragChannelCard,
@@ -151,6 +173,9 @@ private:
     int lastTextTapTile_ = -1;
     std::uint32_t lastTextTapTick_ = 0;
     Text64 keyboardBuffer_;
+    int openDropdownTile_ = -1;
+    MenuPage dropdownPage_ = MenuPage::Vertical;
+    int dropdownSection_ = 0;
 
     DragKind drag_ = DragNone;
     lv_point_t dragStart_{0, 0};
@@ -164,6 +189,11 @@ private:
     bool dragMoved_ = false;
     int dropPane_ = -1;
     DropZone dropZone_ = DropZone::Overlay;
+
+    HostBadgeState hostBadge_{};
+    std::uint64_t hostBadgeRevision_ = 0;
+    HostActionHandler hostActionHandler_ = nullptr;
+    void* hostActionContext_ = nullptr;
 };
 
 } // namespace freescope

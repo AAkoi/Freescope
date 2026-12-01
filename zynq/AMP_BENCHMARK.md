@@ -75,3 +75,54 @@
   - **Medium 1（已闭环）**：`cpu1_main.c` 在 `netif_add` 及服务初始化失败路径补齐 `gem0/gic/cache` 清理并置位 `teardown_req = 1`、`cpu1_parked = 1`。
   - **Medium 2（已闭环）**：`amp_cpu0_main.cpp` 严格校验 `CHx:STATE` 仅接受 `ON`/`OFF`，所有 `sscanf` 命令增加 `%n` 拒绝尾随字符（实机 3/3 负向用例验证通过）。
   - **Low（设计保留）**：`zynq/amp/CMakeLists.txt` 中 Vitis lwIP/FreeRTOS 路径均为可覆盖 CMake Cache 默认值（与 `zynq/c4`、`zynq/net` 保持一致）。
+
+---
+
+## 6. 算法审查、三端 UX 三轮迭代与 `waves/s`（wfms/s）优化实测（2026-12-02）
+
+### 6.1 最终优化版归档镜像（绑定 SHA-256）
+
+清单文件：[amp-build-manifest.json](build/amp/amp-build-manifest.json)
+
+| 产物 | `.text` / 体积 | SHA-256 |
+|---|---|---|
+| `amp_cpu0_ui.elf` | `.text = 1,301,385 B`, `.data = 145,358 B`, `.bss = 20,530,096 B` | `b8df6a50b84f58e71e9a0691b7a8706d11c5f51376e7b75a3e1c556b12656440` |
+| `amp_cpu0_ui.bin` | `1,446,812 B`（原生 MPSSE 下载 35.56 s） | `3adc949f2004f2b92b323647bcbfdf5e4b0c7e3d1a12a13d371af4e716ede0cd` |
+| `amp_cpu1_net.elf` | `.text = 151,190 B`, `.data = 22 B`, `.bss = 3,413,116 B` | `f803045aba69ce77317dfeb4a27cbb2e6b5d700bb34bfbb3c596e0e526cc99f7` |
+| `amp_cpu1_net.bin` | `151,216 B`（原生 MPSSE 下载 3.70 s） | `cee1d132ec5f974c1ef4ed5835fd4ca0914aeba59b8b15f636b409d4f278c36c` |
+| 嵌入式 MXO5 Web 页（`zynq/amp/web/index.html`） | 原始 `37,858 B` → gzip **`11,677 B`**（零外链 CDN，`<16 KiB`） | — |
+
+### 6.2 全量实时 UI 帧率优化前后对比（Zynq-7020 实板 Global Timer `333.33 MHz`）
+
+优化手段：① `rgb565_waveform.cpp` 消除全部 64 位软件除法与 `std::floor(double)`，改为 32 位 Q16 仿射定点数并支持 6 类前景浮层裁剪（`UI-006`）；② `amp_cpu0_main.cpp` `publishWave()` 改为纯 Q16 整数缩放 + 100 Hz 稳态 IPC 发布限频（命令/修订变更仍即时零延迟发布）。
+
+| 场景（2160×1080 RGB565 + 真实 `Hmcad1511Model`） | 优化前基线 | 优化后实测 | 提升幅度 | 稳态堆分配 / 硬件错包 |
+|---|---:|---:|---:|---:|
+| **4 窗格 Quad（`4×250 MSPS`）** | `86 FPS` (`11.58 ms`) | **`109–110 FPS`** (`9.08–9.12 ms`, p95 `9.64 ms`) | **`+27.0%`** | `0 / 0` |
+| **1 窗格单通道（`CH1 250 MSPS`）** | — | **`183 FPS`** (`5.46 ms`, p95 `5.68 ms`) | — | `0 / 0` |
+| **4 窗格 + 菜单展开** | `187 FPS` | **`195 FPS`** (`5.11 ms`, p95 `5.24 ms`) | `+4.3%` | `0 / 0` |
+| **3 窗格 + 菜单（`test_amp_system.py` 同场景）** | `184–188 FPS` | **`310–313 FPS`** (`3.19 ms`) | **`+66.5%`** | `0 / 0` |
+| **并发 32 MiB TCP（`536.87 Mbps`）+ 60 FPS WS 期间 CPU0 UI** | `145–185 FPS` | **`233–297 FPS`** | **`+60.5%`** | `0 / 0` |
+
+### 6.3 示波器真实 `waves/s`（wfms/s）多波叠加极限实测（`WAVES:BENCH`）
+
+在 60 Hz 物理显示刷新（`16.667 ms/帧`）模型下，对比**直接写 4,320 B 行步长 DDR**与**L1 驻留列主序位平面（`1024×256` = `32 KiB`，1 缓存行/列 + 零垂直循环位掩码 OR）+ ARMv7 NEON 16 字节 SIMD 触发**的 Zynq-7020 实板极限：
+
+| 架构与工作负载 | NEON 触发耗时 | 单波耗时 | 60 Hz 帧刷新开销 | 可持续 `waves/s`（wfms/s） | 倍率提升 |
+|---|---:|---:|---:|---:|---:|
+| **直写 DDR RGB565**：`1ch × 256 pts`（60 Hz） | `383 ns` | `11,489 ns` | ~`11.9 ms` | `24,420 waves/s` | 1.00× |
+| **L1 列主序位平面 + NEON**：`1ch × 256 pts`（60 Hz） | **`388 ns`** | **`7,351 ns`** | **`4.73 ms`** | **`97,380 waves/s`**（约 **97.4k wfms/s**） | **`3.99×`** |
+| **直写 DDR RGB565**：`1ch × 1024 pts`（60 Hz） | `383 ns` | `50,793 ns` | ~`11.9 ms` | `5,580 waves/s` | 1.00× |
+| **L1 列主序位平面 + NEON**：`1ch × 1024 pts`（60 Hz） | **`388 ns`** | **`30,419 ns`** | **`5.31 ms`** | **`22,380 waves/s`**（约 **22.4k wfms/s**） | **`4.01×`** |
+| **L1 列主序位平面 + NEON**：`4ch × 1024 pts`（30 Hz 刷新 / 纯累加） | `388 ns` | `225.3 µs` | `24.26 ms` | `~1,200 waves/s`（30 Hz）/ `4,438 waves/s`（纯累加） | — |
+
+> 说明：上述 `waves/s` 均为纯 PS ARM Cortex-A9 软件路径（零 PL 逻辑加速）；若后续在 Zynq-7020 PL 侧部署 BRAM 荧光直方图叠加器，可进一步突破百万级 wfms/s。
+
+### 6.4 波形算法精度与三端 UX 审核闭环
+
+- **DSP 基线（`dsp/tools/verify.ps1`）**：9/9 测试组 PASS，0 堆分配，23 文件 0 纯度违规；线性触发 RMS `0.005432` samples，Hann FFT 幅度误差 `-0.000013 dB`。
+- **多波形算法审计（40+ 项全 0 失败）**：
+  - 修复 `analyzeSampledSeries` 降采样丢边沿缺陷（分析上限 `1024 → 4096` 点，500 kHz / 25% 占空比 / 32 ns 上升下降沿 PWM 实测 **`31.9988 ns`**，误差由 `+16.7%` 降至 **`0.004%`**）。
+  - 修复 `core_fft.cpp` Nyquist bin RMS 及 Web 端 FFT RMS（`/ sqrt(2)`），0.5 V DC `-6.0206 dBV`、1 MHz 0.5 Vpk 正弦 `-9.0314 dBV`（误差 `< 0.0005 dB`）。
+  - 全链路贯通 `Coupling::GND`/`AC`、`Invert` 与 `1X/10X/100X/1000X` 探头倍率（实机验证 `CH1:PROBE 10 + TRIG:LEVEL 3000 mV` 不钳位、`CH1:COUP GND → Vpp=0`、`CH1:COUP AC → Mean=0`、`TIM:SCALE 1000→200 ns` 真实 5× 时基缩放）。
+- **实际示波器用户审核智能体 3 轮迭代闭环**：Round 1 检出 7 项 P0 → Round 2 复审检出 3 项残留 P0（10X 探头触发/对话框遗漏、6 类浮层裁剪、`UI:MEAS OFF` LIFO 误删游标）→ Round 3 全部闭环并签发 **`READY FOR RELEASE`**，随后实机验证 `UI:MEAS OFF` 保留光标、`10X` 3 V 触发、`TRIG:EDGE BOTH`、Zoom 5× 浮层无穿透（DDR RLE CRC32 `0xee313b2a` 逐字节校验通过）及双核零错误干净停机。

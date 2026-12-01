@@ -67,11 +67,15 @@ bool calculateFft(const ScopeModel& model, double* bins, std::size_t capacity, S
     double weightSum = 0.0;
     const double stepSeconds = model.secondsPerDivision() * 10.0 / static_cast<double>(kFftSize);
     const double startSeconds = model.screenTime(0.0);
+    const std::size_t sourceChannel =
+        (model.mathEnabled() && model.mathOperation() == MathOperation::Fft)
+            ? model.mathSourceA()
+            : model.selectedChannelIndex();
     for(std::size_t i = 0; i < kFftSize; ++i) {
         const double weight = windowWeight(model.spectrumWindow(), i);
         weightSum += weight;
         const double time = startSeconds + static_cast<double>(i) * stepSeconds;
-        samples[i] = {model.sampleVoltage(model.mathSourceA(), time) * weight, 0.0};
+        samples[i] = {model.sampleVoltage(sourceChannel, time) * weight, 0.0};
     }
     transform(samples);
 
@@ -82,7 +86,8 @@ bool calculateFft(const ScopeModel& model, double* bins, std::size_t capacity, S
         if(bin == 0 || bin == kFftSize / 2) {
             amplitude *= 0.5;
         }
-        const double rms = amplitude / std::sqrt(2.0);
+        /* DC (bin 0) and Nyquist (bin N/2) RMS equal their magnitude; AC sinusoids have RMS = amplitude / sqrt(2). */
+        const double rms = (bin == 0 || bin == kFftSize / 2) ? amplitude : (amplitude / std::sqrt(2.0));
         bins[bin] = 20.0 * std::log10(std::max(rms, 1e-15));
     }
     axis.startHz = 0.0;

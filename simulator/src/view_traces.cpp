@@ -86,13 +86,16 @@ void ScopeView::prepareTraces(const DiagramGeometry& geometry)
         waveform::Image image{tracePixels_.data() + offset, count, width, height};
         waveform::clear(image);
         for(int pass = 0; pass < 2; ++pass) {
-            for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
-                const bool selected = ch == model_.selectedChannelIndex();
-                if((mask & (1U << ch)) == 0U || !model_.channels()[ch].enabled ||
+            for(std::size_t ch = 0; ch < kTraceCount; ++ch) {
+                const bool isMath = ch == kChannelCount;
+                const bool enabled = isMath ? (model_.mathEnabled() && model_.mathOperation() != MathOperation::Fft)
+                                            : model_.channels()[ch].enabled;
+                const bool selected = !isMath && ch == model_.selectedChannelIndex();
+                if((mask & (1U << ch)) == 0U || !enabled ||
                    static_cast<int>(selected) != pass) {
                     continue;
                 }
-                const auto color = channelColor(ch);
+                const auto color = isMath ? mathTeal() : channelColor(ch);
                 const std::uint32_t rgb = (static_cast<std::uint32_t>(color.red) << 16) |
                                           (static_cast<std::uint32_t>(color.green) << 8) | color.blue;
                 const TraceSamples samples{model_, ch, t0, span, static_cast<double>(height)};
@@ -146,8 +149,10 @@ void ScopeView::drawMarkers(lv_layer_t* layer, const lv_area_t& a, std::uint32_t
         if((mask & (1U << ch)) == 0U || !model_.channels()[ch].enabled) {
             continue;
         }
-        int y = std::clamp(divisionToY(a, model_.displayDivisions(ch, 0.0)),
-                           static_cast<int>(a.y1 + 12), static_cast<int>(a.y2 - 12));
+        const int trueY = std::clamp(divisionToY(a, model_.displayDivisions(ch, 0.0)),
+                                     static_cast<int>(a.y1 + 12), static_cast<int>(a.y2 - 12));
+        drawLine(layer, a.x1, trueY, a.x2, trueY, channelColor(ch), 1, LV_OPA_50, 4, 8);
+        int y = trueY;
         for(std::size_t placed = 0; placed < flagCount; ++placed) {
             if(std::abs(y - flagRows[placed]) < kFlagStep) {
                 y = flagRows[placed] + kFlagStep;
@@ -155,7 +160,6 @@ void ScopeView::drawMarkers(lv_layer_t* layer, const lv_area_t& a, std::uint32_t
         }
         y = std::clamp(y, static_cast<int>(a.y1 + 12), static_cast<int>(a.y2 - 12));
         flagRows[flagCount++] = y;
-        drawLine(layer, a.x1, y, a.x2, y, channelColor(ch), 1, LV_OPA_50, 4, 8);
         char channel_label[16]{'C'};
         const auto channel_text = std::to_chars(channel_label + 1,
                                                 channel_label + sizeof(channel_label), ch + 1);
@@ -205,16 +209,16 @@ void ScopeView::drawOverlays(lv_layer_t* layer, const DiagramGeometry& g)
             drawLine(layer, x, a.y1, x, a.y2, cursorSteel(), 2, LV_OPA_COVER, 10, 8);
             drawText(layer, i == 0 ? "X1" : "X2", x + 6, a.y1 + 40, 40, font(FontSize::Tiny), cursorSteel());
         }
-    }
-
-    const ZoomState zoom = model_.zoomState();
-    if(zoom.active) {
-        const int half = static_cast<int>(zoom.widthFraction * w / 2);
-        const int cx = a.x1 + static_cast<int>(zoom.centerFraction * w);
-        fillRect(layer, cx - half, a.y1, cx + half, a.y2, cursorSteel(), LV_OPA_20);
-        drawLine(layer, cx - half, a.y1, cx - half, a.y2, cursorSteel(), 2);
-        drawLine(layer, cx + half, a.y1, cx + half, a.y2, cursorSteel(), 2);
-        drawText(layer, "Zoom", cx - half + 6, a.y1 + 40, 80, font(FontSize::Tiny), cursorSteel());
+        const std::size_t yChannel = model_.cursorTracksWaveform()
+                                         ? model_.cursorTrackChannel()
+                                         : model_.selectedChannelIndex();
+        for(int i = 0; i < 2; ++i) {
+            const int y = std::clamp(divisionToY(a, model_.displayDivisions(yChannel, model_.cursorYVolts(i))),
+                                     static_cast<int>(a.y1 + 14), static_cast<int>(a.y2 - 28));
+            drawLine(layer, a.x1, y, a.x2, y, triggerCyan(), 1, LV_OPA_80, 8, 6);
+            drawText(layer, i == 0 ? "Y1" : "Y2", a.x2 - 42, y - 18, 36, font(FontSize::Tiny), triggerCyan(),
+                     LV_TEXT_ALIGN_RIGHT);
+        }
     }
 
     if(model_.spectrumEnabled()) {
@@ -223,15 +227,18 @@ void ScopeView::drawOverlays(lv_layer_t* layer, const DiagramGeometry& g)
 }
 
 /* Spectrum inset: real FFT magnitudes from the model, dBV on the vertical
-   axis, linear frequency horizontally, peak marker with its readout. */
+   axis, linear frequency horizontally scaled by spectrumSpanHz(), peak marker with readout. */
 void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
 {
-    constexpr std::size_t kVisibleBins = 256;
     static double bins[kFftMagnitudeBinCount];
     SpectrumAxis axis{};
     if(!model_.fftMagnitudes(bins, kFftMagnitudeBinCount, axis)) {
         return;
     }
+    const std::size_t spanBins = axis.stepHz > 0.0
+                                     ? static_cast<std::size_t>(std::ceil(model_.spectrumSpanHz() / axis.stepHz))
+                                     : std::size_t{256};
+    const std::size_t visibleBins = std::clamp<std::size_t>(spanBins, 16, kFftMagnitudeBinCount - 1);
 
     const int iw = (a.x2 - a.x1) * 44 / 100;
     const int ih = (a.y2 - a.y1) * 38 / 100;
@@ -241,12 +248,12 @@ void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
     fillRect(layer, left, top, right, top + ih, resultBlack(), LV_OPA_90);
     strokeRect(layer, left, top, right, top + ih, seam(), 1);
 
-    /* Axis ranges: -140..0 dBV across the pane; 0..kVisibleBins of the FFT. */
+    /* Axis ranges: -140..0 dBV across the pane; 0..visibleBins of the FFT. */
     constexpr double kTopDb = 0.0;
     constexpr double kBottomDb = -140.0;
     const auto width = static_cast<double>(iw);
     const int plotTop = top + 18;
-    const int plotBottom = top + ih - 18;
+    const int plotBottom = top + ih - 22;
     const auto dbToY = [&](double db) {
         const double t = (db - kBottomDb) / (kTopDb - kBottomDb);
         return plotBottom - static_cast<int>(std::clamp(t, 0.0, 1.0) * (plotBottom - plotTop));
@@ -267,17 +274,17 @@ void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
 
     /* Peak search over the visible bins. */
     std::size_t peak = 1;
-    for(std::size_t bin = 2; bin < kVisibleBins && bin < kFftMagnitudeBinCount; ++bin) {
+    for(std::size_t bin = 2; bin <= visibleBins && bin < kFftMagnitudeBinCount; ++bin) {
         if(bins[bin] > bins[peak]) {
             peak = bin;
         }
     }
 
     const lv_color_t ink = channelColor(model_.selectedChannelIndex());
-    const double binStep = width / static_cast<double>(kVisibleBins);
+    const double binStep = width / static_cast<double>(visibleBins);
     int previousX = -1;
     int previousY = 0;
-    for(std::size_t bin = 1; bin < kVisibleBins && bin < kFftMagnitudeBinCount; ++bin) {
+    for(std::size_t bin = 1; bin <= visibleBins && bin < kFftMagnitudeBinCount; ++bin) {
         const int x = left + static_cast<int>(static_cast<double>(bin) * binStep);
         const int y = dbToY(bins[bin]);
         fillRect(layer, x, y, x + 1, plotBottom, ink, LV_OPA_30);
@@ -293,13 +300,28 @@ void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
     const int py = dbToY(bins[peak]);
     const double peakHz = axis.startHz + axis.stepHz * static_cast<double>(peak);
     drawLine(layer, px, py - 14, px, py, accent(), 2);
-    char label[40];
-    std::snprintf(label, sizeof(label), "%.3g kHz %.1f dBV", peakHz / 1000.0, bins[peak]);
-    const int labelW = 150;
+    char label[48];
+    if(peakHz >= 1e6) {
+        std::snprintf(label, sizeof(label), "%.3f MHz %.1f dBV", peakHz / 1e6, bins[peak]);
+    }
+    else {
+        std::snprintf(label, sizeof(label), "%.3g kHz %.1f dBV", peakHz / 1e3, bins[peak]);
+    }
+    const int labelW = 165;
     drawText(layer, label, std::min(px + 6, right - labelW - 4), std::max(top + 2, py - 26),
              labelW, font(FontSize::Tiny), textPrimary());
 
+    const double maxShownHz = axis.startHz + axis.stepHz * static_cast<double>(visibleBins);
+    char spanLabel[40];
+    if(maxShownHz >= 1e6) {
+        std::snprintf(spanLabel, sizeof(spanLabel), "0 .. %.2f MHz", maxShownHz / 1e6);
+    }
+    else {
+        std::snprintf(spanLabel, sizeof(spanLabel), "0 .. %.0f kHz", maxShownHz / 1e3);
+    }
     drawText(layer, "Spectrum  dBV", left + 6, top + 3, 140, font(FontSize::Tiny), textSecondary());
+    drawText(layer, spanLabel, right - 150, plotBottom + 2, 144, font(FontSize::Tiny), textSecondary(),
+             LV_TEXT_ALIGN_RIGHT);
 }
 
 void ScopeView::drawDropPreview(lv_layer_t* layer, const DiagramGeometry& g)
@@ -322,14 +344,22 @@ void ScopeView::drawDropPreview(lv_layer_t* layer, const DiagramGeometry& g)
         fillRect(layer, r.x1, r.y1, r.x2, r.y2, accent(), LV_OPA_30);
         strokeRect(layer, r.x1, r.y1, r.x2, r.y2, accent(), 3);
     }
-    const lv_color_t color = channelColor(static_cast<std::size_t>(std::max(0, dragChannel_)));
+    const bool isMathDrag = dragChannel_ == static_cast<int>(kChannelCount);
+    const lv_color_t color = isMathDrag ? mathTeal() : channelColor(static_cast<std::size_t>(std::max(0, dragChannel_)));
     fillRect(layer, dragNow_.x - 40, dragNow_.y - 14, dragNow_.x + 40, dragNow_.y + 14, color, LV_OPA_80);
     char channel_label[16]{'C'};
-    const auto channel_text = std::to_chars(channel_label + 1,
-                                            channel_label + sizeof(channel_label),
-                                            dragChannel_ + 1);
-    drawText(layer, std::string_view(channel_label,
-             static_cast<std::size_t>(channel_text.ptr - channel_label)), dragNow_.x - 40,
+    std::string_view labelText;
+    if(isMathDrag) {
+        labelText = "M1";
+    }
+    else {
+        const auto channel_text = std::to_chars(channel_label + 1,
+                                                channel_label + sizeof(channel_label),
+                                                dragChannel_ + 1);
+        labelText = std::string_view(channel_label,
+                                     static_cast<std::size_t>(channel_text.ptr - channel_label));
+    }
+    drawText(layer, labelText, dragNow_.x - 40,
              dragNow_.y - 10, 80, font(FontSize::Small, true), hex(0x000000), LV_TEXT_ALIGN_CENTER);
 }
 

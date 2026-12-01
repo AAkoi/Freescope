@@ -83,7 +83,7 @@ static int is_amp_scope_command(const char *line)
 {
     return strncmp(line, "ACQ:", 4u) == 0 || strncmp(line, "CH", 2u) == 0 ||
            strncmp(line, "TIM:", 4u) == 0 || strncmp(line, "TRIG:", 5u) == 0 ||
-           strncmp(line, "UI:", 3u) == 0;
+           strncmp(line, "UI:", 3u) == 0 || strncmp(line, "WAVES:", 6u) == 0;
 }
 
 static size_t append_amp_text(char *out, size_t cap, size_t pos, const char *text)
@@ -186,7 +186,9 @@ size_t freescope_scope_server_handle_command(const char *line, char *out, size_t
             return n;
         }
         uint64_t start = freescope_timer_cycles();
-        uint64_t timeout = ((uint64_t)freescope_timer_hz() * 3u) / 20u;
+        uint64_t timeout = strncmp(line, "WAVES:", 6u) == 0
+            ? (uint64_t)freescope_timer_hz()
+            : (((uint64_t)freescope_timer_hz() * 3u) / 20u);
         while (g_amp_ipc->resp_seq != seq && freescope_timer_cycles() - start < timeout) { }
         if (g_amp_ipc->resp_seq != seq) {
             const char timeout_text[] = "ERR CPU0 timeout\n";

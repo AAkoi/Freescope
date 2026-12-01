@@ -23,7 +23,24 @@ void ScopeView::diagramInput(lv_event_t* event)
     auto* view = static_cast<ScopeView*>(lv_event_get_user_data(event));
     const lv_event_code_t code = lv_event_get_code(event);
     if(code == LV_EVENT_KEY) {
-        view->onKeyboardInput(code, pointerOf(event), lv_event_get_key(event));
+        const std::uint32_t key = lv_event_get_key(event);
+        if(view->keyboardOpen_) {
+            view->onKeyboardInput(code, pointerOf(event), key);
+        }
+        else if(key == LV_KEY_ESC) {
+            if(view->openDropdownTile_ >= 0) {
+                view->openDropdownTile_ = -1;
+                lv_obj_invalidate(view->dialog_);
+            }
+            else if(view->infoOpen_) {
+                view->infoOpen_ = false;
+                lv_obj_invalidate(view->diagram_);
+            }
+            else if(view->model_.menuOpen()) {
+                view->model_.dispatch(UiAction::CloseMenu);
+            }
+            view->refresh();
+        }
     }
     else {
         view->onDiagramInput(code, pointerOf(event));
@@ -67,11 +84,13 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
             if(p.y >= stripTop && p.y < stripTop + kResultTabH) {
                 if(p.x < kResultTab1W) {
                     statisticsTab_ = false;
+                    lv_obj_invalidate(diagram_);
                     refresh();
                     return;
                 }
                 if(p.x < kResultTab1W + kResultTab2W) {
                     statisticsTab_ = true;
+                    lv_obj_invalidate(diagram_);
                     refresh();
                     return;
                 }
@@ -83,6 +102,20 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
                 return;
             }
             drag_ = DragNone;
+            if(hit->kind == HitHostToggle) {
+                if(hostActionHandler_ != nullptr) {
+                    hostActionHandler_(HostUiEvent::ToggleLiveMode, hostActionContext_);
+                }
+                refresh();
+                return;
+            }
+            if(hit->kind == HitHostRecord) {
+                if(hostActionHandler_ != nullptr) {
+                    hostActionHandler_(HostUiEvent::ToggleRecord, hostActionContext_);
+                }
+                refresh();
+                return;
+            }
             if(hit->kind == 1) {
                 model_.dispatch(UiAction::SelectDiagramSet, hit->a);
             }
@@ -115,7 +148,6 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
                 if(std::abs(p.x - leftEdge) <= 18) drag_ = DragZoomLeft;
                 else if(std::abs(p.x - rightEdge) <= 18) drag_ = DragZoomRight;
                 else if(p.x >= leftEdge && p.x <= rightEdge) drag_ = DragZoomCenter;
-                else drag_ = DragZoomCenter;
             }
         }
         if(drag_ == DragZoomPane || drag_ == DragZoomLeft || drag_ == DragZoomRight ||
@@ -200,9 +232,12 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
                 }
                 else if(dragMoved_) {
                     if(model_.menuOpen() && model_.page() == MenuPage::Trigger) {
+                        static constexpr double kProbeMult[4] = {1.0, 10.0, 100.0, 1000.0};
                         const auto& ch = model_.channels()[std::min(model_.triggerSource(), kChannelCount - 1)];
+                        const double probe = kProbeMult[std::clamp(ch.probeRatioIndex, 0, 3)];
+                        const double sign = ch.invert ? -1.0 : 1.0;
                         const double div = ((a.y1 + h / 2.0) - p.y) / (h / 10.0);
-                        model_.setTriggerLevelVolts((div - ch.offsetDivisions) * ch.voltsPerDivision - ch.offsetVolts);
+                        model_.setTriggerLevelVolts(((div - ch.offsetDivisions) * ch.voltsPerDivision * sign - ch.offsetVolts) * probe);
                     }
                     else {
                         model_.setChannelOffsetDivisions(model_.selectedChannelIndex(),

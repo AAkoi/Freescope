@@ -10,7 +10,7 @@ using namespace ui;
 
 namespace {
 
-enum SignalHit { HitCard = 1, HitChannel = 2, HitActivator = 3, HitMenu = 4 };
+enum SignalHit { HitCard = 1, HitChannel = 2, HitActivator = 3, HitMenu = 4, HitCardClose = 5 };
 
 void drawActivator(lv_layer_t* layer, int x, lv_color_t strip, std::string_view top, std::string_view name,
                    bool enabled)
@@ -45,7 +45,7 @@ void ScopeView::drawSignalBar(lv_layer_t* layer)
         if(!card.enabled) {
             continue;
         }
-        const lv_color_t color = channelColor(i);
+        const lv_color_t color = i == kChannelCount ? mathTeal() : channelColor(i);
         fillRect(layer, x, kSignalBarY, x + kCardW - 2, kScreenH - 1, deepSlate());
         fillRect(layer, x, kSignalBarY, x + kCardW - 2, kSignalBarY + kCardHeaderH - 1, color);
         drawText(layer, card.name, x + 10, kSignalBarY + 2, 60, font(FontSize::Small, true), hex(0x000000));
@@ -60,6 +60,8 @@ void ScopeView::drawSignalBar(lv_layer_t* layer)
             strokeRect(layer, x, kSignalBarY, x + kCardW - 2, kScreenH - 1, color, 2);
         }
         signalHits_.push_back({{x, kSignalBarY, x + kCardW - 2, kScreenH - 1}, HitCard, static_cast<int>(i), 0});
+        signalHits_.push_back({{x + kCardW - 42, kSignalBarY, x + kCardW - 2, kSignalBarY + kCardHeaderH + 4},
+                               HitCardClose, static_cast<int>(i), 0});
         x += kCardW;
     }
 
@@ -150,11 +152,24 @@ void ScopeView::onSignalInput(lv_event_code_t code, const lv_point_t& p)
             finishChannelDrag(p);
         }
         else if(code == LV_EVENT_RELEASED && hit != nullptr && hit->kind * 100 + hit->a == token) {
-            if(hit->kind == HitCard) {
-                model_.dispatch(UiAction::SelectChannel, hit->a);
-                model_.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::Vertical));
-                if(!model_.menuOpen()) {
-                    model_.dispatch(UiAction::ToggleMenu);
+            if(hit->kind == HitCardClose) {
+                if(hit->a == static_cast<int>(kChannelCount)) {
+                    model_.configureMath(false, model_.mathOperation(), model_.mathSourceA(), model_.mathSourceB());
+                }
+                else {
+                    model_.dispatch(UiAction::ToggleChannel, hit->a);
+                }
+            }
+            else if(hit->kind == HitCard) {
+                if(hit->a >= static_cast<int>(kChannelCount)) {
+                    model_.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::Math));
+                }
+                else {
+                    const bool alreadySelected = static_cast<std::size_t>(hit->a) == model_.selectedChannelIndex();
+                    model_.dispatch(UiAction::SelectChannel, hit->a);
+                    if(alreadySelected || (model_.menuOpen() && model_.page() == MenuPage::Vertical)) {
+                        model_.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::Vertical));
+                    }
                 }
             }
             else if(hit->kind == HitChannel) {

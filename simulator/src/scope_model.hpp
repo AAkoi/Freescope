@@ -190,6 +190,9 @@ public:
     const StaticVector<DiagramSetState, kDiagramSetCapacity>& diagramSets() const;
     std::size_t activeDiagramSet() const;
     const DialogState& dialog() const;
+    int activeTile() const { return activeTile_; }
+    DropdownOptionList dropdownOptions(int tileIndex) const;
+    bool selectDropdownOption(int tileIndex, int optionIndex);
     const StaticVector<NavItemState, kNavItemCapacity>& navItems() const;
     bool menuOpen() const;
     /* Bumped on every user-visible state change (not by the clock or live animation). */
@@ -226,7 +229,10 @@ public:
     void setAcquisitionMode(AcquisitionMode mode, std::size_t averageCount = 2);
     void configureTrigger(TriggerType type, TriggerSlope slope, PulseCondition condition,
                          double pulseWidthSeconds, bool noiseReject);
+    void setTriggerSource(std::size_t channel);
     bool addMeasurementItem(std::size_t source, MeasurementType type);
+    bool removeMeasurementItem(std::size_t index);
+    void clearMeasurementItems();
     void setCursorTracking(bool enabled, std::size_t channel);
     void configureMath(bool enabled, MathOperation operation, std::size_t sourceA, std::size_t sourceB);
     void setZoomTimebaseIndex(int index);
@@ -377,6 +383,7 @@ private:
     std::uint64_t nextTraceIndex_ = 1;
 
     mutable std::uint64_t cachedRevision_ = 0;
+    mutable std::uint64_t cachedWaveformRevision_ = 0;
     mutable StatusHeaderState statusHeaderCache_;
     mutable StaticVector<SignalCardState, kTraceCount> signalCardsCache_;
     mutable StaticVector<ActivatorState, kActivatorCapacity> activatorsCache_;

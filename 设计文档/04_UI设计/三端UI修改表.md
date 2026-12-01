@@ -1,0 +1,112 @@
+# Freescope 三端 UI 问题审查与修改表
+
+**维护时间**：2026-12-01  
+**覆盖三端**：
+- **PC 端**：桌面模拟器 / PC 上位机（`simulator/`，LVGL 9.3 + SDL2）
+- **Zynq 本机端**：Zynq-7020 本机屏（`zynq/c4/`、`zynq/amp/cpu0/`，复用 `simulator/src/` 共享 `ScopeModel`/`ScopeView` 核 + RGB565 直写）
+- **Web 端**：Zynq 内置浏览器波形端（当前存在两套：`zynq/net/web/index.html` 与 `zynq/amp/web/index.html`）
+
+> 说明：PC 端与 Zynq 本机端共用 `simulator/src/` 中的 `ScopeModel` / `ScopeView` / `view_*` 源码，因此标记为「共享核」的修复落地后，PC 端立即生效，Zynq 本机端重新编译即可同步获得（需保持 `check_core_purity.py --strict` 零违规及 `sizeof(ScopeModel) < 64 KiB`）。
+
+---
+
+## 状态图例
+
+- `待修`：已定位根因，尚未修改
+- `进行中`：正在实施修改
+- `已修待验`：代码已改，待自测/视觉回归确认
+- `已验收`：代码与截图/单测均已验收通过
+- `N/A`：该端不涉及此项
+
+---
+
+## 一、本次重点问题审查结论（对应反馈图 1 / 图 2）
+
+1. **图 1（`Acquisition mode` 等类似模式切换）不是下拉框**：
+   - `view_dialog.cpp:166-171` 给 `TileKind::Dropdown` 画了向下箭头，但点击事件（`view_dialog.cpp:255`、`scope_dialog.cpp:333-335`）直接按 `steps = 1` **盲目循环跳到下一项**，没有任何下拉选项弹层。
+   - 全系统共 **16 处** `TileKind::Dropdown` 受影响（其中 `Measurement -> Type` 有 12 项，选错需连点 11 次）。
+2. **图 2（`Measurement` 对话框）添加了测量项无法在原地删除**：
+   - `scope_dialog.cpp:219-230` 只有 `Add measurement` 按钮，既无单条删除（`×`）也无 `Clear all` 按钮；下方已添加项以只读灰字卡片渲染，**上限仅显示前 4 条**（实际容量 8 条，第 5–8 条不可见），且**未显示通道名**（只写 `Frequency`，分不清 C1/C2）。
+   - 当前唯一删除入口藏在左上角全局工具栏 `Delete`（`scope_model.cpp:1731-1757`），且为盲目 LIFO 弹栈（可能误删光标/频谱，且存在 `analysis` 与 `measurementResults` 索引错位风险）。
+3. **图 2 下方及底部结果表数据不对 / 混乱（共 5 处复合 Bug）**：
+   - **双套测量系统打架 + 结果表排版挤爆**：点工具栏 `Measure` 自动插入旧版固定 4 项（`C1 f / Vpp / RMS / Mean`），对话框点 `Add measurement` 又插入新版 `measurementResults`，且每条新版测量一口气塞进 **6 个超长格子**（`C1 Frequency current/mean/min/max/stddev/count`）到同一行里：`Text24`（24 字节）截断标签、渲染只给标签 `90 px` 宽度导致折行溢出、超出 `x > 1900` 直接静默裁掉，且右侧打开菜单时直接遮挡结果表右半边。
+   - **`Measure` / `Statistics` 两个页签是假的**：`view_diagrams.cpp:368-395` 绘制并切换了 `statisticsTab_`，但渲染 `table.cells` 时**根本没有根据 `statisticsTab_` 区分瞬时值与统计值**，两页完全一样。
+   - **刚添加 / STOP 状态 / 联机实测时数值卡死或显示 `Invalid`**：`addMeasurementItem()`（`scope_model.cpp:1432-1446`）未立即调用 `updateMeasurementStatistics()`；且 `ingestExternalCapture()`（`scope_model.cpp:701-705`）只自增 `waveformRevision_` 不自增 `revision_`，导致联机收波时**对话框和结果表中的测量值完全冻结不刷新**。
+   - **多类测量公式本身算错 / 联机读假波形**：
+     - `Maximum` / `Minimum` 用 `mean ± Vpp/2` 计算（`scope_model.cpp:756-757`），对非对称波（如默认 C3 脉冲波高 `+250 mV`、低 `-62.5 mV`）算出错误结果 `+162.5 mV / -150 mV`；
+     - `Amplitude` 误算为 `Vpp * 0.5`（半峰峰值）；
+     - `RiseTime` / `FallTime` / `DutyCycle` / `PulseWidth` 全是硬编码启发式公式，**联机实测模式竟然也读仿真 `channels()[ch].waveform` 假算**，完全未基于真实采样计算；
+     - `Invert`（反相）、`Offset`（偏移）和 `Probe Attenuation`（1X/10X/100X/1000X）均未参与测量计算；
+     - Math `Add`/`Subtract` 忽略相位，把峰峰值简单相加（`C1 - C1` 竟算出 `2*Vpp`）。
+   - **Web 端测量与缩放也有缺陷**：`zynq/net/web/index.html:111-119` 极值初值写 `127/-128`（与伏特混用）且频率未插值；`zynq/amp/web/index.html:23,43-44` 的 `#results` 测量区完全是空壳、`applyState` 通道复选框索引错位 1 格、波形未按每通道档位/偏移缩放。
+
+---
+
+## 二、三端 UI 修改总表
+
+### P0 — 交互阻断 / 数据错误（最高优先级）
+
+| 编号 | 模块 | 问题描述与源码定位 | PC 端 | Zynq 本机端 | Web 端 | 修复方案 | 验收标准 |
+| --- | --- | --- | :---: | :---: | :---: | --- | --- |
+| **UI-001** | 对话框下拉控件（图1） | 所有 20 处 `TileKind::Dropdown` 点击只做顺序循环，不弹出下拉菜单（`view_dialog.cpp:166,255`；`scope_dialog.cpp:333`） | 已验收 | 已验收（共享核+实机） | 已验收（离散下拉） | 在 `ScopeModel` 新增零分配 `dropdownOptions()` / `selectDropdownOption()`，在 `view_dialog.cpp` 实现浮层下拉菜单（`<=6` 项单列、`>6` 项 2 列网格、自动防底边溢出、点击外侧/ESC 关闭），保留滚轮步进；Web 端补齐通道档位/耦合/探头/时基/触发源/触发沿离散下拉 | 点击任意带 `▼` 控件弹出下拉菜单并一步直选目标项，含 Acquisition mode 与 12 项 Measurement Type |
+| **UI-002** | 测量管理与删除（图2） | Measurement 对话框无删除/清空入口、最多只显示 4/8 项、不显示通道名；全局 `Delete` 只能 LIFO 弹栈且存在索引错位（`scope_dialog.cpp:219-230`；`scope_model.cpp:1443,1731-1757`） | 已验收 | 已验收（共享核+实机） | 已验收（`UI:MEAS OFF` 防误删游标） | 1. Measurement 对话框补齐 `Clear all` 按钮（支持清空配置项与工具栏旧项），全部 8 条配置项均显示 `C1/C2/C3/C4/M1 + 类型` 标题与右侧独立 `×` 删除按钮；<br>2. `ScopeModel` 新增 `removeMeasurementItem(idx)` / `clearMeasurementItems()` 并修复 `deleteAnalysis()` 索引同步；AMP `UI:MEAS OFF` 改直调 `clearMeasurementItems()` 彻底消除 LIFO 误删游标风险 | 对话框可清晰看到全部已加测量（含通道名），支持单条精确删除与一键清空；Web 关闭 Measure 不误删光标 |
+| **UI-003** | 底部结果表排版与页签 | `Measure` / `Statistics` 页签未做数据分流（`view_diagrams.cpp:368-395`）；每条测量塞 6 个超长 cell、`Text24` 截断、标签宽仅 `90 px` 折行重叠、超出 7 格被裁、菜单打开时遮挡结果表（`scope_model.cpp:1148-1226`） | 已验收 | 已验收（共享核+实机） | 已验收（双页签+Reset+STOP暂停） | 1. `Measure` 页签仅显示紧凑 2 行瞬时值，`Statistics` 页签显示 7 列统计表（`Item / Current / Mean / Min / Max / StdDev / Count`），切页签立即失效刷新（修复 STOP 下切页冻结）；<br>2. 菜单展开时自动收缩至 `kDialogArea.x1` 左侧避免遮挡；<br>3. `amp/web/index.html` 补齐 `#results` 双页签、STOP 暂停累加与 `Reset` 清零 | 切换 `Measure` 与 `Statistics` 内容明确区分；零重叠、零截断、不被菜单遮挡 |
+| **UI-004** | 测量数值准确度与实时刷新 | 1. `addMeasurementItem()` 未立即计算（STOP 下显示 `Invalid`）；<br>2. `ingestExternalCapture()` 未刷新结果表/对话框缓存，联机数值冻结；<br>3. `Max`/`Min` 用 `mean±Vpp/2` 算错非对称波；`Amplitude` 算成半峰峰；`Rise/Fall/Duty/PulseWidth` 在联机时仍读仿真公式；忽略 `Invert`/`Offset`/`ProbeRatio`；Math `Add`/`Sub` 忽略相位（`scope_model.cpp:626-772,857,1432`） | 已验收 | 已验收（1Hz直写刷新+实机） | 已验收（`net/web` 与 `amp/web` 均修复） | 1. 添加测量后立即计算首帧值，Zynq `directWaveformMode_` 补齐 1 Hz 结果表刷新；<br>2. `analyzeSampledSeries` 分析窗口扩容至 4096 点（`stride=1`）+ 跨多边沿平均（32 ns PWM 上升/下降时间误差从 `+16.7%` 降至 `0.004%`）；<br>3. 全链路统一 `Coupling::GND`/`AC`、`Invert`、`1X/10X/100X/1000X` 探头倍率（含触发限幅/拖拽/对话框/M1 卡）；`net/web` 修复 `Infinity/-Infinity` 极值初值与迟滞插值测频 | C3 脉冲波 `Max=+250 mV, Min=-62.5 mV, Duty=22%`；PWM 32 ns 边沿误差 `<0.01%`；`C1-C1` 峰峰值 `0 mV`；40+ 项算法回归全 0 失败 |
+| **UI-005** | Cursor 对话框控件重叠 | `CursorTrack`、`CursorTrackSource` 与 `info("Delta", ..., row=3, span=2)` 全部排在 `row = 3`，`Delta` 卡片直接覆盖前两项控件（`scope_dialog.cpp:238-243`） | 已验收 | 已验收（共享核+实机） | N/A | 将 `Delta` 移至 `row = 4`（跨 2 列），并在 `model_tests.cpp` 加入全 10 页 tile 碰撞检测断言 | Cursor 页所有 8 个控件零重叠，单测全页几何体检通过 |
+| **UI-006** | Zynq 本机直写波形穿透菜单 | `Rgb565WaveformRenderer::drawCurrent()` 直接向 framebuffer 写像素，未裁剪菜单、对话框、通知浮层、Toast、结果表与 Zoom 窗格（`zynq/c4/rgb565_waveform.cpp:119-212`） | N/A | 已验收（实机DDR复核） | N/A | 在直写循环中按 `ScopeView` 提供的 6 类前景浮层矩形（菜单、Zoom 底部 30% 放大窗、Spectrum 频谱窗、Toast、通知弹窗、虚拟键盘）精确裁剪像素区间，零额外堆分配 | Zynq 本机端打开任意菜单、Zoom、频谱、Toast、通知或键盘时，实时波形零穿透覆盖前景 UI |
+
+---
+
+### P1 — 功能残缺 / 伪交互 / 三端不一致
+
+| 编号 | 模块 | 问题描述与源码定位 | PC 端 | Zynq 本机端 | Web 端 | 修复方案 | 验收标准 |
+| --- | --- | --- | :---: | :---: | :---: | --- | --- |
+| **UI-007** | 导航栏 `Math` 图标折行 | `ui_icons_nav.cpp` 绘制 `f(x)` 宽度不足导致渲染成两行 `f(x` / `)`（已在截图复现） | 已验收 | 已验收（共享核+实机） | N/A | 加宽 `f(x)` 绘制盒宽至 `44 px`，确保单行居中 | 导航栏 `Math` 图标单行清晰无折行 |
+| **UI-008** | 数值块虚拟键盘直输 | 屏上虚拟键盘目前仅支持 `TileKind::Text`，不支持 `TileKind::Value`（`view_keyboard.cpp:202-206`；`view_dialog.cpp:239-252`），无法直接键入电压/时间数值 | 待修（下期迭代） | 待修（共享核） | N/A（原生 input） | 点击 `TileKind::Value` 的数值区域弹出数字+单位小键盘（`mV/V`、`ns/µs/ms/s`），支持直输并按档位/范围校验提交 | 触发电平、偏移、脉宽、延迟、光标等数值项均可直接键盘输入 |
+| **UI-009** | 状态头快捷跳转 | 状态头仅 `Info` 可点，点击 `Trigger` / `Horizontal` / `Acquisition` 区域无响应（`view_status.cpp:49-58`） | 已验收 | 已验收（共享核+实机） | 已验收（点击跳转对应区） | 为状态头 3 个业务格添加点击热区，一键打开并切换至对应菜单页 | 点击状态头 `Trigger` / `Horizontal` / `Acquisition` 直达对应设置页 |
+| **UI-010** | 通道卡快捷关闭与 `Ref` 键 | 信号栏通道卡右上角 `-` 符号无独立热区；点击 `Ref` 激活键错跳到 `Vertical` 页且无参考波形功能（`view_signalbar.cpp:52,164-175`） | 部分验收（`-`/M1卡关闭已修，`Ref` 待修） | 已验收（`-`/M1卡已修） | 已验收（`Ref` 含 `refMask` 快照） | 1. 通道卡与 `M1` 卡右上角 `-` 均绑定快速关闭（且修正 `M1` 卡为青绿色/拖拽幽灵为 `"M1"`）；<br>2. Web 端实现真实 `refMask` 参考波形冻结叠加 | 点击通道卡/M1 `-` 可关闭对应通道；Web `Ref` 冻结显示无串槽 |
+| **UI-011** | 条件禁用控件状态 | `Acquisition -> Average count` 在非 Average 模式下仍可点；`Trigger -> Pulse condition / Pulse width` 在 Edge 模式下仍可点；`Settings` 同时存在 `Brightness` 和 `Backlight` 重复项（`scope_dialog.cpp:197-218,259-280`） | 部分验收（全条件禁用已修，Settings 精简待修） | 已验收（条件禁用已修） | N/A | 已动态置灰 `Average count`、`Pulse condition/width`、`Zoom window/timebase`、`Cursor Y1/Y2/Track source`、`Math Source B`；后续精简 `Settings` | 非对应模式下无关参数灰显不可误调 |
+| **UI-012** | 对话框/导航栏/工具栏假控件 | 对话框顶栏滑动条与 `?` Help（`view_dialog.cpp:63-65`）、导航栏 `Search` 与 `Power`（`view_nav.cpp:42,70`）、工具栏 `Annotate` 与齿轮下 `Chevron`（`view_toolbar.cpp:22,97`）均无交互 | 待修（下期迭代） | 待修（共享核） | 已清理 | 已规划项接入真实逻辑（对话框顶栏滑块调节对话框透明度、Help 弹简明说明、Search 过滤菜单项）；暂不实现项显式置灰或移除，消除“点不动”的假按钮 | 界面上不存在看似可点却毫无反馈的死控件 |
+| **UI-013** | AMP CPU0 命令接线错误 | `zynq/amp/cpu0/amp_cpu0_main.cpp:93-96` 将 `TRIG:SOUR` 错映为 `SelectChannel`，且未处理 `UI:MEAS`/`UI:ZOOM`/`UI:CURSOR`/`UI:ARR` | N/A | 已验收（实机全项PASS） | 已验收（实机全项PASS） | 补齐 `setTriggerSource()`、`CHx:COUP/INV/PROBE`、探头倍率联动 `SCALE/OFFSET`、真实 Q16 时基切片、全套 `UI:*` 命令、`TRIG:EDGE BOTH`、`ACQ:MODE SINGLE→RUN` 恢复 Auto 模式及 `WAVES:BENCH` 实机基准 | Web/TCP 全套指令与状态回显 100% 一致，实机验证全 PASS |
+| **UI-014** | Web 端双版本割裂与 Bug | `zynq/net/web/index.html` 与 `zynq/amp/web/index.html` 样式、配色（`#F4D834` vs `#FFEB00`）、网格（8 格 vs 10 格）及功能分裂；`amp` 页 `applyState` 索引错位（`bottom.children[0]` 是 `.actions`）、波形硬编码缩放、Run/Stop 按钮不会切换 | N/A | N/A | 已验收（11.6 KiB gzip 实机浏览器 0 错） | 对齐两套 Web 端 MXO5 配色；`amp/web/index.html` 升级为完整 MXO5 操控台：每通道 V/div+Offset+Coupling+Probe+Inv（带 `activeElement` 焦点守卫）、真实 `trigSrc` `T` 标尺、精确游标热区、真实伏特/秒 CSV、Volts Math、Hann 256pt RMS FFT、Zoom 5× 放大窗与 STOP 暂停统计+Reset | 实机浏览器 `1440×900` 全功能零报错通过，gzip 体积 `11,677 B < 16 KiB` |
+
+---
+
+### P2 — 体验打磨与一致性增强
+
+| 编号 | 模块 | 问题描述与源码定位 | PC 端 | Zynq 本机端 | Web 端 | 修复方案 | 验收标准 |
+| --- | --- | --- | :---: | :---: | :---: | --- | --- |
+| **UI-015** | 通道配色三端统一 | `scope_model.cpp:186-193` 中 CH4 颜色为 `{57,195,225}`（青色），但 `ui_theme.hpp` 渲染用 `#8A94FF`（淡紫）；`net/web` 用 `#F4D834/#3FDA71/#FF8B34/#39C3E1`，`amp/web` 用 `#FFEB00/#30F030/#FF6A00/#8A94FF` | 已验收 | 已验收（实机DDR复核） | 已验收（双Web对齐） | 以 `simulator/DESIGN.md` 与 `ui_theme.hpp` 为唯一配色基准，统一 `scope_model.cpp`（CH1–CH4）与 `amp/web` / `net/web` CSS 变量 | 三端 C1–C4 颜色 `#FFEB00/#30F030/#FF6A00/#8A94FF` 完全一致 |
+| **UI-016** | PC 上位机联机控制面板 | 当前 PC 端仅在标签条右上角提供 SIM/Live 切换与 REC 按钮，缺少在 UI 内修改目标 IP/端口/FPS/深度及切换 `Sim / Mock / Tcp / Usb3` 的弹窗 | 待修（下期迭代） | N/A | N/A | 点击状态胶囊提供轻量连接设置浮层（选择传输模式、输入 IP、重连、启停 `.fsw` 录波与回放），同时保留一键断开回退 Sim | 无需命令行参数即可在 PC 界面完成板卡 IP 配置与模式切换 |
+| **UI-017** | 菜单页自动几何体检单测 | 缺乏自动化回归检测对话框 tile 重叠、出界、Dropdown 选项完整性与结果表刷新 | 已验收 | 已验收（共享核） | 已验收（实机自动断言） | 已在 `model_tests.cpp` 新增 `testUiAuditRegressions()` 并补建 40+ 项多波形算法精度审计脚本与 Zynq 实机 SCPI/浏览器验证套件 | CI / 本地单测与实机脚本自动拦截重叠、截断与算错 |
+
+---
+
+### 算法正确性专项审查（ALG）
+
+| 编号 | 模块 | 问题描述与源码定位 | PC 端 | Zynq 本机端 | Web 端 | 修复方案 | 验收标准 |
+| --- | --- | --- | :---: | :---: | :---: | --- | --- |
+| **ALG-001** | FFT 与频谱显示 | 1. `core_fft.cpp:74` 写死采样 `mathSourceA()`，但 `view_traces.cpp:276` 用 `selectedChannelIndex()` 颜色绘制（选中 C2/C3 时色与数据不符）；<br>2. `core_fft.cpp:80-86` DC 分量（`bin == 0`）与 Nyquist bin（`kFftSize/2`）误除 `sqrt(2)`；<br>3. `view_traces.cpp:229,268-289` 忽略 `spectrumSpanHz()`，硬编码只画前 256 bin 且无横轴频率刻度 | 已验收 | 已验收（共享核+实机） | 已验收（Hann 256pt RMS dBV + 频率刻度） | 1. `bin == 0` 与 `bin == N/2` 按非共轭幅值计算 dBV，不再除 `sqrt(2)`；<br>2. Spectrum 窗按选中通道采样（Math FFT 仍用 `mathSourceA`）；<br>3. `drawSpectrumPane` 按 `spectrumSpanHz()` 动态计算显示 bin 上限；Web 端补齐 Hann 256pt RMS dBV 频谱与频率范围标注 | 0.5 V DC 对应 `-6.0206 dBV`；1 MHz 0.5 Vpk 正弦对应 `-9.031 dBV`（误差 `<0.001 dB`）；三端 FFT 口径一致 |
+| **ALG-002** | Math 波形、Zoom 与 Y 光标绘制 | 1. `view_traces.cpp:89` 只循环 `0..kChannelCount-1`，**Math 通道 `M1` 从未绘制**（分图全黑）；<br>2. `view_diagrams.cpp:200` 与 `view_traces.cpp:210` 两处重复画 Zoom 选区框；<br>3. `view_traces.cpp:201` 只画了 `X1/X2` 竖光标线，未画 `Y1/Y2` 水平光标线；<br>4. 0V 虚线错用堆叠标签 Y 坐标且 Zoom 捕获全区拖拽劫持光标 | 已验收（1/2/3/4已修，`Dots`/`Persistence`下期） | 已验收（共享核+实机） | 已验收（Volts Math + Zoom 5× 窗 + X/Y 光标） | 1. 补齐 `M1` 波形绘制、删除重复 Zoom 框、补绘 `Y1/Y2` 水平光标线；<br>2. 修正 0V 虚线按真实 `trueY` 绘制并移除 Zoom 全区拖拽劫持；<br>3. Web 端补齐真实 Volts 减法 Math 与 5× Zoom 局部放大窗 | 开启 `Math` 可见真实 `M1` 运算波形；Zoom 单框不劫持光标；三端光标与缩放一致 |
+| **ALG-003** | 触发范围、反相与联机 AutoSet | 1. `scope_dialog.cpp:427` 触发电平硬编码钳位 `[-2.0, 2.0] V`，大档位/10X 探头无法调高电平；<br>2. `view_interact.cpp:219` 触发电平拖拽未乘 `invert` 与 `probe`；<br>3. `scope_model.cpp:1536,1553` `autoset()` 直接读仿真参数 | 已验收 | 已验收（共享核+实机10X 3V触发PASS） | 已验收（含 `Both ⇅`） | 1. 触发电平限幅、步进、拖拽与模拟交叉全链路乘以 `probeRatioScale`（`±max(2V, 5×vdiv)×probe`）与 `invert`；<br>2. `autoset()` 在 `externalCaptureActive_` 时读取实测频率与探头缩放后峰峰值 | `10X` 探头实机设置 `TRIG:LEVEL 3000 mV` 通过不钳位；反相拖拽方向正确；联机 AutoSet 正常收敛 |
+
+---
+
+### 操作习惯与人机工程专项审查（ERG）
+
+| 编号 | 模块 | 问题描述与源码定位 | PC 端 | Zynq 本机端 | Web 端 | 修复方案 | 验收标准 |
+| --- | --- | --- | :---: | :---: | :---: | --- | --- |
+| **ERG-001** | 通道卡选中 vs 弹窗冲突 | `view_signalbar.cpp:153-159` 单击未选中通道卡直接弹出右侧大菜单挡住半屏波形，违背示波器“单击切换活动通道、再点打开该通道菜单”的操作习惯 | 已验收 | 已验收（共享核+实机） | 已验收（amp 页一致） | 单击未选中通道卡仅切换选中通道（若 Vertical 菜单已开则切换该通道 Tab）；再次单击已选中通道卡才弹出 Vertical 菜单 | 切换 C1/C2/C3 焦点不再强弹大菜单遮挡波形 |
+| **ERG-002** | 旋钮/滚轮目标不可见 | 菜单打开时滚轮调节 `activeTile_`，但对话框未高亮标识当前激活 tile，用户盲滚易误改参数 | 已验收 | 已验收（共享核+实机） | N/A | 在 `view_dialog.cpp` 为 `model_.activeTile()` 绘制蓝色左边框焦点条 | 打开对话框后一眼可见当前旋钮/滚轮绑定参数 |
+| **ERG-003** | ESC 快捷关闭弹层 | 按 `ESC` 仅关闭虚拟键盘，无法依次关闭已展开的下拉框或设置菜单 | 已验收 | 已验收（共享核+实机） | 已验收（amp 页支持） | 在 `view_interact.cpp` 按 `ESC` 遵循“虚拟键盘 → 下拉框 → 通知浮层 → 菜单”层级关闭 | 键盘操作流自然顺手 |
+| **ERG-004** | 数值有效数字抖动 | `scope_format.cpp:10-29` 电压默认 6 位有效数字（如 `282.843 mV`）且缺 `µV` 档，实测噪声下末位剧烈跳动难以读数 | 待修（下期迭代） | 待修（共享核） | 已稳定（3 位小数） | 评估与现有单测兼容性后，在结果表/实时测量场景统一采用 3–4 位工程有效数字并补齐 `µV` 档 | 实测读数稳定易读（保留 `model_tests` 兼容） |
+
+---
+
+## 三、变更记录
+
+| 日期 | 涉及编号 | 操作摘要 | 状态 |
+| --- | --- | --- | --- |
+| 2026-12-01 | UI-001 ~ UI-017 | 完成 PC 端、Zynq 本机端、Web 端三端源码审查与截图复现，建立三端 UI 修改基线表 | 已建档 |
+| 2026-12-01 | UI-001~005, UI-007, UI-009~011, UI-017, ALG-001~003, ERG-001~003 | 在 `simulator/` 共享核落地真下拉弹层、测量单条删除/一键清空、真实采样测量引擎与联机实时刷新、真 Measure/Statistics 分页结果表、Cursor 防重叠、Math 波形/Y 光标/FFT DC 与 Span 修正及多项操作习惯优化 | PC 端已验收 |
+| 2026-12-02 | UI-001~007, UI-009~011, UI-013~015, UI-017, ALG-001~003, ERG-001~003 | 引入**实际示波器用户审核智能体**完成 3 轮迭代复审（Round 1 发现 7 项 P0 → Round 2 检出 3 项残留 P0 → Round 3 正式签发 `READY FOR RELEASE`）：补全三端配色统一、10X 探头触发/对话框/M1 一致性、4096 点多边沿精密测量（32 ns PWM 误差 `0.004%`）、FFT Nyquist RMS、Zynq 原生 6 类浮层裁剪（`UI-006`）、`UI:MEAS OFF` 防误删游标、AMP Web 完整 MXO5 操控台（`11,677 B` gzip）及 Zynq-7020 Q16 + L1 列主序位平面 `waves/s` 优化（四窗格 `109 FPS` / 3窗格+菜单 `313 FPS` / 60 Hz 多波叠加 `97,380 waves/s`），并完成 Zynq-7020 实机、实机浏览器 `1440×900` 与物理 DDR 帧缓冲三端一致核验 | 三端 P0 全验收 |

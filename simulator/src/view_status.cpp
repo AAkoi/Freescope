@@ -48,11 +48,21 @@ void ScopeView::statusInput(lv_event_t* event)
 
 void ScopeView::onStatusInput(lv_event_code_t code, const lv_point_t& point)
 {
-    if(code == LV_EVENT_RELEASED && point.x >= kInfoCellX && point.x < kInfoCellX + 100 &&
-       point.y >= 0 && point.y < kToolbarH) {
-        infoOpen_ = !infoOpen_;
-        if(infoOpen_) model_.markNotificationsRead();
-        lv_obj_invalidate(diagram_);
+    if(code == LV_EVENT_RELEASED && point.y >= 0 && point.y < kToolbarH) {
+        if(point.x >= kStatusX && point.x < kStatusX + 330) {
+            model_.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::Trigger));
+        }
+        else if(point.x >= kStatusX + 330 && point.x < kStatusX + 500) {
+            model_.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::Horizontal));
+        }
+        else if(point.x >= kStatusX + 500 && point.x < kInfoCellX) {
+            model_.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::Acquisition));
+        }
+        else if(point.x >= kInfoCellX && point.x < kInfoCellX + 100) {
+            infoOpen_ = !infoOpen_;
+            if(infoOpen_) model_.markNotificationsRead();
+            lv_obj_invalidate(diagram_);
+        }
     }
     refresh();
 }

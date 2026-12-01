@@ -3,8 +3,10 @@
 #include "fixed.hpp"
 #include "scope_limits.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 #include <utility>
 
 namespace freescope {
@@ -77,7 +79,13 @@ struct DiagramSetState {
 };
 
 enum class DropZone { Overlay, Left, Right, Above, Below };
-enum class TileKind { Toggle, Value, Slider, Dropdown, Text, Action, Slot };
+enum class TileKind { Toggle, Value, Slider, Dropdown, Text, Action, Slot, MeasurementItem };
+
+struct DropdownOptionList {
+    std::array<std::string_view, 16> labels{};
+    std::size_t count = 0;
+    int selected = 0;
+};
 
 struct NotificationItem {
     NotificationSeverity severity = NotificationSeverity::Info;

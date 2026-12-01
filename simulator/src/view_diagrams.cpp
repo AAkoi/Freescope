@@ -26,6 +26,48 @@ std::size_t primaryChannel(const ScopeModel& model, std::uint32_t mask)
     return selected;
 }
 
+std::string_view shortMeasurementName(MeasurementType type)
+{
+    switch(type) {
+        case MeasurementType::Frequency: return "Freq";
+        case MeasurementType::Period: return "Per";
+        case MeasurementType::PeakToPeak: return "Vpp";
+        case MeasurementType::Maximum: return "Max";
+        case MeasurementType::Minimum: return "Min";
+        case MeasurementType::Amplitude: return "Amp";
+        case MeasurementType::Rms: return "RMS";
+        case MeasurementType::Mean: return "Mean";
+        case MeasurementType::RiseTime: return "Rise";
+        case MeasurementType::FallTime: return "Fall";
+        case MeasurementType::DutyCycle: return "Duty";
+        case MeasurementType::PulseWidth: return "Width";
+    }
+    return "";
+}
+
+FixedString<63> formatResultMetric(MeasurementType type, double value)
+{
+    switch(type) {
+        case MeasurementType::Frequency: return format::frequency(value);
+        case MeasurementType::Period:
+        case MeasurementType::RiseTime:
+        case MeasurementType::FallTime:
+        case MeasurementType::PulseWidth: return format::time(value);
+        case MeasurementType::DutyCycle: {
+            FixedString<63> out;
+            out.format("%.1f%%", value * 100.0);
+            return out;
+        }
+        case MeasurementType::PeakToPeak:
+        case MeasurementType::Maximum:
+        case MeasurementType::Minimum:
+        case MeasurementType::Amplitude:
+        case MeasurementType::Rms:
+        case MeasurementType::Mean: return format::voltage(value);
+    }
+    return {};
+}
+
 } // namespace
 
 int ScopeView::resultTableHeight() const
@@ -309,6 +351,45 @@ void ScopeView::drawTabs(lv_layer_t* layer, const DiagramGeometry& g)
     drawLine(layer, x + 12, y + kTabH / 2, x + 28, y + kTabH / 2, textPrimary(), 2);
     drawLine(layer, x + 20, y + kTabH / 2 - 8, x + 20, y + kTabH / 2 + 8, textPrimary(), 2);
     diagramHits_.push_back({{x, y, x + 40, y + kTabH - 1}, 3, 0, 0});
+
+    /* Lightweight PC Host data-source / connection badge (right-aligned in diagram tab strip). */
+    if(hostBadge_.visible) {
+        int right = g.bounds.x2 - 12;
+        if(hostBadge_.canRecord || hostBadge_.recording) {
+            constexpr int recW = 68;
+            const int rx1 = right - recW + 1;
+            const lv_color_t recBg = hostBadge_.recording ? stopRed() : duskSlate();
+            fillRect(layer, rx1, y, right, y + kTabH - 1, recBg);
+            strokeRect(layer, rx1, y, right, y + kTabH - 1, hostBadge_.recording ? stopRed() : seam(), 1);
+            drawText(layer, hostBadge_.recording ? "STOP" : "REC", rx1, y + 5, recW,
+                     font(FontSize::Tiny, true), textPrimary(), LV_TEXT_ALIGN_CENTER);
+            diagramHits_.push_back({{rx1, y, right, y + kTabH - 1}, HitHostRecord, 0, 0});
+            right = rx1 - 6;
+        }
+
+        const std::string badgeText = hostBadge_.detailText.empty()
+                                          ? hostBadge_.modeLabel
+                                          : (hostBadge_.modeLabel + "  " + hostBadge_.detailText);
+        const int textW = textWidth(badgeText, font(FontSize::Tiny));
+        const int pillW = std::clamp(textW + 38, 120, std::max(120, right - (x + 56)));
+        const int bx1 = right - pillW + 1;
+        if(bx1 > x + 48) {
+            const lv_color_t bg = hostBadge_.liveMode ? slateSteel() : duskSlate();
+            const lv_color_t dot = !hostBadge_.liveMode
+                                       ? textSecondary()
+                                       : (hostBadge_.connected
+                                              ? runGreen()
+                                              : (hostBadge_.warning ? hex(0xFFEB00) : stopRed()));
+            fillRect(layer, bx1, y, right, y + kTabH - 1, bg);
+            fillRect(layer, bx1, y + kTabH - 2, right, y + kTabH - 1,
+                     hostBadge_.liveMode ? dot : seam());
+            /* Status indicator dot */
+            fillRect(layer, bx1 + 10, y + 10, bx1 + 19, y + 19, dot);
+            drawText(layer, badgeText, bx1 + 26, y + 5, pillW - 34, font(FontSize::Tiny),
+                     textPrimary());
+            diagramHits_.push_back({{bx1, y, right, y + kTabH - 1}, HitHostToggle, 0, 0});
+        }
+    }
 }
 
 void ScopeView::drawResultTable(lv_layer_t* layer)
@@ -319,13 +400,10 @@ void ScopeView::drawResultTable(lv_layer_t* layer)
     }
     constexpr int kStrip = kResultTabH;
     const int top = kDiagramY + kDiagramH - kResultTableH;
+    const int usableRight = model_.menuOpen() ? (kDialogArea.x1 - 8) : (kScreenW - 8);
     fillRect(layer, 0, top, kScreenW - 1, kSignalBarY - 1, resultBlack());
     fillRect(layer, 0, top, kScreenW - 1, top + kStrip - 1, duskSlate());
 
-    /* Measure / Statistics tabs.  Both sheets are derived from the same
-       per-measurement samples the model already keeps: Measure shows the
-       instantaneous values, Statistics averages that sheet over successive
-       frames.  The selected tab lives in the view; the model supplies data. */
     constexpr int firstTabW = kResultTab1W;
     constexpr int secondTabW = kResultTab2W;
     fillRect(layer, 0, top, firstTabW - 1, top + kStrip - 1,
@@ -340,19 +418,123 @@ void ScopeView::drawResultTable(lv_layer_t* layer)
     drawText(layer, "Statistics", firstTabW, top + 3, secondTabW, font(FontSize::Small),
              statisticsTab_ ? textPrimary() : textSecondary(), LV_TEXT_ALIGN_CENTER);
 
-    int x = 16;
-    for(const auto& cell : table.cells) {
-        if(x > kScreenW - 260) {
-            break;
+    const auto& configured = model_.measurementResults();
+    const int bodyTop = top + kStrip + 4;
+    if(statisticsTab_) {
+        if(configured.empty()) {
+            drawText(layer, "No configured measurements (click Add measurement in Measurement menu)",
+                     16, bodyTop + 14, usableRight - 24, font(FontSize::Tiny), textSecondary());
+            return;
         }
-        drawText(layer, cell.first.view(), x, top + kStrip + 14, 90, font(FontSize::Small), textSecondary());
-        /* Invalid readings are drawn as --- in Fog, never as the word Invalid. */
-        const std::string_view value = cell.second.view();
-        const bool invalid = value.empty() || value == "Invalid";
-        drawText(layer, invalid ? "---" : value, x + 90, top + kStrip + 14, 150,
-                 font(FontSize::Small, true), invalid ? textDisabled() : textPrimary(),
-                 LV_TEXT_ALIGN_RIGHT);
-        x += 270;
+        /* Real tabular statistics view: Item | Curr | Mean | Min | Max | StdDev | N */
+        const int colW = std::max(100, (usableRight - 24) / 7);
+        const char* headers[7] = {"Item", "Current", "Mean", "Min", "Max", "StdDev", "Count"};
+        for(int c = 0; c < 7; ++c) {
+            drawText(layer, headers[c], 12 + c * colW, bodyTop, colW - 6, font(FontSize::Tiny),
+                     textSecondary(), c == 0 ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_RIGHT);
+        }
+        drawLine(layer, 12, bodyTop + 19, usableRight - 12, bodyTop + 19, deepSlate(), 1);
+        const std::size_t maxRows = std::min<std::size_t>(configured.size(), 2);
+        for(std::size_t row = 0; row < maxRows; ++row) {
+            const auto& r = configured[row];
+            const int ry = bodyTop + 21 + static_cast<int>(row) * 20;
+            FixedString<31> itemLabel;
+            if(r.source < kChannelCount) {
+                itemLabel.format("C%u ", static_cast<unsigned>(r.source + 1));
+            }
+            else {
+                itemLabel = "M1 ";
+            }
+            itemLabel.append(shortMeasurementName(r.type));
+            const lv_color_t chCol = r.source < kChannelCount ? channelColor(r.source) : mathTeal();
+            drawText(layer, itemLabel, 12, ry, colW - 6, font(FontSize::Tiny, true), chCol);
+            const auto curr = r.valid ? formatResultMetric(r.type, r.current) : FixedString<63>("---");
+            const auto mean = (r.valid && r.count > 0) ? formatResultMetric(r.type, r.mean) : FixedString<63>("---");
+            const auto minV = (r.valid && r.count > 0) ? formatResultMetric(r.type, r.minimum) : FixedString<63>("---");
+            const auto maxV = (r.valid && r.count > 0) ? formatResultMetric(r.type, r.maximum) : FixedString<63>("---");
+            const auto stdV = (r.valid && r.count > 1) ? formatResultMetric(r.type, r.standardDeviation) : FixedString<63>("---");
+            FixedString<23> cnt;
+            cnt.format("%llu", static_cast<unsigned long long>(r.count));
+            const std::array<std::string_view, 6> vals{
+                curr.view(), mean.view(), minV.view(), maxV.view(), stdV.view(), cnt.view(),
+            };
+            for(int c = 0; c < 6; ++c) {
+                const bool inv = vals[static_cast<std::size_t>(c)] == "---";
+                drawText(layer, vals[static_cast<std::size_t>(c)], 12 + (c + 1) * colW, ry, colW - 6,
+                         font(FontSize::Tiny, c == 0), inv ? textDisabled() : textPrimary(),
+                         LV_TEXT_ALIGN_RIGHT);
+            }
+        }
+        return;
+    }
+
+    /* Measure tab: crisp 2-row compact grid constrained to the visible width left of any open menu. */
+    struct CompactCell {
+        FixedString<24> label;
+        FixedString<48> value;
+        lv_color_t labelColor;
+    };
+    std::array<CompactCell, 16> items{};
+    std::size_t itemCount = 0;
+    const auto pushItem = [&](std::string_view lbl, std::string_view val, lv_color_t col) {
+        if(itemCount < items.size()) {
+            items[itemCount].label = lbl;
+            items[itemCount].value = (val.empty() || val == "Invalid") ? "---" : val;
+            items[itemCount].labelColor = col;
+            ++itemCount;
+        }
+    };
+
+    if(!configured.empty()) {
+        for(const auto& r : configured) {
+            FixedString<24> lbl;
+            if(r.source < kChannelCount) {
+                lbl.format("C%u ", static_cast<unsigned>(r.source + 1));
+            }
+            else {
+                lbl = "M1 ";
+            }
+            lbl.append(shortMeasurementName(r.type));
+            const auto val = r.valid ? formatResultMetric(r.type, r.current) : FixedString<63>("---");
+            const lv_color_t col = r.source < kChannelCount ? channelColor(r.source) : mathTeal();
+            pushItem(lbl.view(), val.view(), col);
+        }
+        if(model_.cursorsEnabled()) {
+            for(const auto& cell : table.cells) {
+                const auto k = cell.first.view();
+                if(k == "X1" || k == "X2" || k == u8"\u0394x" || k == "1/\u0394x" ||
+                   k == "Y1" || k == "Y2" || k == u8"\u0394y") {
+                    pushItem(k, cell.second.view(), cursorSteel());
+                }
+            }
+        }
+    }
+    else {
+        for(const auto& cell : table.cells) {
+            pushItem(cell.first.view(), cell.second.view(), textSecondary());
+        }
+    }
+
+    const int availW = std::max(260, usableRight - 16);
+    const int cols = std::max(1, std::min<int>(4, availW / 245));
+    const int cellW = availW / cols;
+    const int rows = (itemCount > static_cast<std::size_t>(cols)) ? 2 : 1;
+    const int rowH = rows == 2 ? 28 : 44;
+    for(std::size_t idx = 0; idx < itemCount && idx < static_cast<std::size_t>(cols * 2); ++idx) {
+        const int col = static_cast<int>(idx) % cols;
+        const int row = static_cast<int>(idx) / cols;
+        const int x = 16 + col * cellW;
+        const int y = bodyTop + (rows == 1 ? 10 : (row * rowH + 2));
+        const auto& cell = items[idx];
+        const int labelW = std::min(108, cellW * 44 / 100);
+        const int valW = std::max(60, cellW - labelW - 18);
+        const bool invalid = cell.value == "---";
+        drawText(layer, cell.label.view(), x, y, labelW, font(FontSize::Tiny, true), cell.labelColor);
+        drawText(layer, cell.value.view(), x + labelW, y, valW, font(FontSize::Tiny, true),
+                 invalid ? textDisabled() : textPrimary(), LV_TEXT_ALIGN_RIGHT);
+        if(col + 1 < cols) {
+            drawLine(layer, x + cellW - 8, y + 2, x + cellW - 8, y + 18, deepSlate(), 1);
+        }
     }
 }
 

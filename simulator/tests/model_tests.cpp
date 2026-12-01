@@ -528,15 +528,16 @@ void testAcquisitionAndMeasurementFeatures()
     }
     assert(!model.addMeasurementItem(0, MeasurementType::RiseTime));
     assert(model.measurementResults().size() == 8);
-    assert(!model.measurementResults()[0].valid && model.resultTable().visible);
+    assert(model.measurementResults()[0].valid && model.measurementResults()[0].count == 1 &&
+           model.resultTable().visible);
     const auto previousCount = model.historyIndex();
     model.dispatch(UiAction::Force);
     assert(model.historyIndex() == previousCount + 1);
     const auto& result = model.measurementResults()[0];
-    assert(result.valid && result.count == 1 && result.minimum == result.current &&
+    assert(result.valid && result.count == 2 && result.minimum == result.current &&
            result.maximum == result.current && result.standardDeviation == 0.0);
     model.dispatch(UiAction::Force);
-    assert(model.measurementResults()[0].count == 2);
+    assert(model.measurementResults()[0].count == 3);
     assert(model.measurementResults()[0].standardDeviation == 0.0);
     assert(model.resultTable().cells.size() >= 8U * 6U);
     toolbar(model, ToolbarCommand::Delete);
@@ -591,7 +592,7 @@ void testAcquisitionAndMeasurementFeatures()
     }
     allTypes.dispatch(UiAction::Force);
     for(const auto& item : allTypes.measurementResults()) {
-        assert(item.valid && item.count == 1 && std::isfinite(item.current));
+        assert(item.valid && item.count == 2 && std::isfinite(item.current));
     }
     ScopeModel invalidMeasurement;
     open(invalidMeasurement, MenuPage::Vertical);
@@ -1064,6 +1065,128 @@ void testZeroAllocationsAndModelSize()
     assert(sizeof(ScopeModel) < 64U * 1024U);
 }
 
+void testUiAuditRegressions()
+{
+    /* 1. Geometry overlap check + Dropdown completeness across all 10 pages. */
+    ScopeModel model;
+    model.configureMath(true, MathOperation::Add, 0, 1);
+    model.addMeasurementItem(0, MeasurementType::Frequency);
+    model.addMeasurementItem(2, MeasurementType::Maximum);
+    constexpr std::array<MenuPage, 10> pages{
+        MenuPage::Vertical, MenuPage::Horizontal, MenuPage::Trigger, MenuPage::Acquisition,
+        MenuPage::Measurement, MenuPage::Cursor, MenuPage::Spectrum, MenuPage::Math,
+        MenuPage::Settings, MenuPage::SaveRecall,
+    };
+    for(const auto page : pages) {
+        open(model, page);
+        const int sectionCount = page == MenuPage::Vertical ? 5 : 1;
+        for(int sec = 0; sec < sectionCount; ++sec) {
+            if(page == MenuPage::Vertical) {
+                model.dispatch(UiAction::SelectSection, sec);
+            }
+            const auto d = model.dialog();
+            bool occupied[16][2]{};
+            for(std::size_t i = 0; i < d.tiles.size(); ++i) {
+                const auto& t = d.tiles[i];
+                assert(t.row >= 0 && t.row < 16);
+                assert(t.column >= 0 && t.column < 2);
+                for(int c = t.column; c < std::min(2, t.column + t.columnSpan); ++c) {
+                    assert(!occupied[t.row][c]);
+                    occupied[t.row][c] = true;
+                }
+                if(t.kind == TileKind::Dropdown && t.enabled) {
+                    const auto opts = model.dropdownOptions(static_cast<int>(i));
+                    assert(opts.count >= 2 && opts.selected >= 0 &&
+                           static_cast<std::size_t>(opts.selected) < opts.count);
+                }
+            }
+        }
+    }
+
+    /* 2. Direct dropdown selection (Acquisition mode + 12-item Measurement Type). */
+    open(model, MenuPage::Acquisition);
+    const int acqIdx = tileIndex(model, "Acquisition mode");
+    assert(model.dropdownOptions(acqIdx).count == 4);
+    assert(model.selectDropdownOption(acqIdx, 3));
+    assert(model.acquisitionMode() == AcquisitionMode::Average);
+    assert(tile(model, "Average count").enabled);
+    assert(model.selectDropdownOption(acqIdx, 0));
+    assert(!tile(model, "Average count").enabled);
+
+    open(model, MenuPage::Measurement);
+    const int typeIdx = tileIndex(model, "Type");
+    assert(model.dropdownOptions(typeIdx).count == 12);
+    assert(model.selectDropdownOption(typeIdx, static_cast<int>(MeasurementType::DutyCycle)));
+    assert(tile(model, "Type").value == "Duty cycle");
+
+    /* 3. Selective measurement removal + Clear all. */
+    assert(model.addMeasurementItem(2, MeasurementType::DutyCycle));
+    assert(model.measurementResults().size() == 3);
+    assert(model.removeMeasurementItem(1));
+    assert(model.measurementResults().size() == 2);
+    assert(model.measurementResults()[0].type == MeasurementType::Frequency);
+    assert(model.measurementResults()[1].type == MeasurementType::DutyCycle);
+    model.clearMeasurementItems();
+    assert(model.measurementResults().empty());
+
+    /* 4. Accurate asymmetric Pulse Max/Min/Duty & Invert & Math C1-C1. */
+    ScopeModel meas;
+    assert(meas.addMeasurementItem(2, MeasurementType::Maximum));
+    assert(meas.addMeasurementItem(2, MeasurementType::Minimum));
+    assert(meas.addMeasurementItem(2, MeasurementType::DutyCycle));
+    assert(std::abs(meas.measurementResults()[0].current - 0.25) < 1e-6);
+    assert(std::abs(meas.measurementResults()[1].current - (-0.0625)) < 1e-6);
+    assert(std::abs(meas.measurementResults()[2].current - 0.22) < 1e-6);
+
+    meas.configureMath(true, MathOperation::Subtract, 0, 0);
+    assert(meas.addMeasurementItem(kChannelCount, MeasurementType::PeakToPeak));
+    assert(meas.measurementResults().back().current < 1e-3);
+
+    /* 5. Dynamic Trigger Level range at 5 V/div. */
+    assert(meas.setChannelVoltsPerDivision(0, 5.0));
+    meas.setTriggerLevelVolts(12.0);
+    assert(std::abs(meas.triggerLevelVolts() - 12.0) < 1e-9);
+
+    /* 6. ExternalCapture live measurement + resultTable/dialog refresh without revision bump. */
+    ScopeModel live;
+    std::array<std::int16_t, 512> pulseSamples{};
+    for(std::size_t i = 0; i < pulseSamples.size(); ++i) {
+        /* 4 cycles across 512 samples (128 samples/cycle), 25% duty: +800 mV high, -200 mV low. */
+        const bool high = (i % 128) < 32;
+        const double volts = high ? 0.8 : -0.2;
+        pulseSamples[i] = static_cast<std::int16_t>(std::lround(volts / 0.01 * 256.0));
+    }
+    ExternalCaptureView ext{};
+    ext.channelCount = 1;
+    ext.triggerTimeSeconds = 0.0;
+    ext.revision = 1;
+    ext.channels[0].samples = pulseSamples.data();
+    ext.channels[0].sampleCount = pulseSamples.size();
+    ext.channels[0].sampleRateHz = 128.0e6; /* 1 MHz signal */
+    ext.channels[0].voltsPerCode = 0.01;
+    ext.channels[0].offsetVolts = 0.0;
+    assert(live.ingestExternalCapture(ext));
+    open(live, MenuPage::Measurement);
+    assert(live.addMeasurementItem(0, MeasurementType::Maximum));
+    assert(live.addMeasurementItem(0, MeasurementType::Minimum));
+    assert(live.addMeasurementItem(0, MeasurementType::DutyCycle));
+    assert(live.addMeasurementItem(0, MeasurementType::Frequency));
+    assert(std::abs(live.measurementResults()[0].current - 0.8) < 0.02);
+    assert(std::abs(live.measurementResults()[1].current - (-0.2)) < 0.02);
+    assert(std::abs(live.measurementResults()[2].current - 0.25) < 0.03);
+    assert(std::abs(live.measurementResults()[3].current - 1.0e6) < 2.0e4);
+
+    /* Update live waveform without bumping UI revision; Measurement dialog must refresh! */
+    for(auto& s : pulseSamples) {
+        s = static_cast<std::int16_t>(std::lround(0.4 / 0.01 * 256.0));
+    }
+    ext.revision = 2;
+    const auto revBefore = live.revision();
+    assert(live.ingestExternalCapture(ext));
+    assert(live.revision() == revBefore);
+    assert(live.dialog().tiles[4].value == "400 mV");
+}
+
 } // namespace
 
 int main()
@@ -1080,5 +1203,6 @@ int main()
     testSettingsSerializationAndCsv();
     testNotificationsToastAndSaveRecallSlots();
     testZeroAllocationsAndModelSize();
+    testUiAuditRegressions();
     std::cout << "All ScopeModel tests passed.\n";
 }
