@@ -25,6 +25,9 @@
 | C2b | 2026-11-30 | 按 Vitis 官方 `boot.S` 修复 MMU/SCU/PL310/CR 697094，并完成全部 9 组双次实板验证（`zynq/`） | 已验收，已提交 `38b3b6c` |
 | C3 | 2026-12-01 | Zynq-7020 真实 LVGL 9.3 示波器 UI + FreeRTOS 10.x vs 裸机 6 组双次实板 A/B 对比（`zynq/`） | 已验收，待提交 |
 | N1 | 2026-11-30 | 内置示波器网口服务器基线建设（裸机 + MMU/L1/L2 + `-O3 -Werror` + lwIP 2.1.1 RAW，`zynq/net/`） | 已完成基线验收（Run 1/2 实板双跑通过，5 轮 Codex `gpt-6.2-sol` `high` 审毕，N1 范围 0 Blocker / 0 High） |
+| C4 | 2026-12-01 | Zynq-7020 真实示波器移植与 RGB565 直写冲刺（`c4_0`–`c4_4`，`zynq/c4/`） | 已验收，已提交 `da56013` |
+| N2 | 2026-12-01 | Zynq-7020 嵌入式浏览器 Web 波形端（HTTP `:80` + WS `/ws` + v2 帧头，`zynq/net/`） | 已验收，已提交 `96f131e` |
+| AMP1 | 2026-12-02 | Zynq-7020 双核 AMP 融合（CPU0 FreeRTOS+LVGL+真实 `ScopeModel`/`Hmcad1511Model` + CPU1 千兆网口/MXO5 Web UI + 三端 UI 一致，`zynq/amp/`） | 已验收（Run 1/2 实板双跑 + 实机浏览器三端视觉对齐 + Codex `gpt-6.2-sol` `high` 只读复审闭环 0 Blocker / 0 High） |
 
 ## 验收记录
 

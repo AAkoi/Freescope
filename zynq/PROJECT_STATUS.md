@@ -43,3 +43,8 @@ All five C4c ARM and Host targets built. Ten volatile Zynq-7020 runs completed b
 
 - N1 裸机千兆网口基线（`31b38f8`）与 N2 嵌入式浏览器 Web 波形端（HTTP `:80` + RFC 6455 WebSocket `/ws` + 96 B `WaveHeader v2` + `6,063 B` gzip `.rodata` MXO5 单页应用）均已完成真机双跑验证与 2 轮独立只读安全审查（0 Blocker / 0 High）。
 - 最终镜像 `bac2e0f4...`（`.text = 138,446 B`）实板 Run 1/2 全部通过：板→电脑 `929.85 / 929.84 Mbps`、TCP 波形 `3,962.93 / 3,948.76 FPS`、UDP 2k–20k FPS 严格 0 丢包、SCPI RTT `512.7 / 525.9 µs`、60 FPS WS v2 波形 160/160 帧 CRC32 PASS、真实浏览器直连 `http://192.168.2.1/` 稳定 `60 FPS · 2.01 Mbps`（4,934 帧 0 丢帧、0 错误），且全套 lwIP 固定池与 GEM0 硬件错误全为 0、`SYST:TEARDOWN` 干净停机。见 [NET_BENCHMARK.md](NET_BENCHMARK.md)。
+
+## AMP1 双核 AMP 融合（CPU0 真实示波器 UI + CPU1 千兆网口/Web 服务）
+
+- 已在 Zynq-7020 上完成真双核 AMP 合体部署与三端 MXO5 UI 一致性验证：CPU0（FreeRTOS 10.x + LVGL 9.3 + 真实 `ScopeModel`/`ScopeView` + `Hmcad1511Model` Quad `4×250 MSPS` + RGB565 直写 + `UI-006` 菜单遮挡裁剪）与 CPU1（裸机 lwIP 2.1.1 RAW + GEM0 SPI #54 + HTTP `:80` + WS `/ws` + TCP/UDP）通过 `0x0F000000` 双核无锁非缓存 IPC 协同运行。
+- 经独立 Codex 只读安全与 AMP 并发审查并闭环全部 High/Medium 后，最终镜像（CPU0 `a2dcd2bf...` / CPU1 `e64c8537...`）在实板 Run 1/2 中均全部通过：4 窗格端到端 UI **`86 FPS`**、3 窗格 + 菜单 **`184–188 FPS`**、并发 32 MiB TCP（`554.62 / 536.87 Mbps`）+ 双路 60 FPS WS 下 CPU0 仍达 **`145–185 FPS`**（0 丢帧、0 硬件错误、0 稳态分配）、双核优雅停机与无损 RLE DDR 帧缓冲 CRC32 全通过；真实浏览器直连 `http://192.168.2.1/` 与 Zynq 物理 `2160×1080` DDR 帧缓冲三端视觉一致。见 [AMP_BENCHMARK.md](AMP_BENCHMARK.md)。

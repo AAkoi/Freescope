@@ -80,6 +80,11 @@ void freescope_mmu_enable(void)
     section_table[FREESCOPE_NET_DMA_NC_SECTION] =
         ((uint32_t)(FREESCOPE_NET_DMA_NC_SECTION) * SECTION_SIZE) | STRONGLY_ORDERED;
 #endif
+#ifdef FREESCOPE_AMP_IPC_SECTION
+    /* AMP IPC is non-cacheable on both cores so barriers publish all fields. */
+    section_table[FREESCOPE_AMP_IPC_SECTION] =
+        ((uint32_t)(FREESCOPE_AMP_IPC_SECTION) * SECTION_SIZE) | NORMAL_NON_CACHEABLE;
+#endif
 
     for (uint32_t index = 0xE00u; index < 0xE03u; ++index) {
         uint32_t address = index * SECTION_SIZE;

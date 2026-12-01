@@ -7,6 +7,9 @@
 #include "lwip/udp.h"
 #include "timer.h"
 #include "web_server.h"
+#if defined(FREESCOPE_AMP_BUILD)
+#include "amp_ipc.h"
+#endif
 
 #include <stddef.h>
 #include <stdint.h>
@@ -71,13 +74,156 @@ static int g_teardown_reply_acked = 0;
 static uint64_t g_net_work_us = 0u;
 static uint64_t g_loop_total_us = 0u;
 
+#if defined(FREESCOPE_AMP_BUILD)
+static volatile FreescopeAmpIpc *g_amp_ipc =
+    (volatile FreescopeAmpIpc *)(uintptr_t)0x0F000000u;
+static uint32_t g_amp_command_seq;
+
+static int is_amp_scope_command(const char *line)
+{
+    return strncmp(line, "ACQ:", 4u) == 0 || strncmp(line, "CH", 2u) == 0 ||
+           strncmp(line, "TIM:", 4u) == 0 || strncmp(line, "TRIG:", 5u) == 0 ||
+           strncmp(line, "UI:", 3u) == 0;
+}
+
+static size_t append_amp_text(char *out, size_t cap, size_t pos, const char *text)
+{
+    while (*text != '\0' && pos + 1u < cap) out[pos++] = *text++;
+    if (cap != 0u) out[pos] = '\0';
+    return pos;
+}
+
+static size_t append_amp_uint(char *out, size_t cap, size_t pos, uint32_t value)
+{
+    char digits[10];
+    size_t count = 0u;
+    do { digits[count++] = (char)('0' + value % 10u); value /= 10u; } while (value != 0u);
+    while (count > 0u && pos + 1u < cap) out[pos++] = digits[--count];
+    if (cap != 0u) out[pos] = '\0';
+    return pos;
+}
+
+static size_t amp_generate_wave_frame(uint32_t seq, uint32_t timestamp_us,
+                                      size_t max_payload, uint8_t version,
+                                      uint8_t *out, size_t out_cap)
+{
+    FreescopeAmpWaveSlot wave;
+    if (!freescope_amp_copy_latest_wave(g_amp_ipc, &wave) || wave.point_count == 0u || out == NULL)
+        return 0u;
+    uint32_t channels = freescope_active_channel_count(wave.channel_mask);
+    if (channels == 0u) return 0u;
+    uint32_t points = wave.point_count;
+    if (points > FREESCOPE_AMP_POINTS) points = FREESCOPE_AMP_POINTS;
+    if (max_payload != 0u && points * channels > max_payload) points = (uint32_t)(max_payload / channels);
+    size_t header_bytes = version == FREESCOPE_WAVE_V2_VERSION ? FREESCOPE_WAVE_V2_HDR_BYTES : FREESCOPE_WAVE_HDR_BYTES;
+    size_t payload_bytes = (size_t)points * channels;
+    if (points == 0u || payload_bytes + header_bytes > out_cap) return 0u;
+
+    size_t offset = 0u;
+    for (uint32_t ch = 0u; ch < FREESCOPE_MAX_CHANNELS; ++ch) {
+        if ((wave.channel_mask & (1u << ch)) == 0u) continue;
+        for (uint32_t point = 0u; point < points; ++point)
+            out[header_bytes + offset++] = (uint8_t)wave.samples[ch][point];
+    }
+    FreescopeWaveHeader header = {0};
+    header.magic = FREESCOPE_WAVE_MAGIC;
+    header.version = version;
+    header.header_bytes = (uint16_t)header_bytes;
+    header.seq = seq;
+    header.timestamp_us = timestamp_us;
+    header.channel_mask = wave.channel_mask;
+    header.sample_format = 0u;
+    header.flags = g_cfg.stream_crc_enabled ? 4u : 0u;
+    header.point_count = points;
+    header.payload_bytes = (uint32_t)payload_bytes;
+    header.payload_crc32 = g_cfg.stream_crc_enabled ? freescope_crc32(out + header_bytes, payload_bytes) : 0u;
+    if (version != FREESCOPE_WAVE_V2_VERSION)
+        return freescope_pack_wave_header(&header, out, out_cap) == FREESCOPE_WAVE_HDR_BYTES
+            ? header_bytes + payload_bytes : 0u;
+
+    FreescopeWaveMetaV2 meta = {0};
+    meta.sample_rate_hz = wave.sample_rate_hz;
+    meta.timebase_ns_div = wave.timebase_ns_div;
+    meta.trig_level_uv = wave.trig_level_uv;
+    meta.acq_mode = wave.acq_mode;
+    meta.trig_source = wave.trig_source;
+    meta.trig_edge = wave.trig_edge;
+    for (uint32_t ch = 0u; ch < FREESCOPE_MAX_CHANNELS; ++ch) {
+        meta.volts_per_div_uv[ch] = wave.volts_per_div_uv[ch];
+        meta.offset_uv[ch] = wave.offset_uv[ch];
+        meta.ch_coupling[ch] = wave.ch_coupling[ch];
+    }
+    return freescope_pack_wave_header_v2(&header, &meta, out, out_cap) == header_bytes
+        ? header_bytes + payload_bytes : 0u;
+}
+#endif
+
 FreescopeScopeConfig *freescope_scope_server_config(void) { return &g_cfg; }
 
 size_t freescope_scope_server_handle_command(const char *line, char *out, size_t out_cap)
 {
+#if defined(FREESCOPE_AMP_BUILD)
+    if (strcmp(line, "STATE?") == 0) {
+        FreescopeAmpWaveSlot wave;
+        if (!freescope_amp_copy_latest_wave(g_amp_ipc, &wave)) return 0u;
+        size_t length = 0u;
+        while (length + 2u < out_cap && wave.state_json[length] != '\0') {
+            out[length] = wave.state_json[length];
+            ++length;
+        }
+        if (length + 1u < out_cap) out[length++] = '\n';
+        out[length] = '\0';
+        return length;
+    }
+    if (is_amp_scope_command(line)) {
+        uint32_t seq = ++g_amp_command_seq;
+        if (!freescope_amp_command_push(g_amp_ipc, seq, line)) {
+            const char busy[] = "ERR command queue full\n";
+            size_t n = sizeof(busy) - 1u;
+            if (n >= out_cap) n = out_cap == 0u ? 0u : out_cap - 1u;
+            if (n != 0u) memcpy(out, busy, n);
+            if (out_cap != 0u) out[n] = '\0';
+            return n;
+        }
+        uint64_t start = freescope_timer_cycles();
+        uint64_t timeout = ((uint64_t)freescope_timer_hz() * 3u) / 20u;
+        while (g_amp_ipc->resp_seq != seq && freescope_timer_cycles() - start < timeout) { }
+        if (g_amp_ipc->resp_seq != seq) {
+            const char timeout_text[] = "ERR CPU0 timeout\n";
+            size_t n = sizeof(timeout_text) - 1u;
+            if (n >= out_cap) n = out_cap == 0u ? 0u : out_cap - 1u;
+            if (n != 0u) memcpy(out, timeout_text, n);
+            if (out_cap != 0u) out[n] = '\0';
+            return n;
+        }
+        freescope_amp_dmb();
+        size_t n = 0u;
+        while (n + 1u < out_cap && g_amp_ipc->resp[n] != '\0') {
+            out[n] = g_amp_ipc->resp[n];
+            ++n;
+        }
+        if (out_cap != 0u) out[n] = '\0';
+        return n;
+    }
+#endif
     FreescopeServerTelemetry tel;
     freescope_scope_server_get_telemetry(&tel);
-    return freescope_proto_handle_command(&g_cfg, &tel, line, out, out_cap);
+    size_t response_length = freescope_proto_handle_command(&g_cfg, &tel, line, out, out_cap);
+#if defined(FREESCOPE_AMP_BUILD)
+    if (strcmp(line, "SYST:STAT?") == 0 && response_length > 0u && response_length < out_cap &&
+        out[response_length - 1u] == '\n') {
+        const size_t prefix_length = response_length - 1u;
+        size_t pos = append_amp_text(out, out_cap, prefix_length, " cpu0_ui_fps=");
+        pos = append_amp_uint(out, out_cap, pos, g_amp_ipc->ui_fps_milli / 1000u);
+        pos = append_amp_text(out, out_cap, pos, " cpu0_model_revision=");
+        pos = append_amp_uint(out, out_cap, pos, g_amp_ipc->model_revision);
+        pos = append_amp_text(out, out_cap, pos, " steady_heap_allocs=");
+        pos = append_amp_uint(out, out_cap, pos, g_amp_ipc->steady_heap_allocs);
+        pos = append_amp_text(out, out_cap, pos, "\n");
+        response_length = pos;
+    }
+#endif
+    return response_length;
 }
 
 /* Static zero-copy TCP waveform ring buffers (ACK-tracked, zero payload heap copy). */
@@ -303,7 +449,7 @@ static void on_ctrl_line(const char *line, int line_status, void *ctx)
 
         FreescopeServerTelemetry tel;
         freescope_scope_server_get_telemetry(&tel);
-        resp_len = freescope_proto_handle_command(&g_cfg, &tel, line, resp, sizeof(resp));
+        resp_len = freescope_scope_server_handle_command(line, resp, sizeof(resp));
 
         /* Remember control peer IP as UDP waveform destination. */
         if (g_cfg.stream_transport == FS_STREAM_UDP && prev_stream != FS_STREAM_UDP) {
@@ -555,8 +701,13 @@ static uint32_t pump_tcp_wave_stream(void)
     if (g_wave_slots_used < WAVE_RING_SLOTS && now >= g_next_stream_cycles) {
         uint32_t idx = g_wave_prod_idx;
         uint32_t ts_us = (uint32_t)cycles_to_us(now);
+#if defined(FREESCOPE_AMP_BUILD)
+        size_t len = amp_generate_wave_frame(g_stream_seq, ts_us, 0u, FREESCOPE_WAVE_VERSION,
+                                             g_wave_slots[idx], WAVE_FRAME_BUF_SIZE);
+#else
         size_t len = freescope_generate_wave_frame(&g_cfg, g_stream_seq, ts_us, 0u,
                                                    g_wave_slots[idx], WAVE_FRAME_BUF_SIZE);
+#endif
         did_work = 1u;
         if (len == 0u) {
             ++g_stream_frames_dropped;
@@ -622,9 +773,15 @@ static uint32_t pump_udp_wave_stream(void)
 
     uint32_t ts_us = (uint32_t)cycles_to_us(now);
     uint8_t *payload_dst = g_udp_frame_buf + UDP_PBUF_HEADROOM;
+#if defined(FREESCOPE_AMP_BUILD)
+    size_t len = amp_generate_wave_frame(g_stream_seq, ts_us, FREESCOPE_UDP_MAX_PAYLOAD,
+                                         FREESCOPE_WAVE_VERSION, payload_dst,
+                                         sizeof(g_udp_frame_buf) - UDP_PBUF_HEADROOM);
+#else
     size_t len = freescope_generate_wave_frame(&g_cfg, g_stream_seq, ts_us,
                                                FREESCOPE_UDP_MAX_PAYLOAD, payload_dst,
                                                sizeof(g_udp_frame_buf) - UDP_PBUF_HEADROOM);
+#endif
     if (len == 0u) {
         ++g_stream_frames_dropped;
         return 1u;

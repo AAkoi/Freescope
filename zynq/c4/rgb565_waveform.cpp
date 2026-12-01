@@ -115,6 +115,9 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
     for(std::size_t channel = 0; channel < 4; ++channel) {
         colors[channel] = rgb565(ui::channelColorValue(channel), intensity);
     }
+    const bool clip_menu = model.menuOpen();
+    const lv_area_t menu_area = ui::pixelArea(
+        ui::kDialogArea.x1, ui::kDialogArea.y1, ui::kNavArea.x2, ui::kNavArea.y2);
 
     for(int pane = 0; pane < geometry.count; ++pane) {
         const auto area = ui::pixelArea(geometry.areas[static_cast<std::size_t>(pane)].x1,
@@ -188,8 +191,15 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
                     top = std::max(static_cast<int>(area.y1), top - 1);
                     bottom = std::min(static_cast<int>(area.y2), bottom + 1);
                     const int x = pane_left + column;
+                    if(clip_menu && x >= menu_area.x1 && x <= menu_area.x2) {
+                        bottom = std::min(bottom, static_cast<int>(menu_area.y1) - 1);
+                    }
                     if(top > bottom) continue;
-                    const int right = std::min(x + 1, pane_right);
+                    int right = std::min(x + 1, pane_right);
+                    if(clip_menu && right >= menu_area.x1 && right <= menu_area.x2 &&
+                       bottom >= menu_area.y1) {
+                        right = x;
+                    }
                     auto& span = spans[x];
                     span.first = static_cast<std::int16_t>(span.first < 0 ? top :
                         std::min<int>(span.first, top));

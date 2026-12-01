@@ -5,6 +5,9 @@
 #include "ws_proto.h"
 #include "web_assets.h"
 #include "timer.h"
+#if defined(FREESCOPE_AMP_BUILD)
+#include "amp_ipc.h"
+#endif
 #include "lwip/tcp.h"
 #include "lwip/pbuf.h"
 
@@ -59,6 +62,10 @@ static struct tcp_pcb *g_listener;
 static uint32_t g_http_requests;
 static uint32_t g_ws_frames_sent;
 static uint32_t g_ws_frames_dropped;
+#if defined(FREESCOPE_AMP_BUILD)
+static volatile FreescopeAmpIpc *g_amp_ipc =
+    (volatile FreescopeAmpIpc *)(uintptr_t)0x0F000000u;
+#endif
 
 static uint64_t now_cycles(void) { return freescope_timer_cycles(); }
 static uint64_t elapsed_us(uint64_t from) { return freescope_cycles_to_us(now_cycles() - from, freescope_timer_hz()); }
@@ -185,11 +192,23 @@ static err_t http_route(WebClient *client)
     }
     if (client->http.route == WEB_ROUTE_API_STATUS) {
         FreescopeServerTelemetry tel; freescope_scope_server_get_telemetry(&tel);
-        char body[256];
+        char body[384];
         size_t blen = append_text(body, sizeof(body), 0u, "{\"link_mbps\":");
         blen = append_uint(body, sizeof(body), blen, tel.link_speed_mbps); blen = append_text(body, sizeof(body), blen, ",\"mem_max\":");
         blen = append_uint(body, sizeof(body), blen, tel.lwip_mem_max); blen = append_text(body, sizeof(body), blen, ",\"hw_errors\":");
         blen = append_uint(body, sizeof(body), blen, tel.hw_fcs_errors + tel.hw_align_errors + tel.hw_rx_res_errors + tel.hw_rx_overruns + tel.hw_tx_underruns);
+#if defined(FREESCOPE_AMP_BUILD)
+        blen = append_text(body, sizeof(body), blen, ",\"cpu0_ui_fps\":");
+        blen = append_uint(body, sizeof(body), blen, g_amp_ipc->ui_fps_milli / 1000u);
+        blen = append_text(body, sizeof(body), blen, ",\"cpu0_mean_us\":");
+        blen = append_uint(body, sizeof(body), blen, g_amp_ipc->ui_mean_frame_us);
+        blen = append_text(body, sizeof(body), blen, ",\"cpu0_p95_us\":");
+        blen = append_uint(body, sizeof(body), blen, g_amp_ipc->ui_p95_frame_us);
+        blen = append_text(body, sizeof(body), blen, ",\"model_revision\":");
+        blen = append_uint(body, sizeof(body), blen, g_amp_ipc->model_revision);
+        blen = append_text(body, sizeof(body), blen, ",\"steady_heap_allocs\":");
+        blen = append_uint(body, sizeof(body), blen, g_amp_ipc->steady_heap_allocs);
+#endif
         blen = append_text(body, sizeof(body), blen, ",\"web_http_requests\":"); blen = append_uint(body, sizeof(body), blen, g_http_requests);
         blen = append_text(body, sizeof(body), blen, ",\"ws_clients\":"); blen = append_uint(body, sizeof(body), blen, tel.ws_clients);
         blen = append_text(body, sizeof(body), blen, ",\"ws_frames_sent\":"); blen = append_uint(body, sizeof(body), blen, g_ws_frames_sent);
@@ -253,7 +272,10 @@ static void ws_message(uint8_t opcode, const uint8_t *payload, size_t len, void 
         client->crc_enabled = text_equal(command + 11, "OFF") ? 0u : 1u; client->pending_state = 1u; return;
     }
     size_t n = freescope_scope_server_handle_command(command, response, sizeof(response));
-    if (n > 0u) { send_ws_payload(client, 0x1u, (const uint8_t *)response, n); client->pending_state = 1u; }
+    if (n > 0u) {
+        send_ws_payload(client, 0x1u, (const uint8_t *)response, n);
+        if (!text_equal(command, "STATE?")) client->pending_state = 1u;
+    }
 }
 
 static err_t web_sent(void *arg, struct tcp_pcb *pcb, u16_t len)
@@ -404,10 +426,61 @@ uint32_t freescope_web_server_poll(void)
                 c->next_frame = now + (uint64_t)freescope_timer_hz() / fps;
                 continue;
             }
+#if defined(FREESCOPE_AMP_BUILD)
+            FreescopeAmpWaveSlot wave_copy;
+            const FreescopeAmpWaveSlot *wave = freescope_amp_copy_latest_wave(g_amp_ipc, &wave_copy)
+                ? &wave_copy : NULL;
+            size_t frame_len = 0u;
+            if (wave != NULL && wave->point_count != 0u) {
+                FreescopeWaveHeader header = {0};
+                FreescopeWaveMetaV2 meta = {0};
+                uint32_t points = wave->point_count;
+                if (points > FREESCOPE_AMP_POINTS) points = FREESCOPE_AMP_POINTS;
+                uint8_t mask = wave->channel_mask;
+                uint32_t channel_count = freescope_active_channel_count(mask);
+                header.magic = FREESCOPE_WAVE_MAGIC;
+                header.version = FREESCOPE_WAVE_V2_VERSION;
+                header.header_bytes = FREESCOPE_WAVE_V2_HDR_BYTES;
+                header.seq = c->sequence;
+                header.timestamp_us = wave->timestamp_us;
+                header.channel_mask = mask;
+                header.sample_format = 0u;
+                header.flags = c->crc_enabled ? 4u : 0u;
+                header.point_count = points;
+                header.payload_bytes = channel_count * points;
+                header.payload_crc32 = 0u;
+                meta.sample_rate_hz = wave->sample_rate_hz;
+                meta.trigger_offset_ps = 0;
+                meta.timebase_ns_div = wave->timebase_ns_div;
+                meta.trig_level_uv = wave->trig_level_uv;
+                meta.acq_mode = wave->acq_mode;
+                meta.trig_source = wave->trig_source;
+                meta.trig_edge = wave->trig_edge;
+                for (uint32_t ch = 0u; ch < FREESCOPE_MAX_CHANNELS; ++ch) {
+                    meta.volts_per_div_uv[ch] = wave->volts_per_div_uv[ch];
+                    meta.offset_uv[ch] = wave->offset_uv[ch];
+                    meta.ch_coupling[ch] = wave->ch_coupling[ch];
+                }
+                uint8_t *payload = c->frame + 4u + FREESCOPE_WAVE_V2_HDR_BYTES;
+                size_t payload_index = 0u;
+                for (uint32_t ch = 0u; ch < FREESCOPE_MAX_CHANNELS; ++ch) {
+                    if ((mask & (1u << ch)) == 0u) continue;
+                    for (uint32_t point = 0u; point < points; ++point)
+                        payload[payload_index++] = (uint8_t)wave->samples[ch][point];
+                }
+                header.payload_bytes = (uint32_t)payload_index;
+                if (c->crc_enabled) header.payload_crc32 = freescope_crc32(payload, payload_index);
+                size_t header_bytes = freescope_pack_wave_header_v2(&header, &meta,
+                    c->frame + 4u, sizeof(c->frame) - 4u);
+                if (header_bytes == FREESCOPE_WAVE_V2_HDR_BYTES)
+                    frame_len = header_bytes + payload_index;
+            }
+#else
             FreescopeScopeConfig frame_cfg = *freescope_scope_server_config();
             frame_cfg.depth_points = c->ws_depth;
             frame_cfg.stream_crc_enabled = c->crc_enabled;
             size_t frame_len = freescope_generate_wave_frame_v2(&frame_cfg, c->sequence, (uint32_t)freescope_cycles_to_us(now, freescope_timer_hz()), 0u, c->frame + 4u, sizeof(c->frame) - 4u);
+#endif
             size_t hdr_len = freescope_ws_encode_header(0x2u, 1u, frame_len, c->frame, 4u);
             if (hdr_len > 0u && hdr_len < 4u) {
                 memmove(c->frame + hdr_len, c->frame + 4u, frame_len);
