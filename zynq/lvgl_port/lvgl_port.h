@@ -12,8 +12,18 @@ typedef struct {
     uint32_t rgb565;
 } FreescopeLvglPort;
 
+typedef struct {
+    uint32_t flush_calls;
+    uint64_t dirty_pixels;
+    uint64_t cache_lines;
+    uint64_t copy_cycles;
+    uint64_t clean_cycles;
+} FreescopeLvglFlushStats;
+
 /* The implementation is compiled when LVGL 9.3 headers are available. */
 void freescope_lvgl_port_init(FreescopeLvglPort *port);
 uint32_t freescope_lvgl_tick_ms(void);
+void freescope_lvgl_port_reset_stats(void);
+void freescope_lvgl_port_get_stats(FreescopeLvglFlushStats *stats);
 
 #endif

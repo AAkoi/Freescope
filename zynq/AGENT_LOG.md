@@ -22,7 +22,9 @@
 | C1b | 2026-11-30 | Zynq-7020 裸机基线首次实机跑通、两次重复性采集与瓶颈排序（`zynq/`） | 已验收，已提交 `53402d7` |
 | UI-2 | 2026-11-30 | 模拟器 DESIGN §7 收口（工具栏分组、虚拟键盘、Zoom、Info 通知、滑块与槽位）（`simulator/`） | 已验收，已提交 `8927460` |
 | C2 | 2026-11-30 | Zynq-7020 优化实验（MMU/L1/L2、RGB565、脏矩形 clean、`-O2/-O3/-Os`、NEON）（`zynq/`） | 首次实板开 MMU 锁死 CPU0；经冷重启后由 C2b 完成 |
-| C2b | 2026-11-30 | 按 Vitis 官方 `boot.S` 修复 MMU/SCU/PL310/CR 697094，并完成全部 9 组双次实板验证（`zynq/`） | 已验收，待提交 |
+| C2b | 2026-11-30 | 按 Vitis 官方 `boot.S` 修复 MMU/SCU/PL310/CR 697094，并完成全部 9 组双次实板验证（`zynq/`） | 已验收，已提交 `38b3b6c` |
+| C3 | 2026-12-01 | Zynq-7020 真实 LVGL 9.3 示波器 UI + FreeRTOS 10.x vs 裸机 6 组双次实板 A/B 对比（`zynq/`） | 已验收，待提交 |
+| N1 | 2026-11-30 | 内置示波器网口服务器基线建设（裸机 + MMU/L1/L2 + `-O3 -Werror` + lwIP 2.1.1 RAW，`zynq/net/`） | 已完成基线验收（Run 1/2 实板双跑通过，5 轮 Codex `gpt-6.2-sol` `high` 审毕，N1 范围 0 Blocker / 0 High） |
 
 ## 验收记录
 
@@ -69,7 +71,16 @@
   - `C2-1b (MMU+L1+L2)`：`25.909 ms`（`38.596 FPS`，`7.75×`）
   - `C2-5 NEON XRGB8888 (-O3, Dirty)`：`20.391 ms`（`49.040 FPS`，`9.85×`，`full_screen_fill` `1543.8 MB/s`）
   - `C2-5 NEON RGB565 (-O3, Dirty)`：`11.601 ms`（`86.200 FPS`，`17.31×`，`full_screen_fill` `1564.1 MB/s`，`scope` `81.201 FPS`，`partial_refresh` `462.240 FPS`）
-- 验收通过并提交。
+- 验收通过并提交 `38b3b6c`。
+
+### C3（2026-12-01）
+
+- 独立脚本校验 `build/c3/` 下全部 6 组实验归档（裸机 / FreeRTOS 单任务 / FreeRTOS + 1 kHz 采集任务 × XRGB8888 / RGB565，共 12 次连续实板运行）：6/6 `benchmark.elf` SHA-256 与各归档 `build-manifest.json` 完全一致，12/12 `results.bin` 与 `openocd.log` 均为 `BOOT_MODE=0x0`、`3/3 阶段 Host LVGL CRC32 PASS`、AHB-AP DDR 物理像素回读匹配、Breakpoint 2 外设与缓存安全关闭通过。
+- 代码复核发现并清理了 C3 过程中对既有 `app/main.c` 的多余改动（已恢复至 `38b3b6c` 状态，C3 入口独立保留在 `c3/c3_main.c`）与 `scripts/__pycache__/` 残留，并独立复跑 `scripts/build.ps1` 验证既有 C1/C2 构建与 `host_ref` 20/20 CRC 零回归。
+- 核心实板 A/B 结论（2160×1080 真实 LVGL 9.3，双 2160×64 partial buffer，MMU+L1+L2+`-O3`+NEON）：
+  - XRGB8888 `live / menu`：裸机 `46.458 / 57.930 ms` → FreeRTOS 单任务 `46.642 / 58.148 ms`（`+0.38%–0.40%`）→ FreeRTOS + 1 kHz 采集 `49.070 / 61.233 ms`（`+5.21%–5.31%`）。
+  - RGB565 `live / menu`：裸机 `42.569 / 50.893 ms` → FreeRTOS 单任务 `42.685 / 51.038 ms`（`+0.27%–0.29%`）→ FreeRTOS + 1 kHz 采集 `44.905 / 53.712 ms`（`+5.20%–5.24%`）。
+  - `idle_clock` 全部模式保持 11/12 帧零 flush；LVGL 峰值内存 `22,928 B`（碎片率 `≤1%`）；FreeRTOS 1 kHz tick ISR 均值 `0.91–1.23 µs`，上下文切换均值 `0.27–0.87 µs`。验收通过并提交。
 
 ## 管理侧已核实的事实
 

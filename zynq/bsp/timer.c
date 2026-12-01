@@ -19,6 +19,11 @@ void freescope_timer_init(void)
     write_register(GLOBAL_TIMER_CONTROL, 0x1u);
 }
 
+void freescope_timer_stop(void)
+{
+    write_register(GLOBAL_TIMER_CONTROL, 0u);
+}
+
 uint64_t freescope_timer_cycles(void)
 {
     uint32_t high_first;

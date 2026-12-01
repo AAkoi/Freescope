@@ -54,3 +54,21 @@ PL310 位于 `0xF8F02000`。L2 关闭时将 Aux Control 与 `0x72360000` 按位�
 结果写入并清理至物理内存后，`bkpt #0` 保留启用状态，OpenOCD 回读 CP15、OCM 结果和物理 DDR 样本。PL310 与 SCU 由 CPU0 读取寄存器并将快照写入结果区，因为 AHB-AP 在 MMU 实验的结果断点直接读取 PL310 会报 sticky error。继续运行后，固件 clean+invalidate L1 和 PL310，关闭 L2、MMU、I/D cache 与分支预测，失效 TLB、I-cache 和分支预测器，清除 ACTLR 的 SMP、广播和预取位，再关闭 SCU。`bkpt #1` 用于验证关闭状态。
 
 默认构建采用双跑验证过的 XRGB8888、MMU-L1-L2、`-O3`、dirty flush、NEON 和 DDR CRC 验证。配置和实测见 [构建说明](docs/BUILD.md) 与 [硬件结果](BENCHMARK.md#c2-实验对照与状态)。
+
+## C3 LVGL 与 FreeRTOS
+
+`c3/CMakeLists.txt` 从只读的 LVGL 9.3 源码构建软件 draw engine。C3 专用入口为 `c3/c3_main.c`，C1/C2 保留 `app/main.c` 的 scene-engine 基准入口。ARM 与 `host_lvgl_ref` 共用 `lvgl_port/lv_conf.h`、`app/lvgl_scope_scene.c` 和 36 帧确定性输入。Host 使用普通内存作为 framebuffer，只生成期望图像 CRC 和主机参考输出，不计入 ARM 性能结果。
+
+LVGL display 使用 2160 × 64 像素的双 partial draw buffer。XRGB8888 每个 buffer 为 552,960 B，RGB565 为 276,480 B。两种格式在裸机和 FreeRTOS 下使用相同 buffer 尺寸。全屏物理 DDR framebuffer 位于 `0x10000000`。像素格式、stride 和物理像素样本地址由每个归档清单记录。
+
+Flush callback 按 dirty rectangle 的行执行 NEON 复制，缓冲区尾部使用字节复制。全部行复制完成后，`freescope_cache_clean_ranges()` 汇总各行，先 clean L1，再按 32 B 对齐 clean PL310，每次 callback 只执行一次 Cache Sync。LVGL 在 partial 模式下将较高 dirty 区域按 draw buffer 高度切成多个 callback，因此每个 callback 有一次 Cache Sync。各 callback 次数、dirty 像素数和 cache line 数在阶段结果中保存为累计值，同时报告 12 帧阶段的每帧均值。具体实测见 [C3 实板结果](BENCHMARK.md#c3-lvgl-实板结果)。
+
+场景分为 `live_waveform`、`menu_interact` 和 `idle_clock`，每阶段 12 帧。时钟按 16 ms 确定性步进。Scope canvas、状态标签、菜单控件与 framebuffer 都由同一 LVGL scene 更新。Framebuffer CRC 在每阶段结束时与相同场景代码生成的 Host CRC 比较。OpenOCD 在 Breakpoint 1 通过 AHB-AP 读取已知非黑色 DDR 像素。
+
+FreeRTOS 构建采用 Xilinx FreeRTOS 10.4.6 Cortex-A9 GCC port、`heap_4`、1 kHz Private Timer 和 GIC IRQ 29。`configUSE_TASK_FPU_SUPPORT=2` 为每个任务保留 VFP/NEON 上下文。单任务配置只运行 LVGL task；采集配置增加较高优先级的 1 kHz 任务，对 2048 个确定性输入样本执行 trigger search 与 64 个 min/max envelope bucket。该负载在 CPU0 上执行，用于比较 RTOS 调度影响。
+
+FreeRTOS 在写入结果和完成 L1/L2 clean 后停止 Private Timer、关闭 GIC distributor 与 CPU interface，再 mask IRQ/FIQ。Breakpoint 1 保留 MMU、L1/L2 与 SCU 启用，用于回读 OCM 结果和 DDR 像素。恢复后调用 `freescope_cache_disable()`，Breakpoint 2 验证 MMU、I/D cache、PL310 与 SCU 已关闭。两个断点和 peripheral teardown 状态均由运行脚本检查。
+
+C3 构建清单保存 ELF 的 `main` 符号地址。`run_c3.py` 在 volatile image 下载后于该地址设置硬件断点，确认启动代码已完成 `.bss` 清零后再恢复执行。这样入口定位随各格式/模型的 ELF 符号地址变化，不需要改动 benchmark image 或依赖固定 PC。Benchmark 的 Breakpoint 1 (`bkpt #0`) 与 teardown Breakpoint 2 (`bkpt #1`) 继续独立检查。
+
+六组实板实验分别覆盖 Bare Metal、FreeRTOS 单渲染任务、FreeRTOS 加 1 kHz acquisition task，以及 XRGB8888/RGB565。每组连续运行两次，三个阶段 CRC 均 3/3 PASS。`lv_mem_monitor_t` 峰值为 22,928 B，最大碎片率为 1%。各格式的 phase timing、RTOS 周期、栈/heap 使用、复跑差、`.text`、`.bss` 和 ELF SHA-256 见 [C3 结果表](BENCHMARK.md#c3-lvgl-实板结果)。所有 active phase 均未达到 30 FPS 的 headless DDR 帧预算，idle phase 则确认 11 帧无 flush。上述 FPS 不表示物理面板扫描速率。

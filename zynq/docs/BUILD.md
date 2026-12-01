@@ -55,3 +55,30 @@ python .\scripts\parse_results.py .\build\hardware-run\run-1\results.bin `
 ```
 
 `host_ref` CRC 是预期图像参考。它的执行时间不用于 ARM 性能数据。headless framebuffer FPS 也不表示物理显示刷新率。
+
+## C3 LVGL 与 FreeRTOS
+
+C3 构建使用独立入口和归档目录，不调用 C1/C2 的 `scripts/build.ps1`。C3 ARM 入口为 `c3/c3_main.c`，C1/C2 的 `app/main.c` 入口独立保留：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_c3.ps1 `
+  -ExperimentName c3_1a_bm_lvgl_xrgb8888 -Model BareMetal -PixelFormat XRGB8888
+```
+
+增加 `-RunHardware -Repeats 2` 会依次执行两次 PS RAM 硬件运行，并把 ELF、Host CRC 参考、构建清单、OpenOCD 日志、OCM 结果和 teardown 快照写入 `build/c3/<exp_name>/`。硬件入口会先检查 `BOOT_MODE 0xF800025C` 低四位为 0。它会比对 3 个阶段的 Host CRC、AHB-AP 物理 DDR 样本、Breakpoint 1 的启用状态和 Breakpoint 2 的关闭状态。构建清单记录 ELF 的 `main` 符号地址，运行脚本在该入口设置硬件断点，验证启动代码完成 `.bss` 清零后再继续。
+
+构建六组 C3 实板实验：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\run_c3.ps1 -Repeats 2
+```
+
+单独运行已有 C3 归档时，可调用：
+
+```powershell
+python -B .\scripts\run_c3.py --archive .\build\c3\c3_1a_bm_lvgl_xrgb8888 --repeats 2
+```
+
+`-Model` 可设为 `BareMetal`、`FreeRTOSSingle` 或 `FreeRTOSAcq`。`-PixelFormat` 可设为 `XRGB8888` 或 `RGB565`。C3 使用相同的 2160 × 64 双 draw buffer 行数，格式对应的字节数、LVGL CRC、`.text`、`.bss` 和 ELF SHA-256 写入归档清单。结果中的 FPS 是 headless framebuffer 到 DDR 的时间换算，不代表物理显示刷新率。FreeRTOS+C3 采集模式以单核高优先级任务模拟 1 kHz 负载，不代表 PL 或第二个 Cortex-A9 核的实测吞吐。
+
+六组 C3 实板结果已完成双跑，逐阶段数据、FreeRTOS 调度开销、内存、复跑差及 ELF 哈希见 [BENCHMARK.md 的 C3 结果](../BENCHMARK.md#c3-lvgl-实板结果)。C1/C2 默认构建仍通过 `scripts/build.ps1`，`host_ref` 两种格式合计 20/20 CRC PASS。

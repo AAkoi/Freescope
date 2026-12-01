@@ -157,3 +157,132 @@ python .\scripts\parse_results.py .\build\hardware-run\run-1\results.bin .\BENCH
 `full_screen_fill` 的有效写入 MB/s 按 framebuffer 字节数与渲染时间计算，单位为十进制 MB。每组 `.text` 和 SHA-256 取自已回读验证的 ELF 构建清单，C1 的 ELF 哈希取自原始运行记录。九组共用的 `ps_init.elf` SHA-256 为 `9ddab0d0b74462233493a86fc1cc8f8ff65dedc5402fcd2d72019aa089f1451f`。无参数构建的 `benchmark.elf` 与 C2-5 XRGB8888 归档哈希相同。`host_ref` 的 20 个 CRC 与 C1 确认的两种格式参考值逐一匹配。[默认构建清单](build/arm/build-manifest.json)
 
 修复前的 C2-1a 在完成断点前超时。修复后的第一次冒烟到达结果断点，但 AHB-AP 直接读取 PL310 时触发 DAP sticky error。正式运行由 CPU0 在断点前把 PL310/SCU 寄存器值写入 OCM，再通过 AHB-AP 回读。物理 DDR 像素仍由 AHB-AP 直接读取。这些排查运行未计入上表。[修复前日志](build/c2/c2_1a_first_attempt/run-1/openocd.log) · [冒烟日志](build/c2/c2_1a_mmu_l1_xrgb8888_o2/smoke-retry/run-1/openocd.log)
+
+## C3 LVGL 实板结果
+
+六组 C3 实验均使用 LVGL 9.3、2160 × 1080 framebuffer、Cortex-A9 -O3/NEON、MMU-L1-L2 和 GTC 333,333,343 Hz。每组执行两次连续的易失性 PS RAM 实板运行。每次运行均记录 BOOT_MODE 0xF800025C 低四位为 0、Host LVGL CRC 3/3 PASS、AHB-AP DDR 像素样本相符和 Breakpoint 1/2 与 teardown 检查通过。
+
+两种像素格式的已知非黑色像素在 12 次运行中均通过 AHB-AP 物理 DDR 回读。XRGB8888 位于 0x10889370，值为 0xff174d40。RGB565 位于 0x104449b8，值为 0x1268。Breakpoint 1 时 FreeRTOS GIC distributor、CPU interface、Private Timer 和 Global Timer 控制值均为 0。Breakpoint 2 快照确认 MMU、L1、PL310 和 SCU 均已关闭。
+
+两个 partial draw buffer 在三种执行模式下均为 2160 × 64 像素。XRGB8888 每个 buffer 552,960 B，合计 1,105,920 B。RGB565 每个 buffer 276,480 B，合计 552,960 B。阶段计时包括数据更新、LVGL render、dirty buffer 复制和 DDR cache clean，CRC 计算在帧计时区间外。headless framebuffer FPS 只按写回 DDR 时间换算。
+
+| 实验归档 | 执行模式 | 像素格式 | .text / .bss B | LVGL 峰值 / 最大碎片 | live / menu 总帧均值 µs | 阶段 CRC32，两次均 3/3 PASS | benchmark.elf SHA-256 |
+|---|---|---|---:|---:|---:|---|---|
+| [C3-1a](build/c3/c3_1a_bm_lvgl_xrgb8888/hardware-results.md) | 裸机 | XRGB8888 | 539,392 / 5,882,364 | 22,928 B / 1% | 46,458 / 57,930 | a34863c4 / 1f06a870 / 4a4b696d | b5e132d3f70df0e687f60b318b7ac24f3b91157771c37fb1958dd83f19a6eed6 |
+| [C3-2a](build/c3/c3_2a_rtos_single_xrgb8888/hardware-results.md) | FreeRTOS 单任务 | XRGB8888 | 548,468 / 6,413,508 | 22,928 B / 1% | 46,641.5 / 58,147.5 | a34863c4 / 1f06a870 / 4a4b696d | 4b2d6efc5129f7d1b9aba7c38de1670e9c5467c4becde92f47376b968349e600 |
+| [C3-3a](build/c3/c3_3a_rtos_acq_xrgb8888/hardware-results.md) | FreeRTOS + 采集 | XRGB8888 | 548,836 / 6,413,508 | 22,928 B / 1% | 49,070 / 61,232.5 | a34863c4 / 1f06a870 / 4a4b696d | e830a17b031ff4c39f2fb7bf3ab374f9c2bfcc8d59a8f32bdc349ba74ee68260 |
+| [C3-1b](build/c3/c3_1b_bm_lvgl_rgb565/hardware-results.md) | 裸机 | RGB565 | 539,392 / 5,325,308 | 22,928 B / 1% | 42,568.5 / 50,892.5 | f6a9eccf / ba3507f6 / 9ce27805 | 8fad38faf87d57c50727b0a30bceec7a91ff831b4b9f33da88336ce8f785ba3d |
+| [C3-2b](build/c3/c3_2b_rtos_single_rgb565/hardware-results.md) | FreeRTOS 单任务 | RGB565 | 548,468 / 5,856,452 | 22,928 B / 1% | 42,684.5 / 51,037.5 | f6a9eccf / ba3507f6 / 9ce27805 | eec3bda5eb638f0a0b489f5fa89bb3c3e360c848c0dd063031eaa63f174e9256 |
+| [C3-3b](build/c3/c3_3b_rtos_acq_rgb565/hardware-results.md) | FreeRTOS + 采集 | RGB565 | 548,836 / 5,856,452 | 22,928 B / 1% | 44,905 / 53,712 | f6a9eccf / ba3507f6 / 9ce27805 | 97aca8bf85073ab3b1c72fa4923e31f4a5bfd715f86eadae391fdaf5a37ca8c7 |
+
+下表的 update、render、copy 和 clean 列为两次运行平均帧均值的再平均。P95、最大时间、最大减最小抖动和 headless FPS 列保留每次实板数据。idle_clock 只有 1 帧清理，其余 11 帧是 LVGL 零 flush。
+
+| 模式 | 格式 | 阶段 | update µs | render µs | copy µs | clean µs | 总帧均值 µs | P95 Run 1 / 2 µs | 最大 Run 1 / 2 µs | max-min 抖动 Run 1 / 2 µs | headless FPS Run 1 / 2 | 60 / 30 FPS 预算内比例 |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 裸机 | XRGB8888 | live_waveform | 5,054.5 | 18,574 | 14,813 | 8,015.5 | 46,458 | 47,022 / 46,885 | 47,022 / 46,885 | 887 / 913 | 21.485 / 21.564 | 0% / 0% |
+| 裸机 | XRGB8888 | menu_interact | 5,181 | 27,209 | 16,298.5 | 9,240.5 | 57,930 | 73,807 / 73,615 | 73,807 / 73,615 | 18,116 / 18,244 | 17.242 / 17.282 | 0% / 0% |
+| 裸机 | XRGB8888 | idle_clock | 2.5 | 28 | 2 | 3 | 37 | 428 / 429 | 428 / 429 | 428 / 429 | 27210.884 / 27210.884 | 100% / 100% |
+| FreeRTOS 单任务 | XRGB8888 | live_waveform | 5,068 | 18,719 | 14,846.5 | 8,005 | 46,641.5 | 47,189 / 47,039 | 47,189 / 47,039 | 989 / 830 | 21.422 / 21.459 | 0% / 0% |
+| FreeRTOS 单任务 | XRGB8888 | menu_interact | 5,185.5 | 27,378.5 | 16,344.5 | 9,235 | 58,147.5 | 73,938 / 73,858 | 73,938 / 73,858 | 18,239 / 18,114 | 17.200 / 17.196 | 0% / 0% |
+| FreeRTOS 单任务 | XRGB8888 | idle_clock | 3 | 28 | 2 | 3 | 37.5 | 430 / 425 | 430 / 425 | 429 / 424 | 26607.539 / 26905.830 | 100% / 100% |
+| FreeRTOS + 采集 | XRGB8888 | live_waveform | 5,315 | 19,740 | 15,618.5 | 8,394.5 | 49,070 | 49,538 / 49,561 | 49,538 / 49,561 | 815 / 972 | 20.366 / 20.393 | 0% / 0% |
+| FreeRTOS + 采集 | XRGB8888 | menu_interact | 5,435.5 | 28,871 | 17,248 | 9,675.5 | 61,232.5 | 77,866 / 77,777 | 77,866 / 77,777 | 19,293 / 19,187 | 16.323 / 16.339 | 0% / 0% |
+| FreeRTOS + 采集 | XRGB8888 | idle_clock | 3 | 28 | 2.5 | 3 | 37.5 | 432 / 429 | 432 / 429 | 431 / 428 | 26666.667 / 26785.714 | 100% / 100% |
+| 裸机 | RGB565 | live_waveform | 5,074 | 25,813 | 6,757 | 4,923.5 | 42,568.5 | 42,611 / 42,603 | 42,611 / 42,603 | 87 / 45 | 23.496 / 23.487 | 0% / 0% |
+| 裸机 | RGB565 | menu_interact | 5,213.5 | 32,939 | 7,112 | 5,627 | 50,892.5 | 59,694 / 59,718 | 59,694 / 59,718 | 10,077 / 10,074 | 19.649 / 19.650 | 0% / 0% |
+| 裸机 | RGB565 | idle_clock | 2 | 27 | 2 | 2 | 33.5 | 387 / 391 | 387 / 391 | 387 / 391 | 30000.000 / 29702.970 | 100% / 100% |
+| FreeRTOS 单任务 | RGB565 | live_waveform | 5,086 | 25,915 | 6,766.5 | 4,913.5 | 42,684.5 | 42,737 / 42,697 | 42,737 / 42,697 | 45 / 73 | 23.412 / 23.443 | 0% / 0% |
+| FreeRTOS 单任务 | RGB565 | menu_interact | 5,210.5 | 33,078.5 | 7,125.5 | 5,618.5 | 51,037.5 | 59,852 / 59,755 | 59,852 / 59,755 | 10,054 / 10,046 | 19.580 / 19.607 | 0% / 0% |
+| FreeRTOS 单任务 | RGB565 | idle_clock | 2 | 27 | 1.5 | 2 | 34 | 383 / 390 | 383 / 390 | 382 / 389 | 29776.675 / 29268.293 | 100% / 100% |
+| FreeRTOS + 采集 | RGB565 | live_waveform | 5,328.5 | 27,267.5 | 7,143 | 5,163.5 | 44,905 | 44,939 / 44,935 | 44,939 / 44,935 | 70 / 88 | 22.269 / 22.269 | 0% / 0% |
+| FreeRTOS + 采集 | RGB565 | menu_interact | 5,461.5 | 34,823 | 7,539.5 | 5,885.5 | 53,712 | 62,924 / 62,981 | 62,924 / 62,981 | 10,537 / 10,620 | 18.621 / 18.615 | 0% / 0% |
+| FreeRTOS + 采集 | RGB565 | idle_clock | 2.5 | 27 | 1.5 | 2 | 34 | 391 / 386 | 391 / 386 | 390 / 385 | 29126.214 / 29629.630 | 100% / 100% |
+
+以下 dirty 像素和 cache line 为各 12 帧阶段累计值，斜杠后为每帧均值。一个 flush callback 对已复制的整个 dirty rectangle 行集合统一 clean，每个 callback 执行一次 Cache Sync。
+
+| 格式 | 阶段 | flush 次数 / 每帧 | dirty pixels / 每帧 | cache lines / 每帧 | 零 flush 帧 |
+|---|---|---:|---:|---:|---:|
+| XRGB8888 | live_waveform | 84 / 7 | 11,059,200 / 921,600 | 1,390,080 / 115,840 | 0 |
+| XRGB8888 | menu_interact | 131 / 10.917 | 12,406,060 / 1,033,838.3 | 1,559,668 / 129,972.333 | 0 |
+| XRGB8888 | idle_clock | 1 / 0.083 | 2,880 / 240 | 384 / 32 | 11 |
+| RGB565 | live_waveform | 84 / 7 | 11,059,200 / 921,600 | 698,880 / 58,240 | 0 |
+| RGB565 | menu_interact | 131 / 10.917 | 12,406,060 / 1,033,838.3 | 784,252 / 65,354.333 | 0 |
+| RGB565 | idle_clock | 1 / 0.083 | 2,880 / 240 | 224 / 18.667 | 11 |
+
+下表保留 FreeRTOS 两次运行的 tick ISR、任务通知、上下文切换、任务栈和 heap 数据。
+
+| 格式 | 模式 | 指标 | 复跑 1 | 复跑 2 |
+|---|---|---|---:|---:|
+| XRGB8888 | FreeRTOS 单任务 | Tick ISR 次数 | 3085 | 3084 |
+| XRGB8888 | FreeRTOS 单任务 | Tick ISR 均值/最大周期 | 303 / 1294 GTC tick | 302 / 1264 GTC tick |
+| XRGB8888 | FreeRTOS 单任务 | Tick ISR 均值/最大耗时 | 0.909 / 3.882 µs | 0.906 / 3.792 µs |
+| XRGB8888 | FreeRTOS 单任务 | 任务通知次数 | 0 | 0 |
+| XRGB8888 | FreeRTOS 单任务 | 任务通知均值/最大周期 | 0 / 0 GTC tick | 0 / 0 GTC tick |
+| XRGB8888 | FreeRTOS 单任务 | 任务通知均值/最大延迟 | 0.000 / 0.000 µs | 0.000 / 0.000 µs |
+| XRGB8888 | FreeRTOS 单任务 | 上下文切换次数 | 36 | 36 |
+| XRGB8888 | FreeRTOS 单任务 | 上下文切换均值/最大周期 | 278 / 480 GTC tick | 277 / 589 GTC tick |
+| XRGB8888 | FreeRTOS 单任务 | 上下文切换均值/最大耗时 | 0.834 / 1.440 µs | 0.831 / 1.767 µs |
+| XRGB8888 | FreeRTOS 单任务 | 渲染任务栈剩余/已用 | 59260 / 6276 B | 59260 / 6276 B |
+| XRGB8888 | FreeRTOS 单任务 | 采集任务栈剩余/已用 | 0 / 0 B | 0 / 0 B |
+| XRGB8888 | FreeRTOS 单任务 | FreeRTOS heap 总量/峰值占用 | 524288 / 65648 B | 524288 / 65648 B |
+| XRGB8888 | FreeRTOS + 采集 | Tick ISR 次数 | 3247 | 3245 |
+| XRGB8888 | FreeRTOS + 采集 | Tick ISR 均值/最大周期 | 390 / 1394 GTC tick | 392 / 1482 GTC tick |
+| XRGB8888 | FreeRTOS + 采集 | Tick ISR 均值/最大耗时 | 1.170 / 4.182 µs | 1.176 / 4.446 µs |
+| XRGB8888 | FreeRTOS + 采集 | 任务通知次数 | 36 | 36 |
+| XRGB8888 | FreeRTOS + 采集 | 任务通知均值/最大周期 | 100778 / 314631 GTC tick | 122422 / 313052 GTC tick |
+| XRGB8888 | FreeRTOS + 采集 | 任务通知均值/最大延迟 | 302.334 / 943.893 µs | 367.266 / 939.156 µs |
+| XRGB8888 | FreeRTOS + 采集 | 上下文切换次数 | 6543 | 6539 |
+| XRGB8888 | FreeRTOS + 采集 | 上下文切换均值/最大周期 | 90 / 638 GTC tick | 89 / 678 GTC tick |
+| XRGB8888 | FreeRTOS + 采集 | 上下文切换均值/最大耗时 | 0.270 / 1.914 µs | 0.267 / 2.034 µs |
+| XRGB8888 | FreeRTOS + 采集 | 渲染任务栈剩余/已用 | 59260 / 6276 B | 58900 / 6636 B |
+| XRGB8888 | FreeRTOS + 采集 | 采集任务栈剩余/已用 | 7740 / 452 B | 7740 / 452 B |
+| XRGB8888 | FreeRTOS + 采集 | FreeRTOS heap 总量/峰值占用 | 524288 / 73944 B | 524288 / 73944 B |
+| RGB565 | FreeRTOS 单任务 | Tick ISR 次数 | 2046 | 2044 |
+| RGB565 | FreeRTOS 单任务 | Tick ISR 均值/最大周期 | 310 / 1161 GTC tick | 313 / 1297 GTC tick |
+| RGB565 | FreeRTOS 单任务 | Tick ISR 均值/最大耗时 | 0.930 / 3.483 µs | 0.939 / 3.891 µs |
+| RGB565 | FreeRTOS 单任务 | 任务通知次数 | 0 | 0 |
+| RGB565 | FreeRTOS 单任务 | 任务通知均值/最大周期 | 0 / 0 GTC tick | 0 / 0 GTC tick |
+| RGB565 | FreeRTOS 单任务 | 任务通知均值/最大延迟 | 0.000 / 0.000 µs | 0.000 / 0.000 µs |
+| RGB565 | FreeRTOS 单任务 | 上下文切换次数 | 36 | 36 |
+| RGB565 | FreeRTOS 单任务 | 上下文切换均值/最大周期 | 267 / 514 GTC tick | 290 / 503 GTC tick |
+| RGB565 | FreeRTOS 单任务 | 上下文切换均值/最大耗时 | 0.801 / 1.542 µs | 0.870 / 1.509 µs |
+| RGB565 | FreeRTOS 单任务 | 渲染任务栈剩余/已用 | 59252 / 6284 B | 59252 / 6284 B |
+| RGB565 | FreeRTOS 单任务 | 采集任务栈剩余/已用 | 0 / 0 B | 0 / 0 B |
+| RGB565 | FreeRTOS 单任务 | FreeRTOS heap 总量/峰值占用 | 524288 / 65648 B | 524288 / 65648 B |
+| RGB565 | FreeRTOS + 采集 | Tick ISR 次数 | 2158 | 2158 |
+| RGB565 | FreeRTOS + 采集 | Tick ISR 均值/最大周期 | 410 / 1390 GTC tick | 411 / 1298 GTC tick |
+| RGB565 | FreeRTOS + 采集 | Tick ISR 均值/最大耗时 | 1.230 / 4.170 µs | 1.233 / 3.894 µs |
+| RGB565 | FreeRTOS + 采集 | 任务通知次数 | 36 | 36 |
+| RGB565 | FreeRTOS + 采集 | 任务通知均值/最大周期 | 104297 / 314673 GTC tick | 112866 / 294696 GTC tick |
+| RGB565 | FreeRTOS + 采集 | 任务通知均值/最大延迟 | 312.891 / 944.019 µs | 338.598 / 884.088 µs |
+| RGB565 | FreeRTOS + 采集 | 上下文切换次数 | 4365 | 4365 |
+| RGB565 | FreeRTOS + 采集 | 上下文切换均值/最大周期 | 92 / 653 GTC tick | 93 / 703 GTC tick |
+| RGB565 | FreeRTOS + 采集 | 上下文切换均值/最大耗时 | 0.276 / 1.959 µs | 0.279 / 2.109 µs |
+| RGB565 | FreeRTOS + 采集 | 渲染任务栈剩余/已用 | 59252 / 6284 B | 59252 / 6284 B |
+| RGB565 | FreeRTOS + 采集 | 采集任务栈剩余/已用 | 7740 / 452 B | 7740 / 452 B |
+| RGB565 | FreeRTOS + 采集 | FreeRTOS heap 总量/峰值占用 | 524288 / 73944 B | 524288 / 73944 B |
+
+每组 LVGL lv_mem_monitor_t 峰值均为 22,928 B，各阶段最大碎片率为 1%。FreeRTOS 单任务 heap_4 峰值为 65,648 B，增加采集任务后为 73,944 B。
+
+| 模式 | 格式 | 阶段 | Run 1 总帧均值 µs | Run 2 总帧均值 µs | Run 2 - Run 1 µs | 变化 |
+|---|---|---|---:|---:|---:|---:|
+| 裸机 | XRGB8888 | live_waveform | 46,543 | 46,373 | -170 | -0.365% |
+| 裸机 | XRGB8888 | menu_interact | 57,997 | 57,863 | -134 | -0.231% |
+| 裸机 | XRGB8888 | idle_clock | 37 | 37 | +0 | +0.000% |
+| FreeRTOS 单任务 | XRGB8888 | live_waveform | 46,682 | 46,601 | -81 | -0.174% |
+| FreeRTOS 单任务 | XRGB8888 | menu_interact | 58,141 | 58,154 | +13 | +0.022% |
+| FreeRTOS 单任务 | XRGB8888 | idle_clock | 38 | 37 | -1 | -2.632% |
+| FreeRTOS + 采集 | XRGB8888 | live_waveform | 49,102 | 49,038 | -64 | -0.130% |
+| FreeRTOS + 采集 | XRGB8888 | menu_interact | 61,263 | 61,202 | -61 | -0.100% |
+| FreeRTOS + 采集 | XRGB8888 | idle_clock | 38 | 37 | -1 | -2.632% |
+| 裸机 | RGB565 | live_waveform | 42,560 | 42,577 | +17 | +0.040% |
+| 裸机 | RGB565 | menu_interact | 50,894 | 50,891 | -3 | -0.006% |
+| 裸机 | RGB565 | idle_clock | 33 | 34 | +1 | +3.030% |
+| FreeRTOS 单任务 | RGB565 | live_waveform | 42,712 | 42,657 | -55 | -0.129% |
+| FreeRTOS 单任务 | RGB565 | menu_interact | 51,073 | 51,002 | -71 | -0.139% |
+| FreeRTOS 单任务 | RGB565 | idle_clock | 34 | 34 | +0 | +0.000% |
+| FreeRTOS + 采集 | RGB565 | live_waveform | 44,905 | 44,905 | +0 | +0.000% |
+| FreeRTOS + 采集 | RGB565 | menu_interact | 53,703 | 53,721 | +18 | +0.034% |
+| FreeRTOS + 采集 | RGB565 | idle_clock | 34 | 34 | +0 | +0.000% |
+
+三种模式的 live 与 menu active 帧均有 0% 达到 16.67 ms 的 60 FPS 预算，也有 0% 达到 33.33 ms 的 30 FPS 预算。idle_clock 阶段唯一的时钟标签更新帧在两项预算内，其他 11 帧没有 dirty area。完整逐帧结果、原始 OCM 回读、teardown 快照和 OpenOCD 日志位于上方六个实验归档。
