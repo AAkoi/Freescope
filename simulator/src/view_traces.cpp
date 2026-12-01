@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <string>
+#include <charconv>
 
 #include "ui_draw.hpp"
 #include "waveform_raster.hpp"
@@ -61,6 +61,11 @@ void ScopeView::prepareTraces(const DiagramGeometry& geometry)
     traceRevision_ = model_.revision();
     traceWaveformRevision_ = model_.waveformRevision();
     traceGeometry_ = geometry;
+
+    if(directWaveformMode_) {
+        traceImages_ = {};
+        return;
+    }
 
     std::size_t offset = 0;
     const double t0 = model_.screenTime(0.0);
@@ -141,23 +146,29 @@ void ScopeView::drawMarkers(lv_layer_t* layer, const lv_area_t& a, std::uint32_t
         if((mask & (1U << ch)) == 0U || !model_.channels()[ch].enabled) {
             continue;
         }
-        int y = std::clamp(divisionToY(a, model_.displayDivisions(ch, 0.0)), a.y1 + 12, a.y2 - 12);
+        int y = std::clamp(divisionToY(a, model_.displayDivisions(ch, 0.0)),
+                           static_cast<int>(a.y1 + 12), static_cast<int>(a.y2 - 12));
         for(std::size_t placed = 0; placed < flagCount; ++placed) {
             if(std::abs(y - flagRows[placed]) < kFlagStep) {
                 y = flagRows[placed] + kFlagStep;
             }
         }
-        y = std::clamp(y, a.y1 + 12, a.y2 - 12);
+        y = std::clamp(y, static_cast<int>(a.y1 + 12), static_cast<int>(a.y2 - 12));
         flagRows[flagCount++] = y;
         drawLine(layer, a.x1, y, a.x2, y, channelColor(ch), 1, LV_OPA_50, 4, 8);
-        drawFlag(layer, a.x1, y, true, "C" + std::to_string(ch + 1), channelColor(ch));
+        char channel_label[16]{'C'};
+        const auto channel_text = std::to_chars(channel_label + 1,
+                                                channel_label + sizeof(channel_label), ch + 1);
+        drawFlag(layer, a.x1, y, true,
+                 std::string_view(channel_label,
+                     static_cast<std::size_t>(channel_text.ptr - channel_label)), channelColor(ch));
     }
 
     const std::size_t source = model_.triggerSource();
     if(source < kChannelCount && (mask & (1U << source)) != 0U) {
         const int y = std::clamp(
             divisionToY(a, model_.displayDivisions(source, model_.triggerLevelVolts())),
-            a.y1 + 12, a.y2 - 12);
+            static_cast<int>(a.y1 + 12), static_cast<int>(a.y2 - 12));
         if(model_.menuOpen() && model_.page() == MenuPage::Trigger) {
             drawLine(layer, a.x1, y, a.x2, y, triggerCyan(), 1, LV_OPA_COVER, 8, 6);
         }
@@ -247,7 +258,11 @@ void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
         for(int x = left + 4; x < right - 4; x += 8) {
             fillRect(layer, x, y, x + 2, y, gridDot());
         }
-        drawText(layer, std::to_string(db), left + 4, y - 11, 40, font(FontSize::Tiny), textDisabled());
+        char level_label[16]{};
+        const auto level_text = std::to_chars(level_label, level_label + sizeof(level_label), db);
+        drawText(layer, std::string_view(level_label,
+                 static_cast<std::size_t>(level_text.ptr - level_label)), left + 4, y - 11,
+                 40, font(FontSize::Tiny), textDisabled());
     }
 
     /* Peak search over the visible bins. */
@@ -309,8 +324,13 @@ void ScopeView::drawDropPreview(lv_layer_t* layer, const DiagramGeometry& g)
     }
     const lv_color_t color = channelColor(static_cast<std::size_t>(std::max(0, dragChannel_)));
     fillRect(layer, dragNow_.x - 40, dragNow_.y - 14, dragNow_.x + 40, dragNow_.y + 14, color, LV_OPA_80);
-    drawText(layer, "C" + std::to_string(dragChannel_ + 1), dragNow_.x - 40, dragNow_.y - 10, 80,
-             font(FontSize::Small, true), hex(0x000000), LV_TEXT_ALIGN_CENTER);
+    char channel_label[16]{'C'};
+    const auto channel_text = std::to_chars(channel_label + 1,
+                                            channel_label + sizeof(channel_label),
+                                            dragChannel_ + 1);
+    drawText(layer, std::string_view(channel_label,
+             static_cast<std::size_t>(channel_text.ptr - channel_label)), dragNow_.x - 40,
+             dragNow_.y - 10, 80, font(FontSize::Small, true), hex(0x000000), LV_TEXT_ALIGN_CENTER);
 }
 
 } // namespace freescope

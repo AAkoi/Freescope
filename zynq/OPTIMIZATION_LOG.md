@@ -66,3 +66,9 @@ FreeRTOS 单任务相对同格式裸机的 active phase 总帧均值如下。增
 本次所有 live 和 menu active 帧均有 0% 达到 16.67 ms 的 60 FPS 预算和 33.33 ms 的 30 FPS 预算。Idle 阶段 11 帧确认零 flush，唯一的时钟更新帧在两项预算内。这些 FPS 是 headless DDR 测量，不是实际面板扫描数据。
 
 像素输出缓冲占用为 XRGB8888 framebuffer 9,331,200 B、RGB565 4,665,600 B；两个 partial draw buffer 合计为 1,105,920 B 和 552,960 B。RGB565 的测量在各调度模式和所有阶段中都具有更短总帧耗时，并减少一半 framebuffer 和 draw buffer DDR 容量。建议将 RGB565 作为本项目的优先评估格式，LT9211C 输出前保留格式适配和 dirty update，并对实际显示时序与扫描独立测量。
+
+# C4 waveform path
+
+C4c compiles the ARM workload with `FREESCOPE_CACHE_MODE=2` and both references with floating-point contraction disabled. LVGL uses integer glyph advances and baseline offsets from the baked Barlow faces. The live path scans active pane columns, records vertical spans once per column and submits one batched cache clean per frame. The first 11 idle frames reuse the previous image. The last frame updates only the clock, while the FreeRTOS acquisition task finishes after 24 captures.
+
+C4-2 measured 9.081 ms mean live frame time in both runs. C4-3 measured 4.397 and 4.392 ms. All three fast-path variants showed zero live LVGL flushes and background copies. C4-4 re-arms Auto acquisition after forced warm-up so its 24 timed captures reach the renderer. The lossless RLE readback moved 404,788 bytes in 5.125 s for the 4,665,600-byte framebuffer. [C4c timings and verification](BENCHMARK.md#c4c-real-scopemodel-workload-on-zynq-7020)

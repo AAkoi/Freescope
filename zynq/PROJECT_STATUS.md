@@ -34,3 +34,7 @@ JTAG TAP 扫描可见，但启动模式寄存器在一次 DAP 正常读取时为
 ## 工具链
 
 Vitis/Vivado 2022.2，ARM GCC 11.2.0，OpenOCD 0.12.0+dev，CMake 3.29.3，Ninja 1.12.1，Python 3.11.9/Pillow 10.4.0。ELF SHA-256 和构建参数见 `build/arm/build-manifest.json`。
+
+# C4 status
+
+All five C4c ARM and Host targets built. Ten volatile Zynq-7020 runs completed both breakpoints with 30/30 phase CRC matches and zero steady-state allocations. The prebuilt quad and single fast paths reached 110.12 and 227.43–227.69 headless DDR FPS. The physical quad framebuffer matched the Host byte for byte. The SCU enable bit cleared at teardown, with raw readback `0x2` against the requested `0x0`. [C4c results](BENCHMARK.md#c4c-real-scopemodel-workload-on-zynq-7020)

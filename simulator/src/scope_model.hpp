@@ -4,6 +4,7 @@
 #include "scope_limits.hpp"
 
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <string_view>
 
@@ -102,6 +103,26 @@ struct MeasurementValues {
     double meanVolts;
 };
 
+/* Borrowed full-rate capture data. The samples use the simulator's Q8.8 ADC-code
+   format and remain owned by the acquisition ring until the next ingest call. */
+struct ExternalCaptureChannelView {
+    const std::int16_t* samples = nullptr;
+    const std::int16_t* maximumSamples = nullptr;
+    std::size_t sampleCount = 0;
+    std::int64_t firstSample = 0;
+    double sampleRateHz = 0.0;
+    double voltsPerCode = 0.0;
+    double offsetVolts = 0.0;
+    MeasurementValues measurements{};
+};
+
+struct ExternalCaptureView {
+    std::array<ExternalCaptureChannelView, kChannelCount> channels{};
+    std::size_t channelCount = 0;
+    double triggerTimeSeconds = 0.0;
+    std::uint64_t revision = 0;
+};
+
 enum class UiAction {
     RunStop, AutoSetup, Single, Force,
     SelectChannel, ToggleChannel, SelectPage, SelectSection, ToggleMenu, CloseMenu,
@@ -173,14 +194,24 @@ public:
     bool menuOpen() const;
     /* Bumped on every user-visible state change (not by the clock or live animation). */
     std::uint64_t revision() const { return revision_; }
+    std::uint64_t statusHeaderRevision() const { return statusHeaderRevision_; }
     /* Bumped whenever a new waveform frame may have been produced. */
     std::uint64_t waveformRevision() const { return waveformRevision_; }
+    const ExternalCaptureView* externalCapture() const
+    {
+        return externalCaptureActive_ ? &externalCapture_ : nullptr;
+    }
     const ResultTableState& resultTable() const;
     const ZoomState& zoomState() const;
     bool fftMagnitudes(double* bins, std::size_t capacity, SpectrumAxis& axis) const;
 
     void dispatch(UiAction action, int index = 0, int direction = 0);
     void advance(double elapsedSeconds);
+    void setFixedClock(int year, int month, int day, int hour, int minute, int second);
+    void advanceFixedClockSeconds(std::uint32_t seconds);
+    void clearFixedClock();
+    bool setChannelVoltsPerDivision(std::size_t channel, double voltsPerDivision);
+    bool setTimebaseSecondsPerDivision(double secondsPerDivision);
     void dropChannel(std::size_t ch, std::size_t targetDiagram, DropZone zone);
     void setChannelOffsetDivisions(std::size_t ch, double divisions);
     void setCursorFraction(int which, double fraction);
@@ -204,6 +235,8 @@ public:
                    CsvSink sink, void* context) const;
     std::size_t saveSettings(std::uint8_t* buffer, std::size_t capacity) const;
     bool loadSettings(const std::uint8_t* buffer, std::size_t size);
+    bool ingestExternalCapture(const ExternalCaptureView& capture);
+    void clearExternalCapture();
 
 private:
     enum class AnalysisKind { Measurement, Cursors, Spectrum, DiagramSet, Math, ConfiguredMeasurement };
@@ -327,6 +360,14 @@ private:
     bool menuOpen_ = false;
     std::uint64_t revision_ = 1;
     std::uint64_t waveformRevision_ = 1;
+    std::uint64_t statusHeaderRevision_ = 1;
+    bool fixedClockEnabled_ = false;
+    int fixedYear_ = 2026;
+    int fixedMonth_ = 1;
+    int fixedDay_ = 1;
+    std::uint32_t fixedSecondsOfDay_ = 0;
+    ExternalCaptureView externalCapture_{};
+    bool externalCaptureActive_ = false;
     int section_ = 0;
     int activeTile_ = 0;
     TriggerState triggerState_ = TriggerState::Auto;

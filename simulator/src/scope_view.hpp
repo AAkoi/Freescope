@@ -41,6 +41,9 @@ public:
     void setDiagramSetIndex(int index);
     void knobTurn(int steps);
     void countDrawTasks(std::uint64_t& counter);
+    void setDirectWaveformMode(bool enabled);
+    void invalidateDiagram();
+    DiagramGeometry diagramGeometry() const;
 
 private:
     enum DragKind { DragNone, DragSplitX, DragSplitY, DragPan, DragChannelCard,
@@ -124,6 +127,7 @@ private:
     DiagramGeometry traceGeometry_{};
     std::uint64_t traceRevision_ = 0;
     std::uint64_t traceWaveformRevision_ = 0;
+    std::uint64_t statusHeaderRevision_ = 0;
 
     double verticalSplit_ = 0.5;
     double horizontalSplit_ = 0.5;
@@ -138,6 +142,7 @@ private:
     std::uint32_t clockTick_ = 0;
     std::array<int, 4> pressed_{{-1, -1, -1, -1}};
     bool wasDragging_ = false;
+    bool directWaveformMode_ = false;
     bool statisticsTab_ = false;
     bool infoOpen_ = false;
     bool keyboardOpen_ = false;

@@ -72,3 +72,9 @@ FreeRTOS 在写入结果和完成 L1/L2 clean 后停止 Private Timer、关闭 G
 C3 构建清单保存 ELF 的 `main` 符号地址。`run_c3.py` 在 volatile image 下载后于该地址设置硬件断点，确认启动代码已完成 `.bss` 清零后再恢复执行。这样入口定位随各格式/模型的 ELF 符号地址变化，不需要改动 benchmark image 或依赖固定 PC。Benchmark 的 Breakpoint 1 (`bkpt #0`) 与 teardown Breakpoint 2 (`bkpt #1`) 继续独立检查。
 
 六组实板实验分别覆盖 Bare Metal、FreeRTOS 单渲染任务、FreeRTOS 加 1 kHz acquisition task，以及 XRGB8888/RGB565。每组连续运行两次，三个阶段 CRC 均 3/3 PASS。`lv_mem_monitor_t` 峰值为 22,928 B，最大碎片率为 1%。各格式的 phase timing、RTOS 周期、栈/heap 使用、复跑差、`.text`、`.bss` 和 ELF SHA-256 见 [C3 结果表](BENCHMARK.md#c3-lvgl-实板结果)。所有 active phase 均未达到 30 FPS 的 headless DDR 帧预算，idle phase 则确认 11 帧无 flush。上述 FPS 不表示物理面板扫描速率。
+
+# C4 real ScopeModel workload
+
+C4 reuses the simulator `ScopeModel` and `ScopeView` with a 2160 × 1080 RGB565 LVGL display. The direct variants draw the waveform into PS DDR with a native RGB565 envelope renderer. Captures come from the HMCAD1511 `dsp::SignalPipeline` simulation and use prebuilt quad or single ADC records. C4-4 runs acquisition and UI tasks under FreeRTOS. The framebuffer resides at `0x10000000`; the result block and cache teardown snapshot reside in OCM. The runner is restricted to volatile PS RAM and checks boot mode before download.
+
+C4c enables MMU, L1 and L2 in the C4 target and shares a fixed benchmark clock and baked Barlow A8 font between Host and ARM. Quad mode shows four 250 MS/s channels at 200 mV/div and 1 µs/div. Single mode shows one 1 GS/s channel at 200 mV/div and 200 ns/div. In steady state the direct renderer restores previously drawn spans and cleans the changed RGB565 ranges. The idle phase retains the last capture and updates a 130 × 84 clock rectangle on its final frame. The encoder writes the verified RGB565 frame to the reserved RLE buffer at `0x11000000` after the timed phases.

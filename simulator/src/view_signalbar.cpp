@@ -124,8 +124,10 @@ void ScopeView::onSignalInput(lv_event_code_t code, const lv_point_t& p)
             dropPane_ = paneAt(g, p);
             if(dropPane_ >= 0) {
                 const lv_area_t& a = g.areas[static_cast<std::size_t>(dropPane_)];
-                const double fx = static_cast<double>(p.x - a.x1) / std::max(1, a.x2 - a.x1);
-                const double fy = static_cast<double>(p.y - a.y1) / std::max(1, a.y2 - a.y1);
+                const double fx = static_cast<double>(p.x - a.x1) /
+                                  std::max(1, static_cast<int>(a.x2 - a.x1));
+                const double fy = static_cast<double>(p.y - a.y1) /
+                                  std::max(1, static_cast<int>(a.y2 - a.y1));
                 const double edge = std::min({fx, 1.0 - fx, fy, 1.0 - fy});
                 dropZone_ = DropZone::Overlay;
                 if(edge < 0.28) {

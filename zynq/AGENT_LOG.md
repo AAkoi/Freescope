@@ -82,6 +82,20 @@
   - RGB565 `live / menu`：裸机 `42.569 / 50.893 ms` → FreeRTOS 单任务 `42.685 / 51.038 ms`（`+0.27%–0.29%`）→ FreeRTOS + 1 kHz 采集 `44.905 / 53.712 ms`（`+5.20%–5.24%`）。
   - `idle_clock` 全部模式保持 11/12 帧零 flush；LVGL 峰值内存 `22,928 B`（碎片率 `≤1%`）；FreeRTOS 1 kHz tick ISR 均值 `0.91–1.23 µs`，上下文切换均值 `0.27–0.87 µs`。验收通过并提交。
 
+### C4（2026-12-01）
+
+- 正式将模拟器真实 `ScopeModel` + `ScopeView` 与 `dsp/`（`Hmcad1511Model` + `SignalPipeline` + `AcquisitionEngine` 满 1 GSPS 聚合采样率）移植到 Zynq-7020（FreeRTOS 10.x + LVGL 9.3 + RGB565 `2160×1080`）。
+- 排障并修复 5 项关键问题：补齐 `FREESCOPE_CACHE_MODE=2` 启用 MMU+L1+L2+SCU、修正静态烘焙 Barlow 字体的整像素 `adv_w` 与 `-bottom` 基线 `ofs_y` 并补全 `µ`/`Ω`/`Δ`/`−`/`×` 等符号、为 `ScopeModel` 增加可选确定性时钟与 `-ffp-contract=off` 及显式帧缓冲清零以实现 Host/ARM 逐比特对齐、优化 Quad（4×250 MSPS）/Single（1×1 GSPS）真机信号档位与脏区跨度渲染器及 `idle_clock` 零刷新、并新增无损 RGB565 RLE + 原生 MPSSE AHB-AP 帧缓冲高速回读（`404,788 B`，`5.125 s`）。
+- 独立脚本逐一核验 `build/c4/` 全部 5 组归档（`c4_0`–`c4_4`，共 10 次连续实板运行）：5/5 `c4_firmware.elf` / `c4_firmware.bin` / `ps_init.elf` / `host-reference.bin` SHA-256 与 `build-manifest.json` 完全一致；10/10 实板运行均为 `magic=0x344c5643`、`status=1`、`30/30` 阶段 Host CRC32 PASS、稳态堆分配 `0`、`GIC/Timer` 全部停止；BP1 快照全部确认 MMU/L1/BP/L2/SCU 使能（`sctlr=0x08c5187d`、`l2=0x1`、`scu=0x3`），BP2 快照全部确认 MMU/L1/L2 与 SCU enable bit 清零（`sctlr=0x08c50078`、`l2=0x0`、`scu=0x2` 保留 `ps7_init` DDR 地址过滤位）。
+- 独立逐字节校验 `c4_2_hw_framebuffer.bin`（解码 `4,665,600 B`，CRC32 `0x59f83c39`，SHA-256 `f0ca7bb3...`）与 `host-reference.bin` 完全一致，并双图目视核验 `c4_2_hw_framebuffer.png` 与 `c4_2_host_ref.png` 排版、图标、字体、4 通道波形与 6 px 分组黑缝全部无误。
+- 核心实板成绩（2160×1080 RGB565 headless DDR FPS，Run 1 / Run 2）：
+  - `C4-0`（LVGL PARTIAL，Quad 1 GSPS）：`live` `125.596 / 125.595 ms`（`7.96 / 7.96 FPS`），`menu` `144.352 / 144.328 ms`（`6.93 / 6.93 FPS`），FreeRTOS 峰值堆 `7.91 MiB`。
+  - `C4-1`（LVGL DIRECT + 原生 RGB565 波形全重绘，Quad 1 GSPS）：`live` `50.458 / 50.507 ms`（`19.82 / 19.80 FPS`，`2.49×`），`menu` `60.675 / 60.724 ms`（`16.48 / 16.47 FPS`），峰值堆降至 `138 KiB`。
+  - `C4-2`（Direct Dirty-Span Fast-Path，Quad 4×250 MSPS = 1 GSPS）：`live` **`9.081 / 9.081 ms`**（p95 `9.109 / 9.120 ms`，**`110.12 / 110.12 FPS`**，`13.83×`，100% ≤ 16.67 ms，0 LVGL flush，0 背景拷贝），`menu` `32.389 / 32.370 ms`（`30.87 / 30.89 FPS`），`idle` `45 µs`（1 次 `130×84` 时钟 flush）。
+  - `C4-3`（Direct Dirty-Span Fast-Path，Single 1×1 GSPS 全宽 2160 px）：`live` **`4.397 / 4.392 ms`**（p95 `4.435 / 4.438 ms`，**`227.43 / 227.69 FPS`**，`28.6×`，100% ≤ 16.67 ms），`menu` `25.206 / 25.212 ms`（`39.67 / 39.66 FPS`），`idle` `44 µs`。
+  - `C4-4`（Regime B，同核 FreeRTOS 高优先级实时 `dsp::SignalPipeline` + UI 渲染，Quad 1 GSPS）：渲染循环 `live` **`9.098 / 9.094 ms`**（**`109.91 / 109.96 FPS`**，100% ≤ 16.67 ms），单帧软件 ADC 仿真耗时 `63.206 / 63.339 ms`（独立统计），峰值堆 `171 KiB`。
+- 零回归核验：严格编译 `model_tests` 与 `render_tests` 零告警全通过（`sizeof(ScopeModel) = 63,224 B` Host / `55,064 B` ARM），`check_core_purity.py --strict` 0 违规，`ninja -C simulator/build-pc2` 干净，`zynq/scripts/build.ps1` 20/20 CRC PASS，未触碰 `dsp/` 及平行 N1 网口文件。验收通过并提交。
+
 ## 管理侧已核实的事实
 
 - 版本管理：`G:\Freescope` 已初始化 git，作者和提交者为用户本人身份（取自 `G:\freesdr\freesdr-fw` 的本地配置），提交信息不含 AI 名称或协作者行。外部私有仓库 `AAkoi/Freescope`（visibility=private）已创建，基线提交已推送。

@@ -1,9 +1,39 @@
 #include "ui_draw.hpp"
 
 #include <algorithm>
-#include <string>
+#include <array>
+#include <cstdint>
 
 namespace freescope::ui {
+namespace {
+
+constexpr std::string_view kOhmSign = "\xE2\x84\xA6";
+constexpr std::string_view kOmega = "\xCE\xA9";
+
+void normalizedLabelText(std::string_view text, std::array<char, 512>& storage,
+                         const char*& output, std::size_t& output_length)
+{
+    output = text.data();
+    output_length = text.size();
+    if(text.find(kOhmSign) == std::string_view::npos || text.size() > storage.size()) {
+        return;
+    }
+    std::size_t input = 0;
+    output_length = 0;
+    while(input < text.size()) {
+        if(text.substr(input, kOhmSign.size()) == kOhmSign) {
+            storage[output_length++] = kOmega[0];
+            storage[output_length++] = kOmega[1];
+            input += kOhmSign.size();
+        }
+        else {
+            storage[output_length++] = text[input++];
+        }
+    }
+    output = storage.data();
+}
+
+} // namespace
 
 void drawLine(lv_layer_t* layer, int x1, int y1, int x2, int y2, lv_color_t color,
               int width, lv_opa_t opacity, int dash, int gap)
@@ -69,18 +99,6 @@ void fillTriangle(lv_layer_t* layer, int x1, int y1, int x2, int y2, int x3, int
     lv_draw_triangle(layer, &dsc);
 }
 
-/* Replace U+2126 with U+03A9, which the UI face contains. */
-static std::string normalizeText(std::string_view text)
-{
-    constexpr std::string_view ohmSign = "\xE2\x84\xA6";
-    std::string out(text);
-    std::size_t pos = 0;
-    while((pos = out.find(ohmSign, pos)) != std::string::npos) {
-        out.replace(pos, ohmSign.size(), "\xCE\xA9");
-    }
-    return out;
-}
-
 void drawText(lv_layer_t* layer, std::string_view text, int x, int y, int width,
               const lv_font_t* font, lv_color_t color, lv_text_align_t align)
 {
@@ -94,10 +112,14 @@ void drawText(lv_layer_t* layer, std::string_view text, int x, int y, int width,
     dsc.color = color;
     dsc.align = align;
     dsc.opa = LV_OPA_COVER;
-    const std::string normalized = normalizeText(text);
-    dsc.text = normalized.c_str();
+    std::array<char, 512> normalized{};
+    const char* label_text = nullptr;
+    std::size_t label_length = 0;
+    normalizedLabelText(text, normalized, label_text, label_length);
+    dsc.text = label_text;
+    dsc.text_length = static_cast<std::uint32_t>(label_length);
     dsc.text_local = 1;
-    const int lines = 1 + static_cast<int>(std::count(normalized.begin(), normalized.end(), '\n'));
+    const int lines = 1 + static_cast<int>(std::count(text.begin(), text.end(), '\n'));
     const int left = px(x);
     const int top = px(y);
     lv_area_t area{left, top, std::max(left, px(x + width) - 1),
@@ -107,10 +129,11 @@ void drawText(lv_layer_t* layer, std::string_view text, int x, int y, int width,
 
 int textWidth(std::string_view text, const lv_font_t* font)
 {
-    const std::string normalized = normalizeText(text);
-    return unpx(lv_text_get_width(normalized.c_str(),
-                                              static_cast<uint32_t>(normalized.size()),
-                                              font, 0));
+    std::array<char, 512> normalized{};
+    const char* label_text = nullptr;
+    std::size_t label_length = 0;
+    normalizedLabelText(text, normalized, label_text, label_length);
+    return unpx(lv_text_get_width(label_text, static_cast<uint32_t>(label_length), font, 0));
 }
 
 } // namespace freescope::ui

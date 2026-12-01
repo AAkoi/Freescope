@@ -266,7 +266,8 @@ void ScopeView::drawDiagramPane(lv_layer_t* layer, const DiagramGeometry& g, int
             const auto time = format::time(model_.zoomScreenTime(fraction));
             const int tickX = z.x1 + tick * zw / 10;
             drawLine(layer, tickX, z.y2 - 31, tickX, z.y2 - 26, gridAxis(), 1);
-            const int labelX = std::clamp(tickX - 52, z.x1, z.x2 - 103);
+            const int labelX = std::clamp(tickX - 52, static_cast<int>(z.x1),
+                                          static_cast<int>(z.x2 - 103));
             drawText(layer, time, labelX, z.y2 - 25, 104, font(FontSize::Tiny), textSecondary(),
                      LV_TEXT_ALIGN_CENTER);
         }

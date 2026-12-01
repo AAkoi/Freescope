@@ -286,3 +286,23 @@ python .\scripts\parse_results.py .\build\hardware-run\run-1\results.bin .\BENCH
 | FreeRTOS + 采集 | RGB565 | idle_clock | 34 | 34 | +0 | +0.000% |
 
 三种模式的 live 与 menu active 帧均有 0% 达到 16.67 ms 的 60 FPS 预算，也有 0% 达到 33.33 ms 的 30 FPS 预算。idle_clock 阶段唯一的时钟标签更新帧在两项预算内，其他 11 帧没有 dirty area。完整逐帧结果、原始 OCM 回读、teardown 快照和 OpenOCD 日志位于上方六个实验归档。
+
+# C4c real ScopeModel workload on Zynq-7020
+
+All five C4c variants built for ARM. The ten volatile PS DDR runs recorded `BOOT_MODE=0x00000000`, reached both breakpoints and matched all 30 Host phase CRC32 values. Every Host and board phase reported zero steady-state allocations.
+
+| Live waveform variant | Run 1 mean / p95 ms | Run 2 mean / p95 ms | Headless DDR FPS 1 / 2 | ≤16.67 ms 1 / 2 | ≤33.33 ms 1 / 2 | Phase CRCs 1 / 2 |
+|---|---:|---:|---:|---:|---:|---:|
+| [C4-0 partial quad](build/c4/c4_0_scope_partial_quad/verified/hardware-results.md) | 125.596 / 125.835 | 125.595 / 125.797 | 7.96 / 7.96 | 0% / 0% | 0% / 0% | 3/3 / 3/3 |
+| [C4-1 direct quad](build/c4/c4_1_scope_direct_quad/verified/hardware-results.md) | 50.458 / 50.591 | 50.507 / 50.636 | 19.82 / 19.80 | 0% / 0% | 0% / 0% | 3/3 / 3/3 |
+| [C4-2 fast-path quad](build/c4/c4_2_scope_fastpath_quad_1gsps/verified/hardware-results.md) | 9.081 / 9.109 | 9.081 / 9.120 | 110.12 / 110.12 | 100% / 100% | 100% / 100% | 3/3 / 3/3 |
+| [C4-3 fast-path single](build/c4/c4_3_scope_fastpath_single_1gsps/verified/hardware-results.md) | 4.397 / 4.435 | 4.392 / 4.438 | 227.43 / 227.69 | 100% / 100% | 100% / 100% | 3/3 / 3/3 |
+| [C4-4 fast-path live ADC quad](build/c4/c4_4_scope_fastpath_live_adc_quad/verified/hardware-results.md) | 9.098 / 9.291 | 9.094 / 9.279 | 109.91 / 109.96 | 100% / 100% | 100% / 100% | 3/3 / 3/3 |
+
+C4-2, C4-3 and C4-4 recorded zero live LVGL flushes, zero live background copies and 12 waveform updates per run. Menu means for those variants ranged from 25.206 to 32.398 ms, with seven of 12 frames meeting both frame budgets in each run. Across all variants, idle averaged 44–49 µs with one 10,920-pixel clock flush and zero waveform updates. C4-4 reported separately timed ADC simulation means of 63.206 and 63.339 ms per live capture. Its headless DDR FPS uses the render-loop frame time.
+
+All Breakpoint 1 snapshots recorded SCTLR `0x08c5187d`, SCU `0x3` and L2 `0x1`. At Breakpoint 2, SCTLR `0x08c50078` confirmed that MMU, L1 and branch prediction were disabled. L2 read `0x0` and the SCU enable bit cleared. The raw SCU register remained `0x2`, so the requested exact-zero readback was unmet.
+
+Native AHB-AP streamed the 404,788-byte C4-2 RLE dump, including its 16-byte header, in 5.125 s. It decoded to 4,665,600 bytes and matched the Host framebuffer byte for byte at CRC32 `0x59f83c39`. The PNG files also matched byte for byte. [Hardware PNG](build/c4/c4_2_hw_framebuffer.png) · [Host PNG](build/c4/c4_2_host_ref.png) · [RLE verification](build/c4/c4_2_scope_fastpath_quad_1gsps/verified/run-1/framebuffer-verification.txt)
+
+Regression checks passed for the simulator strict model and render builds, both test binaries, core purity with zero violations, `ninja -C simulator/build-pc2`, and the baseline `build.ps1` with 20 Host CRC rows. The strict Host model reported 63,224 bytes and the C4-2 ARM model reported 55,064 bytes.

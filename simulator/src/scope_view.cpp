@@ -71,7 +71,16 @@ lv_obj_t* ScopeView::createSurface(int x, int y, int w, int h, lv_event_cb_t dra
 
 void ScopeView::build()
 {
-    tracePixels_.resize(static_cast<std::size_t>(px(kScreenW)) * (px(kSignalBarY) - px(kDiagramY)));
+    toolbarHits_.reserve(16);
+    diagramHits_.reserve(kDiagramSetCapacity * 4 + kNotificationCapacity * 2 + 8);
+    signalHits_.reserve(kTraceCount + kChannelCount + kActivatorCapacity + 1);
+    navHits_.reserve(kNavItemCapacity + 2);
+    dialogHits_.reserve(kDialogTileCapacity * 3 + kDialogSectionCapacity +
+                        kChannelCount + 1);
+    if(!directWaveformMode_) {
+        tracePixels_.resize(static_cast<std::size_t>(px(kScreenW)) *
+                            (px(kSignalBarY) - px(kDiagramY)));
+    }
     lv_obj_t* screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, hex(0x000000), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, LV_PART_MAIN);
@@ -129,17 +138,24 @@ void ScopeView::refresh()
 {
     const auto revision = model_.revision();
     const auto waveform = model_.waveformRevision();
+    const auto statusHeaderRevision = model_.statusHeaderRevision();
     const bool stateChanged = revision != revision_;
+    const bool statusChanged = statusHeaderRevision != statusHeaderRevision_;
     const bool dragging = drag_ != DragNone;
     const auto now = lv_tick_get();
     const bool clockChanged = now - clockTick_ >= 1000U;
     if(clockChanged) {
         clockTick_ = now;
     }
-    if(stateChanged || clockChanged) {
+    if(stateChanged) {
         lv_obj_invalidate(status_);
     }
-    if(stateChanged || waveform != waveformRevision_ || dragging || wasDragging_) {
+    else if(statusChanged || clockChanged) {
+        const auto clock = ui::pixelArea(kStatusX + 930, 0, kStatusX + 1059, kToolbarH - 1);
+        lv_obj_invalidate_area(status_, &clock);
+    }
+    if(stateChanged || (!directWaveformMode_ && waveform != waveformRevision_) ||
+       dragging || wasDragging_) {
         lv_obj_invalidate(diagram_);
     }
     if(stateChanged && keyboardOpen_) lv_obj_invalidate(keyboard_);
@@ -156,7 +172,30 @@ void ScopeView::refresh()
     pressed_ = pressed;
     wasDragging_ = dragging;
     revision_ = revision;
+    statusHeaderRevision_ = statusHeaderRevision;
     waveformRevision_ = waveform;
+}
+
+void ScopeView::setDirectWaveformMode(bool enabled)
+{
+    if(directWaveformMode_ == enabled) {
+        return;
+    }
+    directWaveformMode_ = enabled;
+    traceRevision_ = 0;
+    if(diagram_ != nullptr) {
+        lv_obj_invalidate(diagram_);
+    }
+}
+
+void ScopeView::invalidateDiagram()
+{
+    lv_obj_invalidate(diagram_);
+}
+
+DiagramGeometry ScopeView::diagramGeometry() const
+{
+    return computeGeometry();
 }
 
 void ScopeView::refreshTimer(lv_timer_t* timer)

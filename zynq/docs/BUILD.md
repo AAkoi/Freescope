@@ -82,3 +82,21 @@ python -B .\scripts\run_c3.py --archive .\build\c3\c3_1a_bm_lvgl_xrgb8888 --repe
 `-Model` 可设为 `BareMetal`、`FreeRTOSSingle` 或 `FreeRTOSAcq`。`-PixelFormat` 可设为 `XRGB8888` 或 `RGB565`。C3 使用相同的 2160 × 64 双 draw buffer 行数，格式对应的字节数、LVGL CRC、`.text`、`.bss` 和 ELF SHA-256 写入归档清单。结果中的 FPS 是 headless framebuffer 到 DDR 的时间换算，不代表物理显示刷新率。FreeRTOS+C3 采集模式以单核高优先级任务模拟 1 kHz 负载，不代表 PL 或第二个 Cortex-A9 核的实测吞吐。
 
 六组 C3 实板结果已完成双跑，逐阶段数据、FreeRTOS 调度开销、内存、复跑差及 ELF 哈希见 [BENCHMARK.md 的 C3 结果](../BENCHMARK.md#c3-lvgl-实板结果)。C1/C2 默认构建仍通过 `scripts/build.ps1`，`host_ref` 两种格式合计 20/20 CRC PASS。
+
+# C4 real waveform build and run
+
+Build one C4 variant and generate its host framebuffer reference with:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_c4.ps1 -ExperimentName c4_2_scope_fastpath_quad_1gsps
+```
+
+Run all five C4 variants twice from volatile PS DDR with:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\run_c4.ps1 -Repeats 2 -DumpC4_2Framebuffer
+```
+
+Use Windows CMake, MinGW and Ninja for the Host build. The ARM build uses Vitis 2022.2. The runner checks `BOOT_MODE 0xF800025C`, compares all three phase CRCs, reads a known non-black pixel through AHB-AP and checks both breakpoint snapshots. Pass `-PsInitialized` only when reusing an initialized PS DDR session. Per-run binaries, snapshots, logs and the two-repeat report are archived under `build/c4/<experiment>/verified/`.
+
+`-DumpC4_2Framebuffer` uses native AHB-AP streaming at Breakpoint 1. It reads the 16-byte header at `0x11000000` and then the RLE payload. After CRC and byte-for-byte verification it writes `build/c4/c4_2_hw_framebuffer.bin`, `build/c4/c4_2_hw_framebuffer.png` and `build/c4/c4_2_host_ref.png`. [C4c hardware evidence](../BENCHMARK.md#c4c-real-scopemodel-workload-on-zynq-7020)

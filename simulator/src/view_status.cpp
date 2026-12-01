@@ -1,6 +1,6 @@
 #include "scope_view.hpp"
 
-#include <string>
+#include <charconv>
 
 #include "ui_draw.hpp"
 
@@ -72,8 +72,12 @@ void ScopeView::drawStatus(lv_layer_t* layer)
     drawCell(layer, x, 330, "Trigger");
     const lv_color_t chip = channelColor(s.triggerChannel);
     fillRect(layer, x + 10, kRow1 + 1, x + 38, kRow1 + 21, chip);
-    drawText(layer, "C" + std::to_string(s.triggerChannel + 1), x + 10, kRow1 + 2, 29, tiny,
-             hex(0x000000), LV_TEXT_ALIGN_CENTER);
+    char channel_label[16]{'C'};
+    const auto channel_text = std::to_chars(channel_label + 1, channel_label + sizeof(channel_label),
+                                            s.triggerChannel + 1);
+    drawText(layer, std::string_view(channel_label,
+             static_cast<std::size_t>(channel_text.ptr - channel_label)), x + 10, kRow1 + 2,
+             29, tiny, hex(0x000000), LV_TEXT_ALIGN_CENTER);
     drawText(layer, s.triggerType, x + 52, kRow1, 70, value, ink);
     drawText(layer, s.triggerLevel, x + 130, kRow1, 90, value, ink, LV_TEXT_ALIGN_RIGHT);
     drawText(layer, s.triggerMode, x + 236, kRow1, 84, value, ink, LV_TEXT_ALIGN_RIGHT);
@@ -89,7 +93,7 @@ void ScopeView::drawStatus(lv_layer_t* layer)
 
     /* Acquisition */
     drawCell(layer, x, 330, "Acquisition");
-    drawText(layer, s.sampleRate, x + 14, kRow1, 150, value, ink);
+    drawText(layer, s.sampleRate, x + 14, kRow1, 175, value, ink);
     drawText(layer, s.acquisitionMode, x + 180, kRow1, 136, value, ink, LV_TEXT_ALIGN_RIGHT);
     drawText(layer, s.recordLength, x + 14, kRow2, 150, value, ink);
     drawText(layer, s.history, x + 180, kRow2, 136, value, ink, LV_TEXT_ALIGN_RIGHT);
@@ -104,8 +108,12 @@ void ScopeView::drawStatus(lv_layer_t* layer)
         const lv_color_t badgeInk = s.notificationSeverity == NotificationSeverity::Warning ?
             hex(0x000000) : textPrimary();
         fillRect(layer, x + 58, kRow1 + 2, x + 82, kRow1 + 22, badge);
-        drawText(layer, std::to_string(s.notificationCount), x + 58, kRow1 + 2, 25, tiny, badgeInk,
-                 LV_TEXT_ALIGN_CENTER);
+        char count_label[16]{};
+        const auto count_text = std::to_chars(count_label, count_label + sizeof(count_label),
+                                              s.notificationCount);
+        drawText(layer, std::string_view(count_label,
+                 static_cast<std::size_t>(count_text.ptr - count_label)), x + 58, kRow1 + 2,
+                 25, tiny, badgeInk, LV_TEXT_ALIGN_CENTER);
     }
     x += 100;
 

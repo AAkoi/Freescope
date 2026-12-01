@@ -2,9 +2,9 @@
 
 namespace freescope::ui {
 
-void drawIcon(lv_layer_t* layer, Icon icon, int cx, int cy, lv_color_t color, double scale)
+void drawIcon(lv_layer_t* layer, Icon icon, int cx, int cy, lv_color_t color, double icon_scale)
 {
-    const Pen pen{layer, cx, cy, color, scale, scale < 0.9 ? 2 : 3};
+    const Pen pen{layer, cx, cy, color, icon_scale, icon_scale < 0.9 ? 2 : 3};
     switch(icon) {
         case Icon::Undo:
             pen.poly({{12, 10}, {12, 2}, {7, -4}, {-2, -6}, {-9, -6}});

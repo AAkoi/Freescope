@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <ctime>
 #include <limits>
 #include <tuple>
@@ -348,6 +349,21 @@ double ScopeModel::sampleAnalogVoltage(std::size_t ch, double t) const
     if(ch >= kChannelCount || !std::isfinite(t)) {
         return 0.0;
     }
+    if(externalCaptureActive_ && ch < externalCapture_.channelCount) {
+        const auto& capture = externalCapture_.channels[ch];
+        const double position = (externalCapture_.triggerTimeSeconds + t) * capture.sampleRateHz -
+                                static_cast<double>(capture.firstSample);
+        if(!std::isfinite(position) || position < 0.0 ||
+           position > static_cast<double>(capture.sampleCount - 1)) {
+            return 0.0;
+        }
+        const auto first = static_cast<std::size_t>(position);
+        const double fraction = position - static_cast<double>(first);
+        const double firstCode = capture.samples[first];
+        const double nextCode = first + 1 < capture.sampleCount ? capture.samples[first + 1] : firstCode;
+        const double code = firstCode + (nextCode - firstCode) * fraction;
+        return code * (capture.voltsPerCode / 256.0) + capture.offsetVolts;
+    }
     const auto& channel = channels()[ch];
     const auto& trace = currentTrace();
     const auto coupling = trace.coupling[ch];
@@ -636,6 +652,9 @@ MeasurementValues ScopeModel::measurements(std::size_t ch) const
     if(ch >= kChannelCount) {
         return {};
     }
+    if(externalCaptureActive_ && ch < externalCapture_.channelCount) {
+        return externalCapture_.channels[ch].measurements;
+    }
     const auto& channel = channels()[ch];
     const auto coupling = currentTrace().coupling[ch];
     if(coupling == Coupling::GND) {
@@ -661,6 +680,39 @@ MeasurementValues ScopeModel::measurements(std::size_t ch) const
     const double amplitude = channel.peakToPeakVolts * 0.5;
     return {channel.frequencyHz, peakToPeak * amplitude, std::sqrt(meanSquare) * amplitude,
             mean * amplitude};
+}
+
+bool ScopeModel::ingestExternalCapture(const ExternalCaptureView& capture)
+{
+    if(capture.channelCount == 0 || capture.channelCount > kChannelCount || capture.revision == 0 ||
+       !std::isfinite(capture.triggerTimeSeconds)) {
+        return false;
+    }
+    for(std::size_t channel = 0; channel < capture.channelCount; ++channel) {
+        const auto& view = capture.channels[channel];
+        if(view.samples == nullptr || view.sampleCount == 0 || view.firstSample < 0 ||
+           !std::isfinite(view.sampleRateHz) || view.sampleRateHz <= 0.0 ||
+           !std::isfinite(view.voltsPerCode) || view.voltsPerCode <= 0.0 ||
+           !std::isfinite(view.offsetVolts) ||
+           (view.maximumSamples != nullptr && view.sampleCount == 0)) {
+            return false;
+        }
+    }
+    externalCapture_ = capture;
+    externalCaptureActive_ = true;
+    ++waveformRevision_;
+    updateMeasurementStatistics();
+    return true;
+}
+
+void ScopeModel::clearExternalCapture()
+{
+    if(!externalCaptureActive_) {
+        return;
+    }
+    externalCapture_ = {};
+    externalCaptureActive_ = false;
+    ++waveformRevision_;
 }
 
 double ScopeModel::measurementValue(std::size_t ch, MeasurementType type) const
@@ -768,6 +820,19 @@ void ScopeModel::buildCachedStatusHeader() const
     state.horizontalPos = format::time(screenTime(0.5));
     state.sampleRate = format::sampleRate(kSimulationSamplesPerDivision / secondsPerDivision());
     state.recordLength = format::recordLength(kSimulationRecordLength);
+    if(externalCaptureActive_ && externalCapture_.channelCount != 0U) {
+        const auto& capture = externalCapture_.channels[0];
+        const double aggregateRate = capture.sampleRateHz *
+                                     static_cast<double>(externalCapture_.channelCount);
+        if(externalCapture_.channelCount > 1U) {
+            state.sampleRate.format("%.2f GS/s / %.0f MS/s",
+                aggregateRate / 1.0e9, capture.sampleRateHz / 1.0e6);
+        }
+        else {
+            state.sampleRate = format::sampleRate(capture.sampleRateHz);
+        }
+        state.recordLength = format::recordLength(static_cast<double>(capture.sampleCount) / 1024.0 * 1000.0);
+    }
     switch(acquisitionMode()) {
         case AcquisitionMode::Sample: state.acquisitionMode = "Sample"; break;
         case AcquisitionMode::PeakDetect: state.acquisitionMode = "Peak Detect"; break;
@@ -874,6 +939,17 @@ void ScopeModel::buildCachedSaveRecallSlots() const
 const StatusHeaderState& ScopeModel::statusHeader() const
 {
     refreshCachedState();
+    if(fixedClockEnabled_) {
+        char buffer[16]{};
+        std::snprintf(buffer, sizeof buffer, "%04d-%02d-%02d", fixedYear_, fixedMonth_, fixedDay_);
+        statusHeaderCache_.date = buffer;
+        const auto hour = static_cast<unsigned>(fixedSecondsOfDay_ / 3600U);
+        const auto minute = static_cast<unsigned>((fixedSecondsOfDay_ / 60U) % 60U);
+        const auto second = static_cast<unsigned>(fixedSecondsOfDay_ % 60U);
+        std::snprintf(buffer, sizeof buffer, "%02u:%02u:%02u", hour, minute, second);
+        statusHeaderCache_.time = buffer;
+        return statusHeaderCache_;
+    }
     const std::time_t now = std::time(nullptr);
     if(const auto* local = std::localtime(&now)) {
         char buffer[16]{};
@@ -883,6 +959,82 @@ const StatusHeaderState& ScopeModel::statusHeader() const
         statusHeaderCache_.time = buffer;
     }
     return statusHeaderCache_;
+}
+
+void ScopeModel::setFixedClock(int year, int month, int day, int hour, int minute, int second)
+{
+    fixedYear_ = year;
+    fixedMonth_ = month;
+    fixedDay_ = day;
+    fixedSecondsOfDay_ = static_cast<std::uint32_t>(hour * 3600 + minute * 60 + second);
+    fixedClockEnabled_ = true;
+    ++statusHeaderRevision_;
+}
+
+void ScopeModel::advanceFixedClockSeconds(std::uint32_t seconds)
+{
+    if(!fixedClockEnabled_ || seconds == 0U) {
+        return;
+    }
+    std::uint64_t remaining = static_cast<std::uint64_t>(fixedSecondsOfDay_) + seconds;
+    while(remaining >= 86400U) {
+        remaining -= 86400U;
+        const bool leapYear = fixedYear_ % 4 == 0 &&
+            (fixedYear_ % 100 != 0 || fixedYear_ % 400 == 0);
+        constexpr int daysPerMonth[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+        const int monthLength = fixedMonth_ == 2 && leapYear ? 29 : daysPerMonth[fixedMonth_ - 1];
+        if(++fixedDay_ > monthLength) {
+            fixedDay_ = 1;
+            if(++fixedMonth_ > 12) {
+                fixedMonth_ = 1;
+                ++fixedYear_;
+            }
+        }
+    }
+    fixedSecondsOfDay_ = static_cast<std::uint32_t>(remaining);
+    ++statusHeaderRevision_;
+}
+
+void ScopeModel::clearFixedClock()
+{
+    if(fixedClockEnabled_) {
+        fixedClockEnabled_ = false;
+        ++statusHeaderRevision_;
+    }
+}
+
+bool ScopeModel::setChannelVoltsPerDivision(std::size_t channel, double voltsPerDivision)
+{
+    if(channel >= kChannelCount || !std::isfinite(voltsPerDivision)) {
+        return false;
+    }
+    for(std::size_t index = 0; index < kVoltsPerDivision.size(); ++index) {
+        if(kVoltsPerDivision[index] == voltsPerDivision) {
+            settings_.channels[channel].voltsPerDivision = voltsPerDivision;
+            settings_.channels[channel].scaleIndex = static_cast<int>(index);
+            markRevisionChanged();
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ScopeModel::setTimebaseSecondsPerDivision(double secondsPerDivision)
+{
+    if(!std::isfinite(secondsPerDivision)) {
+        return false;
+    }
+    for(std::size_t index = 0; index < kSecondsPerDivision.size(); ++index) {
+        if(kSecondsPerDivision[index] == secondsPerDivision) {
+            settings_.timebaseIndex = static_cast<int>(index);
+            settings_.horizontalPosition = 0.0;
+            settings_.zoom.secondsPerDivision = settings_.zoom.widthFraction * secondsPerDivision;
+            settings_.zoomTimebaseIndex = nearestTimebaseIndex(settings_.zoom.secondsPerDivision);
+            markRevisionChanged();
+            return true;
+        }
+    }
+    return false;
 }
 
 const StaticVector<NotificationItem, kNotificationCapacity>& ScopeModel::notifications() const
