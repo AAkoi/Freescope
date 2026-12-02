@@ -76,6 +76,25 @@ static void test_response_and_wave_handoff(void)
           "ui JSON seqlock copies exact length");
     CHECK(strcmp(ui_copy, ui_sample) == 0 && ui_gen != 0u && (ui_gen & 1u) == 0u,
           "ui JSON contents and even generation match");
+
+    FreescopeAmpSpectrum spec_src, spec_dst;
+    memset(&spec_src, 0, sizeof(spec_src));
+    memset(&spec_dst, 0, sizeof(spec_dst));
+    spec_src.magic = FREESCOPE_SPEC_MAGIC;
+    spec_src.seq = 7u;
+    spec_src.fft_size = 4096u;
+    spec_src.bin_count = 512u;
+    spec_src.source_ch = 2u;
+    spec_src.window = 6u;
+    spec_src.active = 1u;
+    spec_src.fund_hz = 500000.0f;
+    spec_src.bins_cdbv[123] = -1097;
+    uint32_t spec_gen = 0u;
+    CHECK(freescope_amp_spec_publish(&ipc, &spec_src), "spectrum publishes cleanly");
+    CHECK(freescope_amp_spec_copy(&ipc, &spec_dst, &spec_gen), "spectrum seqlock copies cleanly");
+    CHECK(spec_dst.magic == FREESCOPE_SPEC_MAGIC && spec_dst.fft_size == 4096u &&
+          spec_dst.bins_cdbv[123] == -1097 && spec_gen != 0u && (spec_gen & 1u) == 0u,
+          "spectrum payload and even generation match");
 }
 
 static void test_http_and_websocket_validation(void)

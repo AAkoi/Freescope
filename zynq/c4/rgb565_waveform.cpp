@@ -121,8 +121,8 @@ int collectGlobalClips(const ScopeModel& model, const ScopeView& view,
                                         geometry.areas[static_cast<std::size_t>(specPane)].y1,
                                         geometry.areas[static_cast<std::size_t>(specPane)].x2,
                                         geometry.areas[static_cast<std::size_t>(specPane)].y2);
-        const int iw = (area.x2 - area.x1) * 44 / 100;
-        const int ih = (area.y2 - area.y1) * 38 / 100;
+        const int iw = (area.x2 - area.x1) * 48 / 100;
+        const int ih = (area.y2 - area.y1) * 40 / 100;
         const int s_right = area.x2 - 12;
         const int s_top = area.y1 + 44;
         out[count++] = lv_area_t{s_right - iw, s_top, s_right, s_top + ih};

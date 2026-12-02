@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <charconv>
 
+#include "core_fft.hpp"
 #include "ui_draw.hpp"
 #include "waveform_raster.hpp"
 
@@ -289,33 +290,28 @@ void ScopeView::drawOverlays(lv_layer_t* layer, const DiagramGeometry& g)
     }
 }
 
-/* Spectrum inset: real FFT magnitudes from the model, dBV on the vertical
-   axis, linear frequency horizontally scaled by spectrumSpanHz(), peak marker with readout. */
+/* Spectrum inset: unified high-precision FFT from calculateSpectrumAnalysis(),
+   dBV vertical axis, linear frequency scaled by spectrumSpanHz(), Top-5 harmonic peak markers,
+   RBW, and ENBW-calibrated THD/SNR/SFDR/ENOB metrics. */
 void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
 {
-    static double bins[kFftMagnitudeBinCount];
-    SpectrumAxis axis{};
-    if(!model_.fftMagnitudes(bins, kFftMagnitudeBinCount, axis)) {
+    static SpectrumAnalysisResult spec{};
+    if(!calculateSpectrumAnalysis(model_, spec) || !spec.valid || spec.displayCount < 2) {
         return;
     }
-    const std::size_t spanBins = axis.stepHz > 0.0
-                                     ? static_cast<std::size_t>(std::ceil(model_.spectrumSpanHz() / axis.stepHz))
-                                     : std::size_t{256};
-    const std::size_t visibleBins = std::clamp<std::size_t>(spanBins, 16, kFftMagnitudeBinCount - 1);
 
-    const int iw = (a.x2 - a.x1) * 44 / 100;
-    const int ih = (a.y2 - a.y1) * 38 / 100;
+    const int iw = (a.x2 - a.x1) * 48 / 100;
+    const int ih = (a.y2 - a.y1) * 40 / 100;
     const int right = a.x2 - 12;
     const int top = a.y1 + 44;
     const int left = right - iw;
     fillRect(layer, left, top, right, top + ih, resultBlack(), LV_OPA_90);
     strokeRect(layer, left, top, right, top + ih, seam(), 1);
 
-    /* Axis ranges: -140..0 dBV across the pane; 0..visibleBins of the FFT. */
     constexpr double kTopDb = 0.0;
     constexpr double kBottomDb = -140.0;
     const auto width = static_cast<double>(iw);
-    const int plotTop = top + 18;
+    const int plotTop = top + 20;
     const int plotBottom = top + ih - 22;
     const auto dbToY = [&](double db) {
         const double t = (db - kBottomDb) / (kTopDb - kBottomDb);
@@ -335,21 +331,13 @@ void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
                  40, font(FontSize::Tiny), textDisabled());
     }
 
-    /* Peak search over the visible bins. */
-    std::size_t peak = 1;
-    for(std::size_t bin = 2; bin <= visibleBins && bin < kFftMagnitudeBinCount; ++bin) {
-        if(bins[bin] > bins[peak]) {
-            peak = bin;
-        }
-    }
-
-    const lv_color_t ink = channelColor(model_.selectedChannelIndex());
-    const double binStep = width / static_cast<double>(visibleBins);
+    const lv_color_t ink = channelColor(spec.sourceChannel);
+    const double xDen = static_cast<double>(spec.displayCount - 1U);
     int previousX = -1;
     int previousY = 0;
-    for(std::size_t bin = 1; bin <= visibleBins && bin < kFftMagnitudeBinCount; ++bin) {
-        const int x = left + static_cast<int>(static_cast<double>(bin) * binStep);
-        const int y = dbToY(bins[bin]);
+    for(std::size_t i = 0; i < spec.displayCount; ++i) {
+        const int x = left + static_cast<int>((static_cast<double>(i) / xDen) * width);
+        const int y = dbToY(static_cast<double>(spec.displayDbv[i]));
         fillRect(layer, x, y, x + 1, plotBottom, ink, LV_OPA_30);
         if(previousX >= 0) {
             drawLine(layer, previousX, previousY, x, y, ink, 1);
@@ -358,63 +346,58 @@ void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
         previousY = y;
     }
 
-    /* Peak marker + harmonics / THD / ENOB summary readout. */
-    const int px = left + static_cast<int>(static_cast<double>(peak) * binStep);
-    const int py = dbToY(bins[peak]);
-    const double peakHz = axis.startHz + axis.stepHz * static_cast<double>(peak);
-    drawLine(layer, px, py - 14, px, py, accent(), 2);
+    /* Top-5 peak markers with harmonic order badges (H1..H9, S for spur). */
+    for(std::size_t p = 0; p < spec.peakCount; ++p) {
+        const auto& pk = spec.peaks[p];
+        if(!pk.valid) continue;
+        const int px = left + static_cast<int>(pk.displayFrac * width);
+        const int py = dbToY(pk.dbv);
+        const lv_color_t badgeCol = pk.harmonicOrder == 1 ? accent()
+                                    : (pk.harmonicOrder >= 2 ? hex(0xF5B700) : cursorSteel());
+        drawLine(layer, px, std::max(plotTop, py - 12), px, py, badgeCol, pk.harmonicOrder == 1 ? 2 : 1);
+        char tag[8];
+        if(pk.harmonicOrder >= 1) std::snprintf(tag, sizeof(tag), "H%u", static_cast<unsigned>(pk.harmonicOrder));
+        else std::snprintf(tag, sizeof(tag), "S%u", static_cast<unsigned>(p + 1));
+        drawText(layer, tag, std::clamp(px - 10, left + 2, right - 26), std::max(plotTop, py - 24),
+                 26, font(FontSize::Tiny), badgeCol, LV_TEXT_ALIGN_CENTER);
+    }
 
-    const auto binPwr = [&](std::size_t b) {
-        return std::pow(10.0, bins[b] / 10.0);
-    };
-    double fundPwr = 0.0, harmPwr = 0.0, noisePwr = 0.0;
-    for(std::size_t b = 2; b < kFftMagnitudeBinCount; ++b) {
-        const double pwr = binPwr(b);
-        if(b + 2 >= peak && b <= peak + 2) {
-            fundPwr += pwr;
-            continue;
-        }
-        bool isHarm = false;
-        for(std::size_t h = 2; h <= 5; ++h) {
-            const std::size_t hb = h * peak;
-            if(hb < kFftMagnitudeBinCount && b + 2 >= hb && b <= hb + 2) {
-                isHarm = true;
-                break;
-            }
-        }
-        if(isHarm) harmPwr += pwr;
-        else noisePwr += pwr;
-    }
-    const double thdPct = fundPwr > 0.0 ? (100.0 * std::sqrt(harmPwr / fundPwr)) : 0.0;
-    const double sinadDb = (harmPwr + noisePwr) > 1e-18 && fundPwr > 0.0
-                               ? 10.0 * std::log10(fundPwr / (harmPwr + noisePwr))
-                               : 90.0;
-    const double enob = std::clamp((sinadDb - 1.76) / 6.02, 0.0, 16.0);
+    static constexpr const char* kWinNames[7] = {"Hann", "Hamming", "Rect", "Blackman", "BH4", "FlatTop", "Kaiser"};
+    static constexpr const char* kAvgNames[4] = {"", " RMS", " Max", " Min"};
+    const int winIdx = std::clamp(static_cast<int>(model_.spectrumWindow()), 0, 6);
+    const int avgIdx = std::clamp(static_cast<int>(model_.spectrumAvgMode()), 0, 3);
+    char hdr[64];
+    std::snprintf(hdr, sizeof(hdr), "FFT C%u (%s %u%s)",
+                  static_cast<unsigned>(spec.sourceChannel + 1), kWinNames[winIdx],
+                  static_cast<unsigned>(spec.fftSize), kAvgNames[avgIdx]);
+    drawText(layer, hdr, left + 6, top + 3, 210, font(FontSize::Tiny), textSecondary());
 
-    char label[80];
-    if(peakHz >= 1e6) {
-        std::snprintf(label, sizeof(label), "%.3f MHz %.1f dBV  THD %.1f%%  ENOB %.1f",
-                      peakHz / 1e6, bins[peak], thdPct, enob);
+    char label[112];
+    if(spec.metricsValid) {
+        if(spec.fundHz >= 1e6) {
+            std::snprintf(label, sizeof(label), "%.3fMHz %.1fdBV THD %.1fdB SNR %.1f SFDR %.1f ENOB %.1f",
+                          spec.fundHz / 1e6, spec.fundDbv, spec.thdDb, spec.snrDb, spec.sfdrDb, spec.enob);
+        } else {
+            std::snprintf(label, sizeof(label), "%.3gkHz %.1fdBV THD %.1fdB SNR %.1f SFDR %.1f ENOB %.1f",
+                          spec.fundHz / 1e3, spec.fundDbv, spec.thdDb, spec.snrDb, spec.sfdrDb, spec.enob);
+        }
+    } else {
+        std::snprintf(label, sizeof(label), "No dominant AC tone");
     }
-    else {
-        std::snprintf(label, sizeof(label), "%.3g kHz %.1f dBV  THD %.1f%%  ENOB %.1f",
-                      peakHz / 1e3, bins[peak], thdPct, enob);
-    }
-    static constexpr const char* kWinNames[6] = {"Hann", "Hamming", "Rect", "Blackman", "BH4", "FlatTop"};
-    const int winIdx = std::clamp(static_cast<int>(model_.spectrumWindow()), 0, 5);
-    char hdr[40];
-    std::snprintf(hdr, sizeof(hdr), "FFT C%u (%s)", static_cast<unsigned>(model_.selectedChannelIndex() + 1), kWinNames[winIdx]);
-    drawText(layer, hdr, left + 6, top + 3, 160, font(FontSize::Tiny), textSecondary());
-    drawText(layer, label, left + 170, top + 3, std::max(120, right - left - 176),
+    drawText(layer, label, left + 216, top + 3, std::max(140, right - left - 222),
              font(FontSize::Tiny), textPrimary(), LV_TEXT_ALIGN_RIGHT);
 
-    const double maxShownHz = axis.startHz + axis.stepHz * static_cast<double>(visibleBins);
+    char rbwLabel[40];
+    if(spec.rbwHz >= 1e6) std::snprintf(rbwLabel, sizeof(rbwLabel), "RBW %.2f MHz", spec.rbwHz / 1e6);
+    else if(spec.rbwHz >= 1e3) std::snprintf(rbwLabel, sizeof(rbwLabel), "RBW %.2f kHz", spec.rbwHz / 1e3);
+    else std::snprintf(rbwLabel, sizeof(rbwLabel), "RBW %.1f Hz", spec.rbwHz);
+    drawText(layer, rbwLabel, left + 6, plotBottom + 2, 136, font(FontSize::Tiny), textSecondary());
+
     char spanLabel[40];
-    if(maxShownHz >= 1e6) {
-        std::snprintf(spanLabel, sizeof(spanLabel), "0 .. %.2f MHz", maxShownHz / 1e6);
-    }
-    else {
-        std::snprintf(spanLabel, sizeof(spanLabel), "0 .. %.0f kHz", maxShownHz / 1e3);
+    if(spec.maxShownHz >= 1e6) {
+        std::snprintf(spanLabel, sizeof(spanLabel), "0 .. %.2f MHz", spec.maxShownHz / 1e6);
+    } else {
+        std::snprintf(spanLabel, sizeof(spanLabel), "0 .. %.0f kHz", spec.maxShownHz / 1e3);
     }
     drawText(layer, spanLabel, right - 150, plotBottom + 2, 144, font(FontSize::Tiny), textSecondary(),
              LV_TEXT_ALIGN_RIGHT);

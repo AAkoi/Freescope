@@ -9,7 +9,7 @@
 namespace freescope {
 namespace {
 
-constexpr std::uint8_t kSettingsVersion = 2;
+constexpr std::uint8_t kSettingsVersion = 3;
 constexpr std::uint32_t kCrcPolynomial = 0xEDB88320U;
 constexpr std::array<double, kTimebaseCount> kSerializedTimebases{
     20e-9, 50e-9, 100e-9, 200e-9, 500e-9, 1e-6, 2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 100e-6,
@@ -216,6 +216,7 @@ std::size_t ScopeModel::encodeSettingsSnapshot(const Settings& snapshot, std::ui
        !writer.value(snapshot.display.intensity) || !writeEnum(snapshot.display.persistence) ||
        !writer.value(snapshot.display.gridIntensity) || !writeEnum(snapshot.display.traceStyle) ||
        !writer.value(snapshot.display.backlight) || !writeEnum(snapshot.memoryDepth) ||
+       !writeEnum(snapshot.spectrumFftSize) || !writeEnum(snapshot.spectrumAvgMode) ||
        !writeSizeValue(snapshot.analysis.size())) {
         return 0;
     }
@@ -257,7 +258,7 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
     };
 
     std::uint8_t version = 0;
-    if(!reader.value(version) || (version != 1U && version != kSettingsVersion)) {
+    if(!reader.value(version) || version < 1U || version > kSettingsVersion) {
         return false;
     }
     for(auto& channel : snapshot.channels) {
@@ -280,7 +281,7 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
        !reader.value(snapshot.horizontalPosition) || !reader.value(snapshot.horizontalReference) ||
        !reader.bytes(snapshot.cursorX.data(), sizeof(snapshot.cursorX)) ||
        !reader.bytes(snapshot.cursorY.data(), sizeof(snapshot.cursorY)) ||
-       !reader.value(snapshot.spectrumSpanIndex) || !readEnum(snapshot.spectrumWindow, 5) ||
+       !reader.value(snapshot.spectrumSpanIndex) || !readEnum(snapshot.spectrumWindow, 6) ||
        !reader.bytes(snapshot.measurementEnabled.data(), sizeof(snapshot.measurementEnabled)) ||
        !readBool(snapshot.zoom.active) || !reader.value(snapshot.zoom.centerFraction) ||
        !reader.value(snapshot.zoom.widthFraction) || !reader.value(snapshot.zoomTimebaseIndex) ||
@@ -343,7 +344,7 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
     }
     if(!readSizeValue(snapshot.measurementSource) || !readEnum(snapshot.measurementType, 11) ||
        !readBool(snapshot.cursorTrackWaveform) || !readSizeValue(snapshot.cursorTrackChannel) ||
-       !readBool(snapshot.mathEnabled) || !readEnum(snapshot.mathOperation, 4) ||
+       !readBool(snapshot.mathEnabled) || !readEnum(snapshot.mathOperation, 9) ||
        !readSizeValue(snapshot.mathSourceA) || !readSizeValue(snapshot.mathSourceB) ||
        !reader.value(snapshot.display.intensity) || !readEnum(snapshot.display.persistence, 2) ||
        !reader.value(snapshot.display.gridIntensity) || !readEnum(snapshot.display.traceStyle, 1) ||
@@ -357,6 +358,15 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
     }
     else {
         snapshot.memoryDepth = MemoryDepth::Auto;
+    }
+    if(version >= 3U) {
+        if(!readEnum(snapshot.spectrumFftSize, 2) || !readEnum(snapshot.spectrumAvgMode, 3)) {
+            return false;
+        }
+    }
+    else {
+        snapshot.spectrumFftSize = SpectrumFftSize::Pts1024;
+        snapshot.spectrumAvgMode = SpectrumAvgMode::Off;
     }
     std::size_t analysisCount = 0;
     if(!readSizeValue(analysisCount) || analysisCount > kAnalysisCapacity) {
@@ -509,6 +519,7 @@ std::size_t ScopeModel::saveSettings(std::uint8_t* buffer, std::size_t capacity)
        !writer.value(settings_.display.intensity) || !writeEnum(settings_.display.persistence) ||
        !writer.value(settings_.display.gridIntensity) || !writeEnum(settings_.display.traceStyle) ||
        !writer.value(settings_.display.backlight) || !writeEnum(settings_.memoryDepth) ||
+       !writeEnum(settings_.spectrumFftSize) || !writeEnum(settings_.spectrumAvgMode) ||
        !writeSize(writer, settings_.analysis.size())) {
         return 0;
     }
@@ -542,7 +553,7 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
     }
     Reader reader(buffer, size - sizeof(expected));
     std::uint8_t version = 0;
-    if(!reader.value(version) || (version != 1U && version != kSettingsVersion)) {
+    if(!reader.value(version) || version < 1U || version > kSettingsVersion) {
         return false;
     }
     Settings restored;
@@ -583,7 +594,7 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
        !reader.value(restored.horizontalPosition) || !reader.value(restored.horizontalReference) ||
        !reader.bytes(restored.cursorX.data(), sizeof(restored.cursorX)) ||
        !reader.bytes(restored.cursorY.data(), sizeof(restored.cursorY)) ||
-       !reader.value(restored.spectrumSpanIndex) || !readEnum(restored.spectrumWindow, 5) ||
+       !reader.value(restored.spectrumSpanIndex) || !readEnum(restored.spectrumWindow, 6) ||
        !reader.bytes(restored.measurementEnabled.data(), sizeof(restored.measurementEnabled)) ||
        !readBool(restored.zoom.active) || !reader.value(restored.zoom.centerFraction) ||
        !reader.value(restored.zoom.widthFraction) || !reader.value(restored.zoomTimebaseIndex)) {
@@ -697,7 +708,7 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
     }
     if(!readSize(reader, restored.measurementSource) || !readEnum(restored.measurementType, 11) ||
        !readBool(restored.cursorTrackWaveform) || !readSize(reader, restored.cursorTrackChannel) ||
-       !readBool(restored.mathEnabled) || !readEnum(restored.mathOperation, 4) ||
+       !readBool(restored.mathEnabled) || !readEnum(restored.mathOperation, 9) ||
        !readSize(reader, restored.mathSourceA) || !readSize(reader, restored.mathSourceB) ||
        !reader.value(restored.display.intensity) || !readEnum(restored.display.persistence, 2) ||
        !reader.value(restored.display.gridIntensity) || !readEnum(restored.display.traceStyle, 1) ||
@@ -711,6 +722,15 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
     }
     else {
         restored.memoryDepth = MemoryDepth::Auto;
+    }
+    if(version >= 3U) {
+        if(!readEnum(restored.spectrumFftSize, 2) || !readEnum(restored.spectrumAvgMode, 3)) {
+            return false;
+        }
+    }
+    else {
+        restored.spectrumFftSize = SpectrumFftSize::Pts1024;
+        restored.spectrumAvgMode = SpectrumAvgMode::Off;
     }
     std::size_t analysisCount = 0;
     if(!readSize(reader, analysisCount) || analysisCount > kAnalysisCapacity) {

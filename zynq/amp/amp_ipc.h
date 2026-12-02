@@ -17,6 +17,9 @@ extern "C" {
 #define FREESCOPE_AMP_WAVE_SLOTS 3u
 #define FREESCOPE_AMP_POINTS 1024u
 #define FREESCOPE_AMP_ZOOM_POINTS 256u
+#define FREESCOPE_AMP_SPEC_BINS 512u
+#define FREESCOPE_AMP_SPEC_PEAKS 5u
+#define FREESCOPE_SPEC_MAGIC 0x46535350u
 #define FREESCOPE_AMP_STATE_JSON_BYTES 1024u
 #define FREESCOPE_AMP_UI_JSON_BYTES 12288u
 
@@ -65,6 +68,38 @@ typedef struct {
 } FreescopeAmpWaveSlot;
 
 typedef struct {
+    float freq_hz;
+    float dbv;
+    uint8_t harmonic;
+    uint8_t pad[3];
+} FreescopeAmpSpecPeak;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t seq;
+    uint32_t fft_size;
+    uint16_t bin_count;
+    uint8_t source_ch;
+    uint8_t window;
+    uint8_t avg_mode;
+    uint8_t peak_count;
+    uint8_t metrics_valid;
+    uint8_t active;
+    float rbw_hz;
+    float max_shown_hz;
+    float fund_hz;
+    float fund_dbv;
+    float thd_db;
+    float thd_pct;
+    float snr_db;
+    float sinad_db;
+    float sfdr_db;
+    float enob;
+    FreescopeAmpSpecPeak peaks[FREESCOPE_AMP_SPEC_PEAKS];
+    int16_t bins_cdbv[FREESCOPE_AMP_SPEC_BINS];
+} FreescopeAmpSpectrum;
+
+typedef struct {
     uint32_t magic;
     uint32_t version;
     volatile uint32_t cpu0_ready;
@@ -98,6 +133,9 @@ typedef struct {
     volatile uint32_t ui_gen;
     volatile uint32_t ui_len;
     char ui_json[FREESCOPE_AMP_UI_JSON_BYTES];
+    /* CPU0-unified FFT spectrum & metrics (seqlock: odd while writing, even when stable). */
+    volatile uint32_t spec_gen;
+    FreescopeAmpSpectrum spectrum;
 } FreescopeAmpIpc;
 
 typedef struct {
@@ -136,10 +174,12 @@ typedef struct {
 
 #if defined(__cplusplus)
 static_assert(sizeof(FreescopeAmpCommand) == 128u, "AMP command slots must be 128 bytes");
+static_assert(sizeof(FreescopeAmpSpectrum) == 1144u, "AMP spectrum layout must be exact 1144 bytes");
 static_assert(sizeof(FreescopeAmpIpc) <= 0x00100000u, "AMP IPC must fit its 1 MiB region");
 static_assert(sizeof(FreescopeAmpStatus) <= 0x80u, "CPU0 OCM status must leave room for CPU1 status");
 #else
 _Static_assert(sizeof(FreescopeAmpCommand) == 128u, "AMP command slots must be 128 bytes");
+_Static_assert(sizeof(FreescopeAmpSpectrum) == 1144u, "AMP spectrum layout must be exact 1144 bytes");
 _Static_assert(sizeof(FreescopeAmpIpc) <= 0x00100000u, "AMP IPC must fit its 1 MiB region");
 _Static_assert(sizeof(FreescopeAmpStatus) <= 0x80u, "CPU0 OCM status must leave room for CPU1 status");
 #endif
@@ -153,6 +193,8 @@ const volatile FreescopeAmpWaveSlot *freescope_amp_latest_wave(const volatile Fr
 int freescope_amp_copy_latest_wave(const volatile FreescopeAmpIpc *ipc, FreescopeAmpWaveSlot *out);
 int freescope_amp_ui_publish(volatile FreescopeAmpIpc *ipc, const char *json, size_t len);
 size_t freescope_amp_ui_copy(const volatile FreescopeAmpIpc *ipc, char *out, size_t capacity, uint32_t *generation);
+int freescope_amp_spec_publish(volatile FreescopeAmpIpc *ipc, const FreescopeAmpSpectrum *spec);
+int freescope_amp_spec_copy(const volatile FreescopeAmpIpc *ipc, FreescopeAmpSpectrum *out, uint32_t *generation);
 
 #ifdef __cplusplus
 }

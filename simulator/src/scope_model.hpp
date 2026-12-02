@@ -31,8 +31,10 @@ enum class TriggerSlope { Rising, Falling, Both };
 enum class PulseCondition { Less, Greater, Equal };
 enum class MeasurementType { Frequency, Period, PeakToPeak, Maximum, Minimum, Amplitude, Rms, Mean,
                              RiseTime, FallTime, DutyCycle, PulseWidth };
-enum class SpectrumWindow { Hann, Hamming, Rectangular, Blackman, BlackmanHarris, FlatTop };
-enum class MathOperation { Add, Subtract, Multiply, Invert, Fft };
+enum class SpectrumWindow { Hann, Hamming, Rectangular, Blackman, BlackmanHarris, FlatTop, Kaiser };
+enum class SpectrumFftSize : std::uint8_t { Pts1024, Pts4096, Pts16384 };
+enum class SpectrumAvgMode : std::uint8_t { Off, Rms, MaxHold, MinHold };
+enum class MathOperation { Add, Subtract, Multiply, Invert, Fft, Divide, Abs, Sqrt, Differentiate, Integrate };
 enum class PersistenceMode { Off, Short, Infinite };
 enum class TraceStyle { Dots, Vectors };
 
@@ -162,6 +164,11 @@ public:
     bool spectrumEnabled() const;
     double spectrumSpanHz() const;
     SpectrumWindow spectrumWindow() const;
+    SpectrumFftSize spectrumFftSize() const;
+    std::size_t spectrumFftPointCount() const;
+    SpectrumAvgMode spectrumAvgMode() const;
+    std::uint32_t spectrumAvgResetGen() const { return spectrumAvgResetGen_; }
+    double spectrumRbwHz() const;
     std::uint64_t historyIndex() const;
     MeasurementValues measurements() const;
     bool measurementEnabled(std::size_t index) const;
@@ -250,6 +257,10 @@ public:
     void clearNotifications();
     void setAcquisitionMode(AcquisitionMode mode, std::size_t averageCount = 2);
     void setMemoryDepth(MemoryDepth depth);
+    void setSpectrumWindow(SpectrumWindow window);
+    void setSpectrumFftSize(SpectrumFftSize size);
+    void setSpectrumAvgMode(SpectrumAvgMode mode);
+    void resetSpectrumAverage();
     void configureTrigger(TriggerType type, TriggerSlope slope, PulseCondition condition,
                          double pulseWidthSeconds, bool noiseReject);
     void setTriggerSource(std::size_t channel);
@@ -331,6 +342,8 @@ private:
         std::size_t mathSourceB = 1;
         int zoomTimebaseIndex = 3;
         MemoryDepth memoryDepth = MemoryDepth::Auto;
+        SpectrumFftSize spectrumFftSize = SpectrumFftSize::Pts1024;
+        SpectrumAvgMode spectrumAvgMode = SpectrumAvgMode::Off;
         DisplaySettingsState display;
     };
 
@@ -403,6 +416,7 @@ private:
     int fixedDay_ = 1;
     std::uint32_t fixedSecondsOfDay_ = 0;
     std::uint32_t persistenceGeneration_ = 0;
+    std::uint32_t spectrumAvgResetGen_ = 0;
     EditGroup lastEditGroup_ = EditGroup::None;
     int lastEditTarget_ = -1;
     ExternalCaptureView externalCapture_{};

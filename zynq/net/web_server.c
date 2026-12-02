@@ -56,8 +56,10 @@ struct WebClient {
     uint8_t control_count;
 #if defined(FREESCOPE_AMP_BUILD)
     uint32_t last_ui_gen;
+    uint32_t last_spec_gen;
     uint8_t zoom_stream_enabled;
     uint8_t send_zoom_next;
+    uint8_t spec_stream_enabled;
     uint8_t ui_tx[FREESCOPE_AMP_UI_JSON_BYTES + 16u] __attribute__((aligned(64)));
 #endif
     uint8_t frame[WEB_FRAME_MAX] __attribute__((aligned(64)));
@@ -280,6 +282,8 @@ static void ws_message(uint8_t opcode, const uint8_t *payload, size_t len, void 
 #if defined(FREESCOPE_AMP_BUILD)
     if (text_equal(command, "WS:ZOOM OFF")) { client->zoom_stream_enabled = 0u; client->send_zoom_next = 0u; return; }
     if (text_equal(command, "WS:ZOOM ON")) { client->zoom_stream_enabled = 1u; return; }
+    if (text_equal(command, "WS:SPEC OFF")) { client->spec_stream_enabled = 0u; return; }
+    if (text_equal(command, "WS:SPEC ON")) { client->spec_stream_enabled = 1u; client->last_spec_gen = 0u; return; }
 #endif
     if (text_starts(command, "STREAM:CRC ")) {
         client->crc_enabled = text_equal(command + 11, "OFF") ? 0u : 1u; client->pending_state = 1u; return;
@@ -447,6 +451,29 @@ uint32_t freescope_web_server_poll(void)
                         c->tx_busy = 1u; c->tx_is_control = 0u; c->tx_len = h + ulen; c->tx_acked = 0u;
                         c->last_ui_gen = gen;
                         tcp_output(c->pcb); ++work;
+                    }
+                }
+            }
+        }
+        if (c->tx_busy == 0u && c->control_count == 0u && c->pcb != NULL &&
+            c->spec_stream_enabled != 0u &&
+            g_amp_ipc->spec_gen != 0u && (g_amp_ipc->spec_gen & 1u) == 0u &&
+            g_amp_ipc->spec_gen != c->last_spec_gen) {
+            FreescopeAmpSpectrum spec_copy;
+            uint32_t sgen = 0u;
+            if (freescope_amp_spec_copy(g_amp_ipc, &spec_copy, &sgen)) {
+                if (spec_copy.active == 0u) {
+                    c->last_spec_gen = sgen;
+                } else {
+                    size_t slen = sizeof(spec_copy);
+                    size_t h = freescope_ws_encode_header(0x2u, 1u, slen, c->frame, 4u);
+                    if (h > 0u && h + slen <= sizeof(c->frame) && (h + slen) <= tcp_sndbuf(c->pcb)) {
+                        memcpy(c->frame + h, &spec_copy, slen);
+                        if (tcp_write(c->pcb, c->frame, (u16_t)(h + slen), 0u) == ERR_OK) {
+                            c->tx_busy = 1u; c->tx_is_control = 0u; c->tx_len = h + slen; c->tx_acked = 0u;
+                            c->last_spec_gen = sgen;
+                            tcp_output(c->pcb); ++work;
+                        }
                     }
                 }
             }

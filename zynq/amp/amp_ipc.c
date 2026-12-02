@@ -148,3 +148,38 @@ size_t freescope_amp_ui_copy(const volatile FreescopeAmpIpc *ipc, char *out, siz
     }
     return 0u;
 }
+
+int freescope_amp_spec_publish(volatile FreescopeAmpIpc *ipc, const FreescopeAmpSpectrum *spec)
+{
+    if (ipc == NULL || spec == NULL) return 0;
+    uint32_t generation = ipc->spec_gen;
+    generation = (generation + 1u) | 1u;
+    ipc->spec_gen = generation;
+    freescope_amp_dmb();
+    const unsigned char *src = (const unsigned char *)spec;
+    volatile unsigned char *dst = (volatile unsigned char *)&ipc->spectrum;
+    for (size_t i = 0u; i < sizeof(*spec); ++i) dst[i] = src[i];
+    freescope_amp_dmb();
+    ipc->spec_gen = generation + 1u;
+    freescope_amp_dmb();
+    return 1;
+}
+
+int freescope_amp_spec_copy(const volatile FreescopeAmpIpc *ipc, FreescopeAmpSpectrum *out, uint32_t *generation)
+{
+    if (ipc == NULL || out == NULL) return 0;
+    for (uint32_t attempt = 0u; attempt < 4u; ++attempt) {
+        uint32_t before = ipc->spec_gen;
+        if (before == 0u || (before & 1u) != 0u) continue;
+        freescope_amp_dmb();
+        const volatile unsigned char *src = (const volatile unsigned char *)&ipc->spectrum;
+        unsigned char *dst = (unsigned char *)out;
+        for (size_t i = 0u; i < sizeof(*out); ++i) dst[i] = src[i];
+        freescope_amp_dmb();
+        if (ipc->spec_gen == before) {
+            if (generation != NULL) *generation = before;
+            return 1;
+        }
+    }
+    return 0;
+}

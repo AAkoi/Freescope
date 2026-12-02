@@ -12,13 +12,17 @@ namespace {
 
 constexpr std::array<std::string_view, 4> kProbeRatios{"1X", "10X", "100X", "1000X"};
 constexpr std::array<std::string_view, 3> kReferences{"Left", "Center", "Right"};
-constexpr std::array<std::string_view, 6> kWindows{
-    "Hann", "Hamming", "Rectangular", "Blackman", "Blackman-Harris", "FlatTop"
+constexpr std::array<std::string_view, 7> kWindows{
+    "Hann", "Hamming", "Rectangular", "Blackman", "Blackman-Harris", "FlatTop", "Kaiser"
 };
+constexpr std::array<std::string_view, 3> kSpectrumFftSizeNames{"1024 pts", "4096 pts", "16384 pts"};
+constexpr std::array<std::string_view, 4> kSpectrumAvgModeNames{"Off", "RMS", "Max Hold", "Min Hold"};
 constexpr std::array<std::string_view, 4> kMeasurementNames{"Frequency", "Peak-to-peak", "RMS", "Mean"};
 constexpr std::array<std::string_view, 4> kAcquisitionModeNames{"Sample", "Peak Detect", "High Res", "Average"};
 constexpr std::array<std::string_view, 5> kMemoryDepthNames{"Auto", "4 kpts", "64 kpts", "1 Mpts", "10 Mpts"};
-constexpr std::array<std::string_view, 5> kMathOperationNames{"Add", "Subtract", "Multiply", "Invert", "FFT"};
+constexpr std::array<std::string_view, 10> kMathOperationNames{
+    "Add", "Subtract", "Multiply", "Invert", "FFT", "Divide", "Abs", "Sqrt", "d/dt", "Integrate"
+};
 constexpr std::array<std::string_view, 3> kPersistenceNames{"Off", "Short", "Infinite"};
 constexpr std::array<double, kTimebaseCount> kDialogTimebases{
     20e-9, 50e-9, 100e-9, 200e-9, 500e-9, 1e-6,
@@ -94,6 +98,7 @@ enum class ScopeModel::TileControl {
     MathEnable, MathOperation, MathSourceA, MathSourceB, ZoomTimebase,
     DisplayIntensity, Persistence, GridIntensity, TraceStyle, Backlight, ClearPersistence,
     ZoomEnable, ZoomWindow, QuickAddRipple, QuickAddPwm, MemoryDepth,
+    SpectrumFftSize, SpectrumAvgMode, ResetSpectrumAvg,
 };
 
 DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacity>* controls) const
@@ -278,19 +283,30 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
         }
         case MenuPage::Spectrum:
             toggle(Control::ShowSpectrum, "Show spectrum", spectrumEnabled(), 0, 0);
+            add(Control::SpectrumFftSize, "FFT points",
+                kSpectrumFftSizeNames[static_cast<std::size_t>(spectrumFftSize())], Kind::Dropdown, 1, 0);
             add(Control::Span, "Span", format::frequency(spectrumSpanHz()), Kind::Value, 0, 1);
             add(Control::Window, "Window", kWindows[static_cast<std::size_t>(spectrumWindow())], Kind::Dropdown, 1, 1);
+            add(Control::SpectrumAvgMode, "Averaging",
+                kSpectrumAvgModeNames[static_cast<std::size_t>(spectrumAvgMode())], Kind::Dropdown, 0, 2);
+            action(Control::ResetSpectrumAvg, "Reset average", 1, 2,
+                   spectrumAvgMode() != SpectrumAvgMode::Off);
+            info("RBW", format::frequency(spectrumRbwHz()), 3, 2);
             break;
         case MenuPage::Math: {
             const bool binaryMath = mathOperation() == MathOperation::Add ||
                                     mathOperation() == MathOperation::Subtract ||
-                                    mathOperation() == MathOperation::Multiply;
+                                    mathOperation() == MathOperation::Multiply ||
+                                    mathOperation() == MathOperation::Divide;
             toggle(Control::MathEnable, "Show math", mathEnabled(), 0, 0);
             add(Control::MathOperation, "Operation", kMathOperationNames[static_cast<std::size_t>(mathOperation())],
                 Kind::Dropdown, 1, 0);
             add(Control::MathSourceA, "Source A", channelLabel(mathSourceA()), Kind::Dropdown, 0, 1);
             add(Control::MathSourceB, "Source B", channelLabel(mathSourceB()), Kind::Dropdown, 1, 1, 1, false, binaryMath);
-            info("FFT", "1024-point, dBV", 2, 2);
+            FixedString<63> fftInfo;
+            fftInfo.format("%u-pt, RBW ", static_cast<unsigned>(spectrumFftPointCount()));
+            fftInfo.append(format::frequency(spectrumRbwHz()));
+            info("FFT", fftInfo, 2, 2);
             break;
         }
         case MenuPage::Settings: {
@@ -540,11 +556,24 @@ void ScopeModel::editTile(int index, int steps)
             break;
         }
         case Control::ShowSpectrum: toggleAnalysis(AnalysisKind::Spectrum); break;
+        case Control::SpectrumFftSize:
+            settings_.spectrumFftSize = static_cast<SpectrumFftSize>(
+                cycleIndex(static_cast<int>(spectrumFftSize()), steps, static_cast<int>(kSpectrumFftSizeNames.size())));
+            break;
         case Control::Span: stepSpectrumSpan(steps); break;
         case Control::Window:
             settings_.spectrumWindow = static_cast<SpectrumWindow>(
                 cycleIndex(static_cast<int>(spectrumWindow()), steps, static_cast<int>(kWindows.size())));
             break;
+        case Control::SpectrumAvgMode:
+            settings_.spectrumAvgMode = static_cast<SpectrumAvgMode>(
+                cycleIndex(static_cast<int>(spectrumAvgMode()), steps, static_cast<int>(kSpectrumAvgModeNames.size())));
+            break;
+        case Control::ResetSpectrumAvg:
+            ++spectrumAvgResetGen_;
+            markRevisionChanged();
+            addNotification(NotificationSeverity::Info, "Spectrum average reset", true);
+            return;
         case Control::Brightness:
             settings_.brightness += std::clamp(steps, -settings_.brightness, 100 - settings_.brightness);
             break;
@@ -817,6 +846,14 @@ DropdownOptionList ScopeModel::dropdownOptions(int tileIndex) const
         case TileControl::Window:
             for(const auto w : kWindows) push(w);
             list.selected = static_cast<int>(spectrumWindow());
+            break;
+        case TileControl::SpectrumFftSize:
+            for(const auto s : kSpectrumFftSizeNames) push(s);
+            list.selected = static_cast<int>(spectrumFftSize());
+            break;
+        case TileControl::SpectrumAvgMode:
+            for(const auto a : kSpectrumAvgModeNames) push(a);
+            list.selected = static_cast<int>(spectrumAvgMode());
             break;
         case TileControl::MathOperation:
             for(const auto op : kMathOperationNames) push(op);

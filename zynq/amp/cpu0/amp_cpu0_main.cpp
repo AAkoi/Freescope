@@ -1,6 +1,7 @@
 #include "amp_ipc.h"
 #include "capture_pipeline.hpp"
 #include "c4_port.hpp"
+#include "core_fft.hpp"
 #include "deep_memory.hpp"
 #include "rgb565_waveform.hpp"
 #include "scope_model.hpp"
@@ -916,6 +917,47 @@ bool applyCommand(const char* command, char* response, std::size_t capacity)
         deep_config_dirty = true;
         return true;
     }
+    if (std::sscanf(command, "SPEC:POINTS %23s%n", word, &consumed) == 1 && command[consumed] == '\0') {
+        if (std::strcmp(word, "1024") == 0) model.setSpectrumFftSize(SpectrumFftSize::Pts1024);
+        else if (std::strcmp(word, "4096") == 0) model.setSpectrumFftSize(SpectrumFftSize::Pts4096);
+        else if (std::strcmp(word, "16384") == 0) model.setSpectrumFftSize(SpectrumFftSize::Pts16384);
+        else { std::snprintf(response, capacity, "ERR unsupported fft points\n"); return false; }
+        return true;
+    }
+    if (std::sscanf(command, "SPEC:AVG %23s%n", word, &consumed) == 1 && command[consumed] == '\0') {
+        if (std::strcmp(word, "OFF") == 0) model.setSpectrumAvgMode(SpectrumAvgMode::Off);
+        else if (std::strcmp(word, "RMS") == 0) model.setSpectrumAvgMode(SpectrumAvgMode::Rms);
+        else if (std::strcmp(word, "MAX") == 0) model.setSpectrumAvgMode(SpectrumAvgMode::MaxHold);
+        else if (std::strcmp(word, "MIN") == 0) model.setSpectrumAvgMode(SpectrumAvgMode::MinHold);
+        else { std::snprintf(response, capacity, "ERR unsupported spec avg\n"); return false; }
+        return true;
+    }
+    if (std::sscanf(command, "SPEC:WIN %23s%n", word, &consumed) == 1 && command[consumed] == '\0') {
+        if (std::strcmp(word, "HANN") == 0) model.setSpectrumWindow(SpectrumWindow::Hann);
+        else if (std::strcmp(word, "HAMMING") == 0) model.setSpectrumWindow(SpectrumWindow::Hamming);
+        else if (std::strcmp(word, "RECT") == 0) model.setSpectrumWindow(SpectrumWindow::Rectangular);
+        else if (std::strcmp(word, "BLACKMAN") == 0) model.setSpectrumWindow(SpectrumWindow::Blackman);
+        else if (std::strcmp(word, "BH4") == 0) model.setSpectrumWindow(SpectrumWindow::BlackmanHarris);
+        else if (std::strcmp(word, "FLATTOP") == 0) model.setSpectrumWindow(SpectrumWindow::FlatTop);
+        else if (std::strcmp(word, "KAISER") == 0) model.setSpectrumWindow(SpectrumWindow::Kaiser);
+        else { std::snprintf(response, capacity, "ERR unsupported spec win\n"); return false; }
+        return true;
+    }
+    if (std::strcmp(command, "SPEC:RESET") == 0) {
+        model.resetSpectrumAverage();
+        return true;
+    }
+    if (std::strcmp(command, "SPEC:DATA?") == 0) {
+        static SpectrumAnalysisResult scpiSpec{};
+        if (!calculateSpectrumAnalysis(model, scpiSpec) || !scpiSpec.valid) {
+            std::snprintf(response, capacity, "ERR spectrum unavailable\n");
+            return false;
+        }
+        std::snprintf(response, capacity, "%u %.1f %.2f %.2f %.2f %.2f %.2f %.1f\n",
+                      static_cast<unsigned>(scpiSpec.fftSize), scpiSpec.fundHz, scpiSpec.fundDbv,
+                      scpiSpec.thdDb, scpiSpec.snrDb, scpiSpec.sfdrDb, scpiSpec.enob, scpiSpec.rbwHz);
+        return true;
+    }
     unsigned intensityVal = 0u;
     if (std::sscanf(command, "DISP:INT %u%n", &intensityVal, &consumed) == 1 &&
         command[consumed] == '\0' && intensityVal <= 100u) {
@@ -1242,6 +1284,66 @@ void publishWave(std::uint32_t timestampUs)
     (void)freescope_amp_publish_wave(ipc, &wave);
     ipc->model_revision = wave.model_revision;
     ipc->waveform_revision = wave.waveform_revision;
+
+    /* CPU0-unified FFT spectrum publication (~12 Hz or immediate on model revision change). */
+    const bool specActive = model.spectrumEnabled() ||
+                            (model.mathEnabled() && model.mathOperation() == MathOperation::Fft);
+    static bool lastSpecActive = false;
+    static std::uint32_t lastSpecUs = 0u;
+    static std::uint32_t lastSpecModelRev = 0u;
+    static std::uint32_t specSeq = 0u;
+    static SpectrumAnalysisResult specRes{};
+    static FreescopeAmpSpectrum ampSpec{};
+    if (specActive) {
+        const bool due = !lastSpecActive ||
+                         lastSpecModelRev != wave.model_revision ||
+                         static_cast<std::uint32_t>(timestampUs - lastSpecUs) >= 80000u;
+        if (due && calculateSpectrumAnalysis(model, specRes) && specRes.valid) {
+            std::memset(&ampSpec, 0, sizeof(ampSpec));
+            ampSpec.magic = FREESCOPE_SPEC_MAGIC;
+            ampSpec.seq = ++specSeq;
+            ampSpec.fft_size = static_cast<std::uint32_t>(specRes.fftSize);
+            ampSpec.bin_count = static_cast<std::uint16_t>(
+                std::min<std::size_t>(specRes.displayCount, FREESCOPE_AMP_SPEC_BINS));
+            ampSpec.source_ch = static_cast<std::uint8_t>(specRes.sourceChannel);
+            ampSpec.window = static_cast<std::uint8_t>(model.spectrumWindow());
+            ampSpec.avg_mode = static_cast<std::uint8_t>(model.spectrumAvgMode());
+            ampSpec.peak_count = static_cast<std::uint8_t>(
+                std::min<std::size_t>(specRes.peakCount, FREESCOPE_AMP_SPEC_PEAKS));
+            ampSpec.metrics_valid = specRes.metricsValid ? 1u : 0u;
+            ampSpec.active = 1u;
+            ampSpec.rbw_hz = static_cast<float>(specRes.rbwHz);
+            ampSpec.max_shown_hz = static_cast<float>(specRes.maxShownHz);
+            ampSpec.fund_hz = static_cast<float>(specRes.fundHz);
+            ampSpec.fund_dbv = static_cast<float>(specRes.fundDbv);
+            ampSpec.thd_db = static_cast<float>(specRes.thdDb);
+            ampSpec.thd_pct = static_cast<float>(specRes.thdPct);
+            ampSpec.snr_db = static_cast<float>(specRes.snrDb);
+            ampSpec.sinad_db = static_cast<float>(specRes.sinadDb);
+            ampSpec.sfdr_db = static_cast<float>(specRes.sfdrDb);
+            ampSpec.enob = static_cast<float>(specRes.enob);
+            for (std::size_t p = 0u; p < ampSpec.peak_count; ++p) {
+                ampSpec.peaks[p].freq_hz = static_cast<float>(specRes.peaks[p].frequencyHz);
+                ampSpec.peaks[p].dbv = static_cast<float>(specRes.peaks[p].dbv);
+                ampSpec.peaks[p].harmonic = specRes.peaks[p].harmonicOrder;
+            }
+            for (std::size_t i = 0u; i < ampSpec.bin_count; ++i) {
+                const float cdb = std::clamp(specRes.displayDbv[i] * 100.0f, -15000.0f, 4000.0f);
+                ampSpec.bins_cdbv[i] = static_cast<std::int16_t>(std::lround(cdb));
+            }
+            (void)freescope_amp_spec_publish(ipc, &ampSpec);
+            lastSpecUs = timestampUs;
+            lastSpecModelRev = wave.model_revision;
+            lastSpecActive = true;
+        }
+    } else if (lastSpecActive) {
+        std::memset(&ampSpec, 0, sizeof(ampSpec));
+        ampSpec.magic = FREESCOPE_SPEC_MAGIC;
+        ampSpec.seq = ++specSeq;
+        ampSpec.active = 0u;
+        (void)freescope_amp_spec_publish(ipc, &ampSpec);
+        lastSpecActive = false;
+    }
 }
 
 void encodeFramebuffer()

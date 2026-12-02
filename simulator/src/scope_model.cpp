@@ -225,7 +225,8 @@ bool ScopeModel::Settings::operator==(const Settings& other) const
                  historyFrame, acquisitionMode, averageCount, triggerType, triggerSlope, pulseCondition,
                  pulseWidthSeconds, triggerNoiseReject, measurementResults, measurementSource,
                  measurementType, cursorTrackWaveform, cursorTrackChannel, mathEnabled, mathOperation,
-                 mathSourceA, mathSourceB, zoomTimebaseIndex, memoryDepth, display) ==
+                 mathSourceA, mathSourceB, zoomTimebaseIndex, memoryDepth, spectrumFftSize,
+                 spectrumAvgMode, display) ==
         std::tie(other.channels, other.captureMode, other.running, other.triggerSource,
                  other.triggerRising, other.triggerLevel, other.triggerDelay, other.triggerHoldoff,
                  other.timebaseIndex, other.horizontalPosition, other.horizontalReference,
@@ -239,7 +240,8 @@ bool ScopeModel::Settings::operator==(const Settings& other) const
                  other.triggerNoiseReject, other.measurementResults, other.measurementSource,
                  other.measurementType, other.cursorTrackWaveform, other.cursorTrackChannel,
                  other.mathEnabled, other.mathOperation, other.mathSourceA, other.mathSourceB,
-                 other.zoomTimebaseIndex, other.memoryDepth, other.display);
+                 other.zoomTimebaseIndex, other.memoryDepth, other.spectrumFftSize,
+                 other.spectrumAvgMode, other.display);
 }
 
 ScopeModel::ScopeModel()
@@ -271,6 +273,30 @@ double ScopeModel::cursorYVolts(int which) const
 bool ScopeModel::spectrumEnabled() const { return hasAnalysis(AnalysisKind::Spectrum); }
 double ScopeModel::spectrumSpanHz() const { return kSimulationSpectrumSpansHz[settings_.spectrumSpanIndex]; }
 SpectrumWindow ScopeModel::spectrumWindow() const { return settings_.spectrumWindow; }
+SpectrumFftSize ScopeModel::spectrumFftSize() const { return settings_.spectrumFftSize; }
+std::size_t ScopeModel::spectrumFftPointCount() const
+{
+    switch(settings_.spectrumFftSize) {
+        case SpectrumFftSize::Pts1024: return 1024U;
+        case SpectrumFftSize::Pts4096: return 4096U;
+        case SpectrumFftSize::Pts16384: return 16384U;
+    }
+    return 1024U;
+}
+SpectrumAvgMode ScopeModel::spectrumAvgMode() const { return settings_.spectrumAvgMode; }
+double ScopeModel::spectrumRbwHz() const
+{
+    std::size_t n = spectrumFftPointCount();
+    double fs = static_cast<double>(n) / std::max(1e-12, secondsPerDivision() * 10.0);
+    if(externalCaptureActive_ && selectedChannel_ < externalCapture_.channelCount) {
+        const auto& cap = externalCapture_.channels[selectedChannel_];
+        if(cap.samples != nullptr && cap.sampleCount >= 64U && cap.sampleRateHz > 0.0) {
+            while(n > cap.sampleCount && n > 64U) n >>= 1;
+            fs = cap.sampleRateHz;
+        }
+    }
+    return spectrumWindowEnbwBins(settings_.spectrumWindow, n) * (fs / static_cast<double>(n));
+}
 std::uint64_t ScopeModel::historyIndex() const { return currentTrace().index; }
 MeasurementValues ScopeModel::measurements() const { return measurements(selectedChannel_); }
 bool ScopeModel::measurementEnabled(std::size_t index) const
@@ -349,10 +375,70 @@ double ScopeModel::sampleVoltage(std::size_t ch, double t) const
         const double first = sampleAnalogVoltage(mathSourceA(), t);
         const double second = sampleAnalogVoltage(mathSourceB(), t);
         switch(mathOperation()) {
-            case MathOperation::Add: return first + second;
-            case MathOperation::Subtract: return first - second;
-            case MathOperation::Multiply: return first * second;
-            case MathOperation::Invert: return -first;
+            case MathOperation::Add: return std::clamp(first + second, -1e6, 1e6);
+            case MathOperation::Subtract: return std::clamp(first - second, -1e6, 1e6);
+            case MathOperation::Multiply: return std::clamp(first * second, -1e6, 1e6);
+            case MathOperation::Invert: return std::clamp(-first, -1e6, 1e6);
+            case MathOperation::Divide: {
+                const double denom = std::fabs(second) < 1e-6 ? (second < 0.0 ? -1e-6 : 1e-6) : second;
+                return std::clamp(first / denom, -1e4, 1e4);
+            }
+            case MathOperation::Abs: return std::fabs(first);
+            case MathOperation::Sqrt: return std::sqrt(std::max(0.0, first));
+            case MathOperation::Differentiate: {
+                const double dt = std::max(1e-12, secondsPerDivision() * 10.0 / 1024.0);
+                const double vPlus = sampleAnalogVoltage(mathSourceA(), t + dt);
+                const double vMinus = sampleAnalogVoltage(mathSourceA(), t - dt);
+                return std::clamp((vPlus - vMinus) / (2.0 * dt), -1e12, 1e12);
+            }
+            case MathOperation::Integrate: {
+                constexpr std::size_t kIntPoints = 512;
+                struct IntegrateCache {
+                    const ScopeModel* owner = nullptr;
+                    std::size_t source = 0;
+                    std::uint64_t waveRev = 0;
+                    std::uint64_t modelRev = 0;
+                    double t0 = 0.0;
+                    double span = 0.0;
+                    double raw[kIntPoints]{};
+                    double values[kIntPoints]{};
+                    bool valid = false;
+                };
+                static IntegrateCache cache{};
+                const double t0 = screenTime(0.0);
+                const double span = screenTime(1.0) - t0;
+                if(!(span > 0.0)) return 0.0;
+                if(!cache.valid || cache.owner != this || cache.source != mathSourceA() ||
+                   cache.waveRev != waveformRevision_ || cache.modelRev != revision_ ||
+                   cache.t0 != t0 || cache.span != span) {
+                    const double dt = span / static_cast<double>(kIntPoints - 1U);
+                    double mean = 0.0;
+                    for(std::size_t i = 0; i < kIntPoints; ++i) {
+                        cache.raw[i] = sampleAnalogVoltage(mathSourceA(), t0 + static_cast<double>(i) * dt);
+                        mean += cache.raw[i];
+                    }
+                    mean /= static_cast<double>(kIntPoints);
+                    cache.values[0] = 0.0;
+                    double acc = 0.0;
+                    for(std::size_t i = 1; i < kIntPoints; ++i) {
+                        acc += 0.5 * ((cache.raw[i - 1U] - mean) + (cache.raw[i] - mean)) * dt;
+                        cache.values[i] = acc;
+                    }
+                    cache.owner = this;
+                    cache.source = mathSourceA();
+                    cache.waveRev = waveformRevision_;
+                    cache.modelRev = revision_;
+                    cache.t0 = t0;
+                    cache.span = span;
+                    cache.valid = true;
+                }
+                const double frac = std::clamp((t - t0) / span, 0.0, 1.0);
+                const double pos = frac * static_cast<double>(kIntPoints - 1U);
+                const std::size_t i0 = static_cast<std::size_t>(pos);
+                const std::size_t i1 = std::min(i0 + 1U, kIntPoints - 1U);
+                const double f = pos - static_cast<double>(i0);
+                return cache.values[i0] + (cache.values[i1] - cache.values[i0]) * f;
+            }
             case MathOperation::Fft: return 0.0;
         }
         return 0.0;
@@ -431,7 +517,21 @@ double ScopeModel::displayDivisions(std::size_t ch, double volts) const
             kProbeScales[static_cast<std::size_t>(std::clamp(channels()[mathSourceA()].probeRatioIndex, 0, 3))];
         const double scaleB = channels()[mathSourceB()].voltsPerDivision *
             kProbeScales[static_cast<std::size_t>(std::clamp(channels()[mathSourceB()].probeRatioIndex, 0, 3))];
-        return volts / std::max(scaleA, scaleB);
+        switch(mathOperation()) {
+            case MathOperation::Multiply: return volts / std::max(scaleA * scaleB, 1e-12);
+            case MathOperation::Divide: return volts; // 1.0 / div
+            case MathOperation::Sqrt: return volts / std::max(std::sqrt(std::max(scaleA, 1e-6)), 1e-4);
+            case MathOperation::Differentiate: {
+                const double vPerSecDiv = (4.0 * scaleA) / std::max(secondsPerDivision(), 1e-12);
+                return volts / std::max(vPerSecDiv, 1e-12);
+            }
+            case MathOperation::Integrate: {
+                const double vSecDiv = scaleA * std::max(secondsPerDivision(), 1e-12);
+                return volts / std::max(vSecDiv, 1e-18);
+            }
+            default:
+                return volts / std::max(scaleA, scaleB);
+        }
     }
     if(ch >= kChannelCount) {
         return 0.0;
@@ -447,15 +547,33 @@ FixedString<63> ScopeModel::verticalTickLabel(std::size_t ch, int divisionsFromC
     constexpr std::array<double, 4> kProbeScales{1.0, 10.0, 100.0, 1000.0};
     if(ch == kChannelCount && mathEnabled()) {
         FixedString<63> label;
+        const double scaleA = channels()[mathSourceA()].voltsPerDivision *
+            kProbeScales[static_cast<std::size_t>(std::clamp(channels()[mathSourceA()].probeRatioIndex, 0, 3))];
+        const double scaleB = channels()[mathSourceB()].voltsPerDivision *
+            kProbeScales[static_cast<std::size_t>(std::clamp(channels()[mathSourceB()].probeRatioIndex, 0, 3))];
         if(mathOperation() == MathOperation::Fft) {
             label.format("%d dBV", divisionsFromCenter * 10);
-        }
-        else {
-            const double scaleA = channels()[mathSourceA()].voltsPerDivision *
-                kProbeScales[static_cast<std::size_t>(std::clamp(channels()[mathSourceA()].probeRatioIndex, 0, 3))];
-            const double scaleB = channels()[mathSourceB()].voltsPerDivision *
-                kProbeScales[static_cast<std::size_t>(std::clamp(channels()[mathSourceB()].probeRatioIndex, 0, 3))];
-            label = format::voltage(static_cast<double>(divisionsFromCenter) * std::max(scaleA, scaleB));
+        } else if(mathOperation() == MathOperation::Multiply) {
+            const double v2 = static_cast<double>(divisionsFromCenter) * std::max(scaleA * scaleB, 1e-12);
+            label.format("%.3g V^2", v2);
+        } else if(mathOperation() == MathOperation::Divide) {
+            label.format("%d", divisionsFromCenter);
+        } else if(mathOperation() == MathOperation::Differentiate) {
+            const double vPerSec = static_cast<double>(divisionsFromCenter) * (4.0 * scaleA) /
+                                   std::max(secondsPerDivision(), 1e-12);
+            if(std::fabs(vPerSec) >= 1e6) label.format("%.2g MV/s", vPerSec / 1e6);
+            else if(std::fabs(vPerSec) >= 1e3) label.format("%.2g kV/s", vPerSec / 1e3);
+            else label.format("%.2g V/s", vPerSec);
+        } else if(mathOperation() == MathOperation::Integrate) {
+            const double vSec = static_cast<double>(divisionsFromCenter) * scaleA * secondsPerDivision();
+            if(std::fabs(vSec) >= 1e-3) label.format("%.2g mVs", vSec * 1e3);
+            else if(std::fabs(vSec) >= 1e-6) label.format("%.2g uVs", vSec * 1e6);
+            else label.format("%.2g nVs", vSec * 1e9);
+        } else {
+            const double divScale = mathOperation() == MathOperation::Sqrt
+                ? std::max(std::sqrt(std::max(scaleA, 1e-6)), 1e-4)
+                : std::max(scaleA, scaleB);
+            label = format::voltage(static_cast<double>(divisionsFromCenter) * divScale);
         }
         return label;
     }
@@ -1452,6 +1570,19 @@ void ScopeModel::refreshCachedState() const
             mathCard.scale = "10 dB/";
             mathCard.offset = "0 dBV";
         }
+        else if(mathOperation() == MathOperation::Multiply) {
+            const double scaleA = channels()[mathSourceA()].voltsPerDivision *
+                                  probeRatioScale(channels()[mathSourceA()].probeRatioIndex);
+            const double scaleB = channels()[mathSourceB()].voltsPerDivision *
+                                  probeRatioScale(channels()[mathSourceB()].probeRatioIndex);
+            const double v2 = std::max(scaleA * scaleB, 1e-12);
+            mathCard.scale.format("%.3g V^2/", v2);
+            mathCard.offset = "0 V^2";
+        }
+        else if(mathOperation() == MathOperation::Divide) {
+            mathCard.scale = "1 /div";
+            mathCard.offset = "0";
+        }
         else {
             const double scaleA = channels()[mathSourceA()].voltsPerDivision *
                                   probeRatioScale(channels()[mathSourceA()].probeRatioIndex);
@@ -2088,6 +2219,33 @@ void ScopeModel::setMemoryDepth(MemoryDepth depth)
     auto previous = settings_;
     settings_.memoryDepth = depth;
     commit(std::move(previous));
+}
+
+void ScopeModel::setSpectrumWindow(SpectrumWindow window)
+{
+    auto previous = settings_;
+    settings_.spectrumWindow = window;
+    commit(std::move(previous));
+}
+
+void ScopeModel::setSpectrumFftSize(SpectrumFftSize size)
+{
+    auto previous = settings_;
+    settings_.spectrumFftSize = size;
+    commit(std::move(previous));
+}
+
+void ScopeModel::setSpectrumAvgMode(SpectrumAvgMode mode)
+{
+    auto previous = settings_;
+    settings_.spectrumAvgMode = mode;
+    commit(std::move(previous));
+}
+
+void ScopeModel::resetSpectrumAverage()
+{
+    ++spectrumAvgResetGen_;
+    markRevisionChanged();
 }
 
 void ScopeModel::configureTrigger(TriggerType type, TriggerSlope slope, PulseCondition condition,

@@ -1,3 +1,4 @@
+#include "core_fft.hpp"
 #include "scope_format.hpp"
 #include "scope_model.hpp"
 
@@ -1246,6 +1247,120 @@ void testUiAuditRegressions()
     assert(!tile(live, "Clear persistence").enabled);
 }
 
+void testSprint2SpectrumAndMath()
+{
+    ScopeModel model;
+    /* 1. All 10 Math operations: numerical accuracy + overflow/zero-guard safety. */
+    const double t = 0.123e-6;
+    const double vA = model.sampleVoltage(0, t);
+    const double vB = model.sampleVoltage(1, t);
+    /* Multiply must scale by scaleA * scaleB (V^2/div) with V^2/mV^2 tick units. */
+    model.configureMath(true, MathOperation::Multiply, 0, 1);
+    const double sA = model.channels()[0].voltsPerDivision;
+    const double sB = model.channels()[1].voltsPerDivision;
+    assert(near(model.displayDivisions(kChannelCount, vA * vB), (vA * vB) / (sA * sB)));
+    assert(model.verticalTickLabel(kChannelCount, 1).view().find("V^2") != std::string_view::npos);
+    /* Kaiser ENBW must evaluate exact N (including 4096 and 16384), not cap at 1024. */
+    const double enbw1k = spectrumWindowEnbwBins(SpectrumWindow::Kaiser, 1024);
+    const double enbw16k = spectrumWindowEnbwBins(SpectrumWindow::Kaiser, 16384);
+    assert(std::fabs(enbw1k - 1.66572481) < 1e-6 && std::fabs(enbw16k - 1.66572463) < 1e-6);
+
+    model.configureMath(true, MathOperation::Divide, 0, 1);
+    const double denom = std::fabs(vB) < 1e-6 ? (vB < 0.0 ? -1e-6 : 1e-6) : vB;
+    assert(near(model.sampleVoltage(kChannelCount, t), std::clamp(vA / denom, -1e4, 1e4)));
+    /* Zero-division saturation guard when Source B is GND coupled. */
+    model.dispatch(UiAction::SelectChannel, 1);
+    open(model, MenuPage::Vertical);
+    edit(model, "Coupling", 2); /* DC -> GND */
+    const double divGnd = model.sampleVoltage(kChannelCount, t);
+    assert(std::isfinite(divGnd) && std::fabs(divGnd) <= 1e4 + 1e-9);
+    edit(model, "Coupling", 1); /* GND -> DC */
+
+    model.configureMath(true, MathOperation::Abs, 0, 1);
+    assert(near(model.sampleVoltage(kChannelCount, t), std::fabs(vA)));
+    model.configureMath(true, MathOperation::Sqrt, 0, 1);
+    const double sqNeg = model.sampleVoltage(kChannelCount, 0.75e-6);
+    assert(std::isfinite(sqNeg) && sqNeg >= 0.0);
+    model.configureMath(true, MathOperation::Differentiate, 0, 1);
+    assert(std::isfinite(model.sampleVoltage(kChannelCount, t)));
+    model.configureMath(true, MathOperation::Integrate, 0, 1);
+    assert(std::isfinite(model.sampleVoltage(kChannelCount, t)));
+    assert(near(model.sampleVoltage(kChannelCount, model.screenTime(0.0)), 0.0));
+
+    /* 2. Unified Spectrum Analysis: 4096-pt Kaiser + harmonic peak table + ENBW metrics + averaging. */
+    constexpr std::size_t kN = 4096;
+    constexpr double kFs = 100e6;
+    constexpr double kF1 = 3.012e6; // off-bin (bin ~123.37) to stress sub-bin interpolation
+    constexpr double kAmp1 = 0.4;   // 0.4 Vpk = 0.28284 Vrms = -10.969 dBV
+    constexpr double kAmp2 = 0.04;  // -20 dBc H2
+    constexpr double kAmp3 = 0.01;  // -32 dBc H3
+    static std::array<std::int16_t, kN> buf{};
+    for(std::size_t i = 0; i < kN; ++i) {
+        const double sec = static_cast<double>(i) / kFs;
+        const double v = kAmp1 * std::sin(2.0 * 3.14159265358979323846 * kF1 * sec) +
+                         kAmp2 * std::sin(2.0 * 3.14159265358979323846 * 2.0 * kF1 * sec) +
+                         kAmp3 * std::sin(2.0 * 3.14159265358979323846 * 3.0 * kF1 * sec);
+        buf[i] = static_cast<std::int16_t>(std::lround(v / (0.008 / 256.0)));
+    }
+    ExternalCaptureView ext{};
+    ext.channelCount = 1;
+    ext.revision = 1;
+    ext.triggerTimeSeconds = static_cast<double>(kN / 2) / kFs;
+    ext.channels[0].samples = buf.data();
+    ext.channels[0].sampleCount = kN;
+    ext.channels[0].sampleRateHz = kFs;
+    ext.channels[0].voltsPerCode = 0.008;
+    assert(model.ingestExternalCapture(ext));
+    model.dispatch(UiAction::SelectChannel, 0);
+    model.setSpectrumFftSize(SpectrumFftSize::Pts4096);
+    model.setSpectrumWindow(SpectrumWindow::Kaiser);
+    model.setSpectrumAvgMode(SpectrumAvgMode::Off);
+    /* Expand Span to 20 MHz so H1 (3.012 MHz), H2 (6.024 MHz), H3 (9.036 MHz) are all visible. */
+    open(model, MenuPage::Spectrum);
+    edit(model, "Span", 3);
+
+    SpectrumAnalysisResult spec{};
+    assert(calculateSpectrumAnalysis(model, spec) && spec.valid && spec.metricsValid);
+    assert(spec.fftSize == 4096);
+    const double binHz = kFs / static_cast<double>(kN);
+    assert(std::fabs(spec.fundHz - kF1) < 0.05 * binHz);
+    const double expectedFundDbv = 20.0 * std::log10(kAmp1 / std::sqrt(2.0));
+    assert(std::fabs(spec.fundDbv - expectedFundDbv) < 0.05);
+    /* Analytical THD = 10*log10((0.04^2 + 0.01^2)/0.4^2) = -19.737 dB */
+    assert(std::fabs(spec.thdDb - (-19.737)) < 0.35);
+    /* Analytical SFDR = 20*log10(0.4/0.04) = 20.0 dB */
+    assert(std::fabs(spec.sfdrDb - 20.0) < 0.25);
+    assert(spec.peakCount >= 3);
+    assert(spec.peaks[0].harmonicOrder == 1 && spec.peaks[1].harmonicOrder == 2 && spec.peaks[2].harmonicOrder == 3);
+
+    /* 3. Spectrum RMS averaging advances on new waveformRevision and resets cleanly. */
+    model.setSpectrumAvgMode(SpectrumAvgMode::Rms);
+    assert(calculateSpectrumAnalysis(model, spec) && spec.averageCount == 1);
+    /* Same waveformRevision must NOT double-count into average. */
+    assert(calculateSpectrumAnalysis(model, spec) && spec.averageCount == 1);
+    ext.revision = 2;
+    assert(model.ingestExternalCapture(ext));
+    assert(calculateSpectrumAnalysis(model, spec) && spec.averageCount == 2);
+    model.resetSpectrumAverage();
+    assert(calculateSpectrumAnalysis(model, spec) && spec.averageCount == 1);
+
+    /* 4. v3 Settings round-trip preserves Sprint 2 spectrum & math fields. */
+    model.setSpectrumFftSize(SpectrumFftSize::Pts16384);
+    model.setSpectrumWindow(SpectrumWindow::Kaiser);
+    model.setSpectrumAvgMode(SpectrumAvgMode::MaxHold);
+    model.configureMath(true, MathOperation::Differentiate, 0, 2);
+    std::array<std::uint8_t, 8192> saved{};
+    const std::size_t bytes = model.saveSettings(saved.data(), saved.size());
+    assert(bytes > 0);
+    ScopeModel restored;
+    assert(restored.loadSettings(saved.data(), bytes));
+    assert(restored.spectrumFftSize() == SpectrumFftSize::Pts16384);
+    assert(restored.spectrumWindow() == SpectrumWindow::Kaiser);
+    assert(restored.spectrumAvgMode() == SpectrumAvgMode::MaxHold);
+    assert(restored.mathEnabled() && restored.mathOperation() == MathOperation::Differentiate);
+    assert(restored.mathSourceA() == 0 && restored.mathSourceB() == 2);
+}
+
 } // namespace
 
 int main()
@@ -1263,5 +1378,6 @@ int main()
     testNotificationsToastAndSaveRecallSlots();
     testZeroAllocationsAndModelSize();
     testUiAuditRegressions();
+    testSprint2SpectrumAndMath();
     std::cout << "All ScopeModel tests passed.\n";
 }
