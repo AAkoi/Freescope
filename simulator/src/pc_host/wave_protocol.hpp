@@ -14,14 +14,26 @@ constexpr std::uint16_t kWaveV1Version = 1U;
 constexpr std::uint16_t kWaveV1HeaderBytes = 32U;
 constexpr std::uint16_t kWaveV2Version = 2U;
 constexpr std::uint16_t kWaveV2HeaderBytes = 96U;
+constexpr std::uint16_t kWaveV3Version = 3U;
+constexpr std::uint16_t kWaveV3MaxHeaderBytes = 512U;
 constexpr std::uint16_t kWaveFlagTriggered = 0x0001U;
 constexpr std::uint16_t kWaveFlagClipping = 0x0002U;
 constexpr std::uint16_t kWaveFlagCrcValid = 0x0004U;
+constexpr std::uint16_t kWaveFlagHeaderCrc = 0x0008U;
+
+enum WaveTlvTag : std::uint16_t {
+    kWaveTlvChSampleRateHz   = 0x0001U,
+    kWaveTlvChVoltsPerCodeNv = 0x0002U,
+    kWaveTlvChOffsetUv       = 0x0003U,
+    kWaveTlvTriggerOffsetPs  = 0x0004U,
+    kWaveTlvAcqSubMode       = 0x0005U,
+    kWaveTlvHeaderCrc32      = 0x00FFU,
+};
 
 constexpr std::size_t kMaxWaveChannels = 4U;
 constexpr std::size_t kMaxWaveDepth = 16384U;
 constexpr std::size_t kMaxWaveFrameBytes =
-    kWaveV2HeaderBytes + kMaxWaveChannels * kMaxWaveDepth * sizeof(std::int16_t);
+    kWaveV3MaxHeaderBytes + kMaxWaveChannels * kMaxWaveDepth * sizeof(std::int16_t);
 
 struct WaveHeader {
     std::uint32_t magic = 0;
@@ -51,10 +63,28 @@ struct WaveMetaV2 {
     std::array<std::uint8_t, kMaxWaveChannels> chCoupling{};
 };
 
+struct WaveMetaV3Tlv {
+    bool hasChSampleRate = false;
+    std::array<std::uint64_t, kMaxWaveChannels> chSampleRateHz{};
+    bool hasChVoltsPerCode = false;
+    std::array<std::uint64_t, kMaxWaveChannels> chVoltsPerCodeNv{};
+    bool hasChOffsetUv = false;
+    std::array<std::int32_t, kMaxWaveChannels> chOffsetUv{};
+    bool hasTriggerOffsetPs = false;
+    std::int64_t triggerOffsetPs = 0;
+    bool hasAcqSubMode = false;
+    std::uint8_t acqSubMode = 0; /* 0=Normal, 1=PeakDetect, 2=HighRes, 3=Average, 4=Roll */
+    std::uint8_t avgCount = 1;
+    bool headerCrcChecked = false;
+    bool headerCrcValid = true;
+};
+
 struct DecodedWaveFrame {
     WaveHeader header{};
     bool hasMetaV2 = false;
     WaveMetaV2 meta{};
+    bool hasMetaV3 = false;
+    WaveMetaV3Tlv metaV3{};
     bool crcChecked = false;
     bool crcValid = true;
     std::uint64_t receiveTimestampNs = 0;
@@ -97,9 +127,15 @@ std::size_t countActiveChannels(std::uint8_t channelMask);
 
 bool parseWaveHeader(const std::uint8_t* bytes, std::size_t len, WaveHeader& hdr,
                      WaveMetaV2& meta, bool& hasMetaV2);
+bool parseWaveHeaderV3(const std::uint8_t* bytes, std::size_t len, WaveHeader& hdr,
+                       WaveMetaV2& meta, bool& hasMetaV2,
+                       WaveMetaV3Tlv& tlv, bool& hasMetaV3);
 
 std::size_t packWaveHeaderV1(const WaveHeader& hdr, std::uint8_t* out, std::size_t cap);
 std::size_t packWaveHeaderV2(const WaveHeader& hdr, const WaveMetaV2& meta,
+                             std::uint8_t* out, std::size_t cap);
+std::size_t packWaveHeaderV3(const WaveHeader& hdr, const WaveMetaV2& meta,
+                             const WaveMetaV3Tlv& tlv, bool includeHeaderCrc,
                              std::uint8_t* out, std::size_t cap);
 
 bool decodeWaveFrame(const std::uint8_t* frameBytes, std::size_t frameLen,

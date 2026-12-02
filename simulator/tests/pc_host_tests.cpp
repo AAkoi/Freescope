@@ -442,6 +442,241 @@ void testUsb3Reserved()
     transport->stop();
 }
 
+void testUsb3V3TlvProtocolAndForwardCompat()
+{
+    constexpr std::size_t kPts = 256;
+    WaveHeader h{};
+    h.magic = kWaveMagic;
+    h.version = kWaveV3Version;
+    h.seq = 123;
+    h.timestampUs = 555000;
+    h.channelMask = 0x03;
+    h.sampleFormat = 1; /* int16 Q8.8 */
+    h.flags = kWaveFlagTriggered | kWaveFlagCrcValid;
+    h.pointCount = kPts;
+    h.payloadBytes = static_cast<std::uint32_t>(2 * kPts * sizeof(std::int16_t));
+
+    WaveMetaV2 m2{};
+    m2.sampleRateHz = 250000000ULL;
+    m2.triggerOffsetPs = -100000;
+    m2.timebaseNsDiv = 1000;
+    m2.voltsPerDivUv = {{200000U, 500000U, 200000U, 200000U}};
+    m2.offsetUv = {{10000, -25000, 0, 0}};
+
+    WaveMetaV3Tlv tlv{};
+    tlv.hasChSampleRate = true;
+    tlv.chSampleRateHz = {{250000000ULL, 250000000ULL, 0ULL, 0ULL}};
+    tlv.hasChVoltsPerCode = true;
+    tlv.chVoltsPerCodeNv = {{8125000ULL, 20250000ULL, 8000000ULL, 8000000ULL}};
+    tlv.hasChOffsetUv = true;
+    tlv.chOffsetUv = {{12345, -54321, 0, 0}};
+    tlv.hasTriggerOffsetPs = true;
+    tlv.triggerOffsetPs = -333333;
+    tlv.hasAcqSubMode = true;
+    tlv.acqSubMode = 2U; /* HighRes */
+    tlv.avgCount = 8U;
+
+    std::vector<std::uint8_t> buf(kWaveV3MaxHeaderBytes + h.payloadBytes, 0U);
+    const std::size_t hdrBytes = packWaveHeaderV3(h, m2, tlv, true, buf.data(), buf.size());
+    CHECK(hdrBytes > kWaveV2HeaderBytes && hdrBytes <= kWaveV3MaxHeaderBytes);
+
+    /* Fill payload & finalize payload CRC + header CRC */
+    for(std::size_t i = 0; i < 2 * kPts; ++i) {
+        const auto q = static_cast<std::int16_t>((i % 32 < 16) ? 10240 : -10240);
+        buf[hdrBytes + i * 2U] = static_cast<std::uint8_t>(static_cast<std::uint16_t>(q) & 0xFFU);
+        buf[hdrBytes + i * 2U + 1U] = static_cast<std::uint8_t>((static_cast<std::uint16_t>(q) >> 8U) & 0xFFU);
+    }
+    h.payloadCrc32 = ieeeCrc32(buf.data() + hdrBytes, h.payloadBytes);
+    CHECK(packWaveHeaderV3(h, m2, tlv, true, buf.data(), buf.size()) == hdrBytes);
+
+    DecodedWaveFrame dec{};
+    const std::array<double, 4> fb{{0.2, 0.2, 0.2, 0.2}};
+    CHECK(decodeWaveFrame(buf.data(), hdrBytes + h.payloadBytes, fb, 1e-6, 100e6, dec));
+    CHECK(dec.hasMetaV2 && dec.hasMetaV3);
+    CHECK(dec.metaV3.headerCrcChecked && dec.metaV3.headerCrcValid);
+    CHECK(dec.metaV3.acqSubMode == 2U && dec.metaV3.avgCount == 8U);
+    CHECK(std::fabs(dec.voltsPerCode[0] - 0.008125) < 1e-9);
+    CHECK(std::fabs(dec.offsetVolts[0] - 0.012345) < 1e-9);
+    CHECK(std::fabs(dec.offsetVolts[1] - (-0.054321)) < 1e-9);
+
+    /* Corrupt 1 byte inside v3 TLV header -> header CRC check must reject frame! */
+    buf[kWaveV2HeaderBytes + 6U] ^= 0x01U;
+    DecodedWaveFrame bad{};
+    CHECK(!decodeWaveFrame(buf.data(), hdrBytes + h.payloadBytes, fb, 1e-6, 100e6, bad));
+    CHECK(bad.crcChecked && !bad.crcValid);
+}
+
+void testUsb3VirtualDeviceStreamFaultsHotplugAnd10MptsResume()
+{
+    auto vdev = std::make_shared<VirtualCh32Device>(120, 512, true);
+    TransportConfig cfg{};
+    cfg.mode = DeviceMode::Usb3;
+    cfg.host = "virtual://ch32-v3";
+    cfg.streamFps = 120;
+    cfg.streamDepth = 512;
+    cfg.crcEnabled = true;
+
+    Usb3Transport usb3(cfg, vdev);
+    FrameRecorder recorder;
+    const std::string recPath = "pc_host_usb3_test.fsw";
+    CHECK(recorder.start(recPath));
+    usb3.setRecorder(&recorder);
+    CHECK(usb3.start());
+
+    std::string idn;
+    CHECK(usb3.sendCommandSync("*IDN?", idn) && idn.find("CH32H417-VirtualUSB3") != std::string::npos);
+
+    /* Wait for live v3 TLV frames + ingest into ScopeModel */
+    auto frame = std::make_unique<DecodedWaveFrame>();
+    std::uint64_t skipped = 0;
+    bool gotV3 = false;
+    for(int attempt = 0; attempt < 150 && !gotV3; ++attempt) {
+        if(usb3.popLatestFrame(*frame, skipped) && frame->hasMetaV3) {
+            gotV3 = true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(gotV3);
+    CHECK(frame->metaV3.headerCrcValid && frame->metaV3.acqSubMode == 2U);
+
+    ScopeModel model;
+    ExternalCaptureView ext{};
+    ext.channelCount = kChannelCount;
+    ext.triggerTimeSeconds = frame->triggerTimeSeconds;
+    ext.revision = 1;
+    for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+        ext.channels[ch].samples = frame->samplesQ88[ch].data();
+        ext.channels[ch].sampleCount = frame->pointsPerChannel;
+        ext.channels[ch].sampleRateHz = frame->effectiveSampleRateHz;
+        ext.channels[ch].voltsPerCode = frame->voltsPerCode[ch];
+        ext.channels[ch].offsetVolts = frame->offsetVolts[ch];
+        ext.channels[ch].measurements = frame->measurements[ch];
+    }
+    CHECK(model.ingestExternalCapture(ext));
+    CHECK(model.externalCapture() != nullptr);
+
+    /* Inject faults: drop + seq jump + CRC corruption + slow consumer overflow */
+    vdev->injectDropNextFrame();
+    vdev->injectCrcCorruptNextFrame();
+    vdev->injectSeqJumpOnce(4);
+    std::this_thread::sleep_for(std::chrono::milliseconds(180)); /* Let ring fill -> slow-consumer drops */
+
+    /* Simulate hot-unplug -> Reconnecting -> replug -> Connected recovery */
+    vdev->setAttached(false);
+    bool sawReconnect = false;
+    for(int i = 0; i < 80; ++i) {
+        if(usb3.state() == TransportState::Reconnecting) {
+            sawReconnect = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(sawReconnect);
+
+    vdev->setAttached(true);
+    bool sawRecovered = false;
+    for(int i = 0; i < 80; ++i) {
+        if(usb3.state() == TransportState::Connected) {
+            sawRecovered = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(sawRecovered);
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+
+    const TransportStats st = usb3.stats();
+    CHECK(st.rxFrames >= 10U);
+    CHECK(st.crcErrors >= 1U);
+    CHECK(st.seqGaps >= 1U);
+    CHECK(st.droppedFrames >= 1U);
+
+    usb3.stop();
+    recorder.stop();
+    CHECK(recorder.framesWritten() >= 10U);
+    std::remove(recPath.c_str());
+
+    /* 10 Mpts (10,000,000 points, 20 MiB Q8.8) deep memory export with:
+     * 1) injected chunk CRC error (auto-retried)
+     * 2) injected hot-unplug at 4,000,000 points
+     * 3) replug + seamless resumable continuation from 4,000,000 -> 10,000,000
+     * 4) full 10 Mpts IEEE CRC32 match + binary/CSV export verification! */
+    CHECK(vdev->open());
+    vdev->injectDeepChunkCrcCorruptOnce();
+    vdev->injectDeepDisconnectAtOffset(4000000U);
+
+    DeepExportRequest dreq{};
+    dreq.transferId = 99U;
+    dreq.channelMask = 0x01U;
+    dreq.sampleFormat = 1U;
+    dreq.startPoint = 0U;
+    dreq.totalPoints = 10000000U;
+    dreq.chunkPoints = 65536U;
+
+    const std::string binPath = "pc_host_10mpts_test.bin";
+    const std::string csvPath = "pc_host_10mpts_test.csv";
+    DeepExportResult part1 = usb3.exportDeepMemory(dreq, nullptr, binPath, csvPath);
+    CHECK(part1.interrupted && !part1.completed);
+    CHECK(part1.verifiedPoints >= 3932160U && part1.verifiedPoints < 10000000U);
+    CHECK(part1.crcRetries >= 1U);
+
+    /* Re-attach device and resume strictly from breakpoint! */
+    vdev->setAttached(true);
+    CHECK(vdev->open());
+    DeepExportResult finalRes = usb3.exportDeepMemory(dreq, &part1, binPath, csvPath);
+    CHECK(finalRes.completed && !finalRes.interrupted && !finalRes.ioError);
+    CHECK(finalRes.verifiedPoints == 10000000U);
+    CHECK(finalRes.totalBytes == 20000000ULL);
+    CHECK(finalRes.csvRowsWritten == 1024U);
+    CHECK(finalRes.crcMatched && finalRes.runningCrc32 == finalRes.expectedTotalCrc32);
+    CHECK(finalRes.loopbackMiBps > 0.0);
+
+    std::ifstream binIfs(binPath, std::ios::binary | std::ios::ate);
+    CHECK(binIfs.good() && static_cast<std::uint64_t>(binIfs.tellg()) == 20000000ULL);
+    binIfs.close();
+    std::ifstream csvIfs(csvPath);
+    CHECK(csvIfs.good());
+    std::string headerLine;
+    std::getline(csvIfs, headerLine);
+    CHECK(headerLine == "index,ch0_q88");
+    csvIfs.close();
+    std::remove(binPath.c_str());
+    std::remove(csvPath.c_str());
+
+    /* Verify CSV resume continuity across an interruption (128 pts total, cut at 64, 128 CSV rows) */
+    {
+        DeepExportRequest csvReq = dreq;
+        csvReq.transferId = 100U;
+        csvReq.totalPoints = 128U;
+        csvReq.chunkPoints = 64U;
+        const std::string cPath = "pc_host_csv_resume_test.csv";
+        vdev->injectDeepDisconnectAtOffset(64U);
+        DeepExportResult c1 = usb3.exportDeepMemory(csvReq, nullptr, "", cPath, 128U);
+        CHECK(c1.interrupted && !c1.completed && c1.verifiedPoints == 64U && c1.csvRowsWritten == 64U);
+        vdev->setAttached(true);
+        CHECK(vdev->open());
+        DeepExportResult c2 = usb3.exportDeepMemory(csvReq, &c1, "", cPath, 128U);
+        CHECK(c2.completed && !c2.ioError && c2.crcMatched && c2.csvRowsWritten == 128U);
+        std::ifstream cf(cPath);
+        std::size_t lineCount = 0;
+        std::string line;
+        while(std::getline(cf, line)) ++lineCount;
+        cf.close();
+        std::remove(cPath.c_str());
+        CHECK(lineCount == 129U); /* 1 header + 128 contiguous data rows */
+    }
+
+    /* Verify unwritable output path reports ioError and NEVER reports completed/crcMatched! */
+    DeepExportRequest badPathReq = dreq;
+    badPathReq.totalPoints = 65536U;
+    DeepExportResult badRes = usb3.exportDeepMemory(badPathReq, nullptr, "nonexistent_dir_xyz/out.bin", "");
+    CHECK(badRes.ioError && !badRes.completed && !badRes.crcMatched);
+
+    std::printf("USB3 virtual 10 Mpts resumable export PASSED: 20,000,000 B, CRC=0x%08X, "
+                "retries=%u, in-process loopback ceiling=%.1f MiB/s (NOT physical USB3 speed).\n",
+                finalRes.runningCrc32, finalRes.crcRetries, finalRes.loopbackMiBps);
+}
+
 } // namespace
 
 int main()
@@ -452,6 +687,8 @@ int main()
     testMockTransportRecorderAndModelIngest();
     testTcpLoopbackTransport();
     testUsb3Reserved();
+    testUsb3V3TlvProtocolAndForwardCompat();
+    testUsb3VirtualDeviceStreamFaultsHotplugAnd10MptsResume();
     std::puts("pc_host_tests PASSED (all assertions)");
     return 0;
 }

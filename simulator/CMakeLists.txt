@@ -59,8 +59,8 @@ file(GENERATE OUTPUT "${FONT_DATA_CPP}" CONTENT "${FONT_DATA_CONTENT}")
 file(GLOB FREESCOPE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/pc_host/*.cpp")
-add_executable(freescope_simulator ${FREESCOPE_SOURCES} "${FONT_DATA_CPP}")
-target_include_directories(freescope_simulator PRIVATE src)
+add_executable(freescope_simulator ${FREESCOPE_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/../ch32/src/ch32_bridge.c" "${FONT_DATA_CPP}")
+target_include_directories(freescope_simulator PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}/../ch32/src")
 target_link_libraries(freescope_simulator PRIVATE lvgl::lvgl SDL2::SDL2-static)
 if(WIN32)
     target_link_libraries(freescope_simulator PRIVATE dwmapi psapi ws2_32)
@@ -75,13 +75,15 @@ add_executable(pc_host_tests
     src/pc_host/mock_usb_transport.cpp
     src/pc_host/tcp_debug_transport.cpp
     src/pc_host/usb3_transport.cpp
+    src/pc_host/usb3_virtual_device.cpp
+    ../ch32/src/ch32_bridge.c
     src/scope_model.cpp
     src/scope_dialog.cpp
     src/scope_format.cpp
     src/core_fft.cpp
     src/core_storage.cpp
 )
-target_include_directories(pc_host_tests PRIVATE src)
+target_include_directories(pc_host_tests PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}/../ch32/src")
 if(WIN32)
     target_link_libraries(pc_host_tests PRIVATE ws2_32)
 else()

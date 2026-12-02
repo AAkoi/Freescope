@@ -247,11 +247,91 @@ std::size_t packWaveHeaderV2(const WaveHeader& hdr, const WaveMetaV2& meta,
     return p;
 }
 
-bool parseWaveHeader(const std::uint8_t* bytes, std::size_t len, WaveHeader& hdr,
-                     WaveMetaV2& meta, bool& hasMetaV2)
+std::size_t packWaveHeaderV3(const WaveHeader& hdr, const WaveMetaV2& meta,
+                             const WaveMetaV3Tlv& tlv, bool includeHeaderCrc,
+                             std::uint8_t* out, std::size_t cap)
+{
+    if(out == nullptr || cap < kWaveV2HeaderBytes) return 0;
+    const std::size_t base = packWaveHeaderV2(hdr, meta, out, cap);
+    if(base != kWaveV2HeaderBytes) return 0;
+
+    std::size_t p = kWaveV2HeaderBytes;
+    auto writeTlvHdr = [&](std::uint16_t tag, std::uint16_t valLen) -> bool {
+        const std::size_t aligned = (static_cast<std::size_t>(valLen) + 3U) & ~std::size_t(3U);
+        if(p + 4U + aligned > cap || p + 4U + aligned > kWaveV3MaxHeaderBytes) return false;
+        putLe16(out + p, tag);
+        putLe16(out + p + 2U, valLen);
+        p += 4U;
+        return true;
+    };
+    auto padTo4 = [&](std::uint16_t valLen) {
+        const std::size_t rem = static_cast<std::size_t>(valLen) & 3U;
+        if(rem != 0U) {
+            for(std::size_t k = 0; k < 4U - rem; ++k) out[p++] = 0U;
+        }
+    };
+
+    if(tlv.hasChSampleRate) {
+        if(!writeTlvHdr(kWaveTlvChSampleRateHz, 32U)) return 0;
+        for(std::size_t i = 0; i < kMaxWaveChannels; ++i, p += 8U) {
+            putLe64(out + p, tlv.chSampleRateHz[i]);
+        }
+    }
+    if(tlv.hasChVoltsPerCode) {
+        if(!writeTlvHdr(kWaveTlvChVoltsPerCodeNv, 32U)) return 0;
+        for(std::size_t i = 0; i < kMaxWaveChannels; ++i, p += 8U) {
+            putLe64(out + p, tlv.chVoltsPerCodeNv[i]);
+        }
+    }
+    if(tlv.hasChOffsetUv) {
+        if(!writeTlvHdr(kWaveTlvChOffsetUv, 16U)) return 0;
+        for(std::size_t i = 0; i < kMaxWaveChannels; ++i, p += 4U) {
+            putLe32(out + p, static_cast<std::uint32_t>(tlv.chOffsetUv[i]));
+        }
+    }
+    if(tlv.hasTriggerOffsetPs) {
+        if(!writeTlvHdr(kWaveTlvTriggerOffsetPs, 8U)) return 0;
+        putLe64(out + p, static_cast<std::uint64_t>(tlv.triggerOffsetPs));
+        p += 8U;
+    }
+    if(tlv.hasAcqSubMode) {
+        if(!writeTlvHdr(kWaveTlvAcqSubMode, 4U)) return 0;
+        out[p++] = tlv.acqSubMode;
+        out[p++] = tlv.avgCount;
+        out[p++] = 0U;
+        out[p++] = 0U;
+        padTo4(4U);
+    }
+
+    const std::size_t finalHeaderBytes = p + (includeHeaderCrc ? 8U : 0U);
+    if(finalHeaderBytes > cap || finalHeaderBytes > kWaveV3MaxHeaderBytes) return 0;
+
+    /* Finalize version=3, headerBytes, and optional kWaveFlagHeaderCrc before computing header CRC */
+    putLe16(out + 4U, kWaveV3Version);
+    putLe16(out + 6U, static_cast<std::uint16_t>(finalHeaderBytes));
+    const std::uint16_t finalFlags = includeHeaderCrc
+                                         ? static_cast<std::uint16_t>(hdr.flags | kWaveFlagHeaderCrc)
+                                         : hdr.flags;
+    putLe16(out + 18U, finalFlags);
+
+    if(includeHeaderCrc) {
+        const std::uint32_t hcrc = ieeeCrc32(out, p);
+        putLe16(out + p, kWaveTlvHeaderCrc32);
+        putLe16(out + p + 2U, 4U);
+        putLe32(out + p + 4U, hcrc);
+        p += 8U;
+    }
+    return p;
+}
+
+bool parseWaveHeaderV3(const std::uint8_t* bytes, std::size_t len, WaveHeader& hdr,
+                       WaveMetaV2& meta, bool& hasMetaV2,
+                       WaveMetaV3Tlv& tlv, bool& hasMetaV3)
 {
     hasMetaV2 = false;
+    hasMetaV3 = false;
     meta = {};
+    tlv = {};
     if(bytes == nullptr || len < kWaveV1HeaderBytes) return false;
     hdr.magic = getLe32(bytes + 0);
     hdr.version = getLe16(bytes + 4);
@@ -269,8 +349,15 @@ bool parseWaveHeader(const std::uint8_t* bytes, std::size_t len, WaveHeader& hdr
     if(hdr.version == kWaveV1Version) {
         return hdr.headerBytes == kWaveV1HeaderBytes;
     }
-    if(hdr.version == kWaveV2Version) {
-        if(hdr.headerBytes != kWaveV2HeaderBytes || len < kWaveV2HeaderBytes) return false;
+    if(hdr.version == kWaveV2Version || hdr.version == kWaveV3Version) {
+        if(hdr.version == kWaveV2Version && hdr.headerBytes != kWaveV2HeaderBytes) return false;
+        if(hdr.version == kWaveV3Version &&
+           (hdr.headerBytes < kWaveV2HeaderBytes || hdr.headerBytes > kWaveV3MaxHeaderBytes ||
+            (hdr.headerBytes & 3U) != 0U)) {
+            return false;
+        }
+        if(len < hdr.headerBytes) return false;
+
         std::size_t p = kWaveV1HeaderBytes;
         meta.sampleRateHz = getLe64(bytes + p); p += 8;
         meta.triggerOffsetPs = static_cast<std::int64_t>(getLe64(bytes + p)); p += 8;
@@ -290,9 +377,74 @@ bool parseWaveHeader(const std::uint8_t* bytes, std::size_t len, WaveHeader& hdr
             meta.chCoupling[i] = bytes[p++];
         }
         hasMetaV2 = true;
+        if(hdr.version == kWaveV2Version) {
+            return true;
+        }
+
+        /* Parse 4-byte aligned TLV extension block in bytes [96 .. hdr.headerBytes) */
+        hasMetaV3 = true;
+        while(p < hdr.headerBytes) {
+            if(p + 4U > hdr.headerBytes) return false;
+            const std::uint16_t tag = getLe16(bytes + p);
+            const std::uint16_t vlen = getLe16(bytes + p + 2U);
+            const std::size_t aligned = (static_cast<std::size_t>(vlen) + 3U) & ~std::size_t(3U);
+            const std::size_t entryStart = p;
+            p += 4U;
+            if(p + aligned > hdr.headerBytes) return false;
+
+            if(tag == kWaveTlvChSampleRateHz && vlen == 32U) {
+                for(std::size_t i = 0; i < kMaxWaveChannels; ++i) {
+                    tlv.chSampleRateHz[i] = getLe64(bytes + p + i * 8U);
+                }
+                tlv.hasChSampleRate = true;
+            }
+            else if(tag == kWaveTlvChVoltsPerCodeNv && vlen == 32U) {
+                for(std::size_t i = 0; i < kMaxWaveChannels; ++i) {
+                    tlv.chVoltsPerCodeNv[i] = getLe64(bytes + p + i * 8U);
+                }
+                tlv.hasChVoltsPerCode = true;
+            }
+            else if(tag == kWaveTlvChOffsetUv && vlen == 16U) {
+                for(std::size_t i = 0; i < kMaxWaveChannels; ++i) {
+                    tlv.chOffsetUv[i] = static_cast<std::int32_t>(getLe32(bytes + p + i * 4U));
+                }
+                tlv.hasChOffsetUv = true;
+            }
+            else if(tag == kWaveTlvTriggerOffsetPs && vlen == 8U) {
+                tlv.triggerOffsetPs = static_cast<std::int64_t>(getLe64(bytes + p));
+                tlv.hasTriggerOffsetPs = true;
+            }
+            else if(tag == kWaveTlvAcqSubMode && vlen >= 2U) {
+                tlv.acqSubMode = bytes[p];
+                tlv.avgCount = bytes[p + 1U];
+                tlv.hasAcqSubMode = true;
+            }
+            else if(tag == kWaveTlvHeaderCrc32 && vlen == 4U) {
+                const std::uint32_t expected = getLe32(bytes + p);
+                const std::uint32_t actual = ieeeCrc32(bytes, entryStart);
+                tlv.headerCrcChecked = true;
+                tlv.headerCrcValid = (expected == actual);
+                if(!tlv.headerCrcValid) return false;
+            }
+            /* Unknown TLV tags are safely skipped for forward compatibility. */
+            p += aligned;
+        }
+        if((hdr.flags & kWaveFlagHeaderCrc) != 0U && !tlv.headerCrcChecked) {
+            tlv.headerCrcChecked = true;
+            tlv.headerCrcValid = false;
+            return false;
+        }
         return true;
     }
     return false;
+}
+
+bool parseWaveHeader(const std::uint8_t* bytes, std::size_t len, WaveHeader& hdr,
+                     WaveMetaV2& meta, bool& hasMetaV2)
+{
+    WaveMetaV3Tlv tlv{};
+    bool hasV3 = false;
+    return parseWaveHeaderV3(bytes, len, hdr, meta, hasMetaV2, tlv, hasV3);
 }
 
 bool decodeWaveFrame(const std::uint8_t* frameBytes, std::size_t frameLen,
@@ -302,8 +454,14 @@ bool decodeWaveFrame(const std::uint8_t* frameBytes, std::size_t frameLen,
 {
     WaveHeader hdr{};
     WaveMetaV2 meta{};
+    WaveMetaV3Tlv tlv{};
     bool hasMetaV2 = false;
-    if(!parseWaveHeader(frameBytes, frameLen, hdr, meta, hasMetaV2)) {
+    bool hasMetaV3 = false;
+    if(!parseWaveHeaderV3(frameBytes, frameLen, hdr, meta, hasMetaV2, tlv, hasMetaV3)) {
+        if(tlv.headerCrcChecked && !tlv.headerCrcValid) {
+            out.crcChecked = true;
+            out.crcValid = false;
+        }
         return false;
     }
     if(frameLen < static_cast<std::size_t>(hdr.headerBytes) + hdr.payloadBytes) {
@@ -329,6 +487,8 @@ bool decodeWaveFrame(const std::uint8_t* frameBytes, std::size_t frameLen,
             out.header = hdr;
             out.hasMetaV2 = hasMetaV2;
             out.meta = meta;
+            out.hasMetaV3 = hasMetaV3;
+            out.metaV3 = tlv;
             out.crcChecked = true;
             out.crcValid = false;
             return false;
@@ -338,8 +498,10 @@ bool decodeWaveFrame(const std::uint8_t* frameBytes, std::size_t frameLen,
     out.header = hdr;
     out.hasMetaV2 = hasMetaV2;
     out.meta = meta;
-    out.crcChecked = crcChecked;
-    out.crcValid = crcValid;
+    out.hasMetaV3 = hasMetaV3;
+    out.metaV3 = tlv;
+    out.crcChecked = crcChecked || tlv.headerCrcChecked;
+    out.crcValid = crcValid && tlv.headerCrcValid;
     out.pointsPerChannel = hdr.pointCount;
     out.channelPresent.fill(false);
 
@@ -347,9 +509,17 @@ bool decodeWaveFrame(const std::uint8_t* frameBytes, std::size_t frameLen,
                              ? static_cast<double>(meta.timebaseNsDiv) * 1e-9
                              : (fallbackTimebaseSecPerDiv > 0.0 ? fallbackTimebaseSecPerDiv : 1e-6);
     const double windowSeconds = 10.0 * tbSec;
-    const double nominalRate = (hasMetaV2 && meta.sampleRateHz > 0)
-                                   ? static_cast<double>(meta.sampleRateHz)
-                                   : (fallbackSampleRateHz > 0.0 ? fallbackSampleRateHz : 100.0e6);
+    double nominalRate = (hasMetaV2 && meta.sampleRateHz > 0)
+                             ? static_cast<double>(meta.sampleRateHz)
+                             : (fallbackSampleRateHz > 0.0 ? fallbackSampleRateHz : 100.0e6);
+    if(hasMetaV3 && tlv.hasChSampleRate) {
+        for(std::size_t ch = 0; ch < kMaxWaveChannels; ++ch) {
+            if((hdr.channelMask & (1U << ch)) != 0U && tlv.chSampleRateHz[ch] > 0U) {
+                nominalRate = static_cast<double>(tlv.chSampleRateHz[ch]);
+                break;
+            }
+        }
+    }
     const double rawSpan = (hdr.pointCount > 1)
                                ? static_cast<double>(hdr.pointCount - 1) / nominalRate
                                : windowSeconds;
@@ -361,7 +531,10 @@ bool decodeWaveFrame(const std::uint8_t* frameBytes, std::size_t frameLen,
         effectiveRate = static_cast<double>(hdr.pointCount - 1) / windowSeconds;
     }
     out.effectiveSampleRateHz = effectiveRate;
-    const double trigOffSec = hasMetaV2 ? static_cast<double>(meta.triggerOffsetPs) * 1e-12 : 0.0;
+    const std::int64_t trigOffPs = (hasMetaV3 && tlv.hasTriggerOffsetPs)
+                                       ? tlv.triggerOffsetPs
+                                       : (hasMetaV2 ? meta.triggerOffsetPs : 0);
+    const double trigOffSec = static_cast<double>(trigOffPs) * 1e-12;
     out.triggerTimeSeconds =
         ((hdr.pointCount > 1) ? 0.5 * static_cast<double>(hdr.pointCount - 1) / effectiveRate : 0.0) +
         trigOffSec;
@@ -372,8 +545,12 @@ bool decodeWaveFrame(const std::uint8_t* frameBytes, std::size_t frameLen,
             (hasMetaV2 && meta.voltsPerDivUv[ch] > 0)
                 ? static_cast<double>(meta.voltsPerDivUv[ch]) * 1e-6
                 : (fallbackVoltsPerDiv[ch] > 0.0 ? fallbackVoltsPerDiv[ch] : 0.2);
-        const double chOffsetV = hasMetaV2 ? static_cast<double>(meta.offsetUv[ch]) * 1e-6 : 0.0;
-        const double voltsPerCode = (5.0 * chVoltsDiv) / 125.0;
+        const double chOffsetV = (hasMetaV3 && tlv.hasChOffsetUv)
+                                     ? static_cast<double>(tlv.chOffsetUv[ch]) * 1e-6
+                                     : (hasMetaV2 ? static_cast<double>(meta.offsetUv[ch]) * 1e-6 : 0.0);
+        const double voltsPerCode = (hasMetaV3 && tlv.hasChVoltsPerCode && tlv.chVoltsPerCodeNv[ch] > 0U)
+                                        ? static_cast<double>(tlv.chVoltsPerCodeNv[ch]) * 1e-9
+                                        : ((5.0 * chVoltsDiv) / 125.0);
         out.voltsPerCode[ch] = voltsPerCode;
         out.offsetVolts[ch] = chOffsetV;
 
