@@ -325,7 +325,6 @@ bool DeepMemoryPool::beginChunkedCapture(std::size_t sampleCount, double seconds
     ensureSinLut();
 
     const double fs = computeSampleRateHz(sampleCount, secondsPerDivision);
-    const double screenSpan = 10.0 * secondsPerDivision;
     constexpr double kVoltsPerCode = 2.0 / 256.0;
     constexpr double kQ8ToVolts = kVoltsPerCode / 256.0;
     constexpr std::int16_t kActualSinePeakQ8 = 13106; /* (32767 * 13107) >> 15 */
@@ -333,7 +332,6 @@ bool DeepMemoryPool::beginChunkedCapture(std::size_t sampleCount, double seconds
     constexpr double kActualSinePeakV = static_cast<double>(kActualSinePeakQ8) * kQ8ToVolts;
     constexpr double kActualGlitchV = static_cast<double>(kActualGlitchQ8) * kQ8ToVolts;
     constexpr double kBaseRates[kDeepChannels] = {0.50e6, 0.80e6, 1.25e6, 2.00e6};
-    constexpr double kSlowCycles[kDeepChannels] = {5.0, 8.0, 12.0, 20.0};
     constexpr double kPhaseInit[kDeepChannels] = {0.0, 0.13, 0.26, 0.39};
 
     const std::size_t trigCh = trigger.source < kDeepChannels ? trigger.source : 0u;
@@ -341,22 +339,17 @@ bool DeepMemoryPool::beginChunkedCapture(std::size_t sampleCount, double seconds
     const double sigMinV = -kActualSinePeakV;
     const double sigMaxV = (trigCh == 2u && hasC3Glitch) ? kActualGlitchV : kActualSinePeakV;
 
-    /* Precompute exact Q32.32 quantized channel frequencies so trigger qualification uses exact rates. */
+    /* Keep simulated input signal frequencies physically fixed across timebase changes
+       (like a real external signal generator connected to the BNC inputs). */
     std::uint64_t step64s[kDeepChannels]{};
     double exactFreqHz[kDeepChannels]{};
     for(std::size_t ch = 0; ch < kDeepChannels; ++ch) {
-        double freqHz = kBaseRates[ch];
-        if(freqHz > fs * 0.125 || screenSpan > 20.0e-6) {
-            freqHz = kSlowCycles[ch] / screenSpan;
-            if(freqHz > fs * 0.20) {
-                freqHz = fs * 0.20;
-            }
-        }
-        const double cyclesPerSample = freqHz / fs;
-        const double stepHi = std::floor(cyclesPerSample * kTwoPow32);
-        const double stepLo = std::floor((cyclesPerSample * kTwoPow32 - stepHi) * kTwoPow32);
+        const double freqHz = kBaseRates[ch];
+        const double fracCycles = std::fmod(freqHz / fs, 1.0);
+        const double stepHi = std::floor(fracCycles * kTwoPow32);
+        const double stepLo = std::floor((fracCycles * kTwoPow32 - stepHi) * kTwoPow32);
         step64s[ch] = (static_cast<std::uint64_t>(stepHi) << 32) | static_cast<std::uint64_t>(stepLo);
-        exactFreqHz[ch] = (static_cast<double>(step64s[ch]) / kTwoPow64) * fs;
+        exactFreqHz[ch] = (freqHz < fs * 0.5) ? ((static_cast<double>(step64s[ch]) / kTwoPow64) * fs) : 0.0;
     }
 
     const double trigFreqHz = std::max(1e-6, exactFreqHz[trigCh]);

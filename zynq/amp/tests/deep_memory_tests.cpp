@@ -122,10 +122,10 @@ void testDoubleBufferedChunked10Mpts(freescope::c4::DeepMemoryPool& pool)
     const double coveredSeconds = static_cast<double>(pool.activeSampleCount()) / pool.sampleRateHz();
     CHECK(coveredSeconds >= 5.0 - 1e-9);
 
-    /* Exact full-rate aggregates MUST be non-zero and preserve C3's 2-sample +0.70V glitch (1.10 Vpp)! */
+    /* Exact full-rate aggregates MUST preserve physical 500 kHz input frequency AND C3's +0.70V glitch (1.10 Vpp)! */
     const auto& cv0 = pool.captureView().channels[0];
     const auto& cv2 = pool.captureView().channels[2];
-    CHECK(std::abs(cv0.measurements.frequencyHz - 1.0) < 0.01);
+    CHECK(std::abs(cv0.measurements.frequencyHz - 500000.0) < 10.0);
     CHECK(std::abs(cv0.measurements.peakToPeakVolts - 0.80) < 0.01);
     CHECK(std::abs(cv0.measurements.rmsVolts - 0.2828) < 0.01);
     CHECK(std::abs(cv2.measurements.peakToPeakVolts - 1.10) < 0.01);
@@ -159,9 +159,10 @@ void testDoubleBufferedChunked10Mpts(freescope::c4::DeepMemoryPool& pool)
     CHECK(hdr.sampleRate == "2 MSa/s");
     CHECK(hdr.timePerDiv == "500 ms/");
 
+    const auto mC1 = model.rawMeasurements(0u);
+    CHECK(std::abs(mC1.frequencyHz - 500000.0) < 100.0);
     const auto mC3 = model.rawMeasurements(2u);
     CHECK(std::abs(mC3.peakToPeakVolts - 1.10) < 0.02);
-    CHECK(std::abs(mC3.frequencyHz - 2.4) < 0.05);
 
     std::uint8_t buf[freescope::kSettingsBufferCapacity]{};
     const std::size_t savedBytes = model.saveSettings(buf, sizeof(buf));
@@ -256,6 +257,27 @@ void testDoubleBufferedChunked10Mpts(freescope::c4::DeepMemoryPool& pool)
 
     std::cout << "deep_memory_tests: chunked 10Mpts (" << chunks << " chunks) gen=" << genMs
               << " ms, 512-pair query=" << queryUs << " us, ScopeModel ingest=" << ingestUs << " us\n";
+
+    /* Verify measurement timebase-invariance across 1 us/div .. 10 ms/div with Auto memory depth! */
+    const double sweepTb[] = {1.0e-6, 10.0e-6, 100.0e-6, 1.0e-3, 10.0e-3};
+    freescope::ScopeModel invModel;
+    invModel.setMemoryDepth(freescope::MemoryDepth::Auto);
+    CHECK(invModel.addMeasurementItem(0u, freescope::MeasurementType::RiseTime));
+    freescope::c4::DeepTriggerConfig invCfg{};
+    invCfg.source = 0u;
+    invCfg.injectDemoGlitch = false;
+    for(std::size_t k = 0; k < 5u; ++k) {
+        CHECK(invModel.setTimebaseSecondsPerDivision(sweepTb[k]));
+        const std::size_t depth = invModel.targetRecordLength();
+        CHECK(pool.captureSimulated(depth, sweepTb[k], 200u + k, invCfg, 0.0));
+        CHECK(invModel.ingestExternalCapture(pool.captureView()));
+        const auto m = invModel.rawMeasurements(0u);
+        const double tr = invModel.measurementResults()[0].current;
+        CHECK(std::abs(m.frequencyHz - 500000.0) < 500.0);
+        CHECK(std::abs(m.peakToPeakVolts - 0.80) < 0.01);
+        CHECK(std::abs(m.rmsVolts - 0.2828) < 0.005);
+        CHECK(tr > 520.0e-9 && tr < 660.0e-9);
+    }
 }
 
 } // namespace
