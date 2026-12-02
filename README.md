@@ -6,10 +6,10 @@
 
 - **硬件平台**：Xilinx XC7Z020-2（双核 Cortex-A9 + PL）+ 512 MiB DDR3 + HMCAD1511（1 GSPS，支持 4×250 / 2×500 / 1×1000 MSPS）+ 千兆以太网（GEM0）+ CH32H417WEU6 USB 3.0 + STM32 前端/面板控制。
 - **双核 AMP 架构（`zynq/amp/`）**：
-  - **CPU0**：FreeRTOS + LVGL 9.3 + 真实 `ScopeModel` / `ScopeView`，支持 2160×1080 RGB565 直写与 64 级 NEON 数字荧光余晖（4 窗格实测 `OFF+VEC 101 FPS`、`OFF+DOTS 210 FPS`、`SHORT DPO 43.4 FPS`）。
-  - **CPU1**：裸机 lwIP 2.1.1 + 千兆网口 HTTP / WebSocket / SCPI 服务，零拷贝推送 `ui_json` 与 16-bit 二进制波形流。
-- **纯 C++17 DSP 核心（`dsp/`）**：无外部依赖、稳态零堆分配，涵盖触发引擎、IEEE 181 测量、7 窗函数 FFT 频谱与显示抽取。
-- **三端统一协议与模型**：Zynq 本机端、Web 端与 PC 上位机共享同一套视图模型、通道配色、触发/测量口径与波形帧协议。
+  - **CPU0**：FreeRTOS + LVGL 9.3 + 真实 `ScopeModel` / `ScopeView`，支持 2160×1080 RGB565 直写、双 Bank `192 MiB` DDR3 深存储（`Auto / 4k / 64k / 1M / 10M` + L1/L2/L3 金字塔）、`1024/4096/16384` 点 7 窗（含 Kaiser）统一 FFT 与 10 种 Math、5 类高级触发 + 8-tap Q14 `sinc(x)` 重建 + 环形 Roll / 持久 Envelope / XY / Ref，以及 64 级 NEON 数字荧光余晖（4 窗格 `183–190 FPS`，NEON `WAVES:BENCH` 实测 `1ch×256 142,500 wfms/s`、`1ch×1024 34,260 wfms/s`、`4-Level DPO 2,400 wfms/s`、`8-Level DPO 1,080 wfms/s`）。
+  - **CPU1**：裸机 lwIP 2.1.1 + 千兆网口 HTTP / WebSocket / SCPI 服务，支持内容哈希去重 `ui_json`、自适应背压 WebSocket 帧率控制与 `WS:FMT 8/16` / `WS:ZOOM` / `WS:SPEC` 按需二进制流（实测 `553+ Mbps TCP`、`57 FPS WS`、`0 hw_err / 0 steady_heap_allocs`）。
+- **纯 C++17 DSP 核心（`dsp/`）**：无外部依赖、稳态零堆分配，涵盖触发引擎、IEEE 181 测量（`163/163` NumPy/SciPy 严格黄金向量全过）、7 窗 `N/2` 打包实数 FFT 频谱（对标 SciPy 最大偏差 `0.000001 dB`）与 8-tap Q14 Lanczos-4 显示重构。
+- **三端统一协议与模型**：Zynq 本机端、Web 端与 PC 上位机共享同一套视图模型、通道配色、触发/测量/频谱口径与波形帧协议，并附 [PL 侧数字荧光与直方图加速架构方案](设计文档/02_硬件与FPGA设计/PL侧数字荧光与直方图加速方案.md)。
 
 ---
 
@@ -21,7 +21,7 @@
 ![Zynq 本机端 UI](docs/images/ui-zynq.png)
 
 ### 2. 嵌入式 Web 端（千兆网口直连，1:1 原生 MXO5 风格）
-> CPU1 内置单页前端（gzip < 16 KiB），通过 WebSocket 实时同步控制状态与 16-bit 波形流，支持直接导出 PNG 与 CSV。
+> CPU1 内置单页响应式前端（gzip ~20.9 KiB，含全套触控手势与 `1024×768` 平板适配），通过 WebSocket 实时同步控制状态、统一 CPU0 频谱、原始 DDR3 缩放、自适应背压 8/16-bit 波形流，支持直接导出 PNG 与 CSV。
 
 ![嵌入式 Web 端 UI](docs/images/ui-web.png)
 
