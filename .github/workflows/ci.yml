@@ -1,0 +1,66 @@
+name: Host regression
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    name: Host tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja on Ubuntu
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Install MinGW64 on Windows
+        if: runner.os == 'Windows'
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+
+      - name: Select the Windows host toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $bin = Join-Path $env:MSYS2_LOCATION 'mingw64/bin'
+          $bin >> $env:GITHUB_PATH
+          "CC=$(Join-Path $bin 'gcc.exe')" >> $env:GITHUB_ENV
+          "CXX=$(Join-Path $bin 'g++.exe')" >> $env:GITHUB_ENV
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install golden reference dependencies
+        run: python -m pip install numpy==2.0.0 scipy==1.14.0
+
+      - name: Cache FetchContent sources
+        uses: actions/cache@v4
+        with:
+          path: |
+            build-verify/simulator/_deps/lvgl-src
+            build-verify/simulator/_deps/sdl2-src
+          key: fetchcontent-${{ runner.os }}-${{ hashFiles('simulator/CMakeLists.txt') }}
+
+      - name: Run host regression
+        shell: pwsh
+        run: ./tools/verify_all.ps1 -WithArm:$false

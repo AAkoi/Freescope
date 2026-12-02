@@ -2,16 +2,39 @@
 build*/
 **/build*/
 tmp/
+cmake-build-*/
+out/
+_deps/
+CMakeFiles/
+CMakeCache.txt
 dsp/tests/golden/golden_vectors.json
-tools/stitch-skills/
+/tools/stitch-skills/
+/tools/review/
+/G/
 G:/
 **/G:/
 *.obj
 *.o
+*.exe
+*.elf
+*.map
 *.bmp
 *.log
 *.jou
 __pycache__/
+
+# capture files, memory dumps, and local backup directories
+*.fsw
+*.dmp
+*.stackdump
+*.dump
+*.raw
+*.bin
+*.zip
+*.7z
+*.tar
+*.tar.gz
+src-backup-*/
 
 # third-party vendor documents are not redistributed
 MXO5_UserManual_en_15.pdf

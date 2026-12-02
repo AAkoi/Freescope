@@ -3,10 +3,13 @@ param([ValidateSet('All', 'Host', 'Arm', 'Objects', 'Bench')][string]$Target = '
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $root 'build'
-$hostCompiler = 'C:\msys64\mingw64\bin\g++.exe'
-$armBin = 'G:\dowmload\Vivado20222\Vitis\2022.2\gnu\aarch32\nt\gcc-arm-none-eabi\bin'
-$armCompiler = Join-Path $armBin 'arm-none-eabi-g++.exe'
-$env:Path = "$(Split-Path -Parent $hostCompiler);$env:Path"
+$onWindows = $env:OS -eq 'Windows_NT'
+$exeSuffix = if ($onWindows) { '.exe' } else { '' }
+$mingw = 'C:\msys64\mingw64\bin'
+if ($onWindows -and (Test-Path -LiteralPath (Join-Path $mingw 'g++.exe'))) {
+    $env:Path = "$mingw;$env:Path"
+}
+$hostCompiler = if ($env:CXX) { $env:CXX } else { 'g++' }
 $flags = @('-std=c++17', '-O2', '-Wall', '-Wextra', '-Wpedantic', '-Wconversion',
            '-Wdouble-promotion', '-Wshadow', '-fno-exceptions', '-fno-rtti', '-Werror')
 $armFlags = @('-mcpu=cortex-a9', '-mfpu=neon', '-mfloat-abi=hard', '-ffreestanding')
@@ -18,8 +21,6 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments) {
 }
 
 New-Item -ItemType Directory -Force -Path $build | Out-Null
-$env:TEMP = $build
-$env:TMP = $build
 Push-Location $build
 try {
     if ($Target -in @('All', 'Host', 'Bench')) {
@@ -27,7 +28,7 @@ try {
             @('bench_dsp')
         } else { @('test_dsp', 'bench_dsp') }
         foreach ($program in $programs) {
-            $output = Join-Path $build "$program.exe"
+            $output = Join-Path $build "$program$exeSuffix"
             $argsForCompiler = $flags + @('-I', (Join-Path $root 'src')) + $sources.FullName +
                 @((Join-Path $root "tests/$program.cpp"), '-o', $output)
             Invoke-Checked $hostCompiler $argsForCompiler
@@ -35,6 +36,9 @@ try {
         }
     }
     if ($Target -in @('All', 'Arm', 'Objects')) {
+        $vitis = if ($env:XILINX_VITIS) { $env:XILINX_VITIS } else { 'G:/dowmload/Vivado20222/Vitis/2022.2' }
+        $armBin = Join-Path $vitis 'gnu/aarch32/nt/gcc-arm-none-eabi/bin'
+        $armCompiler = Join-Path $armBin 'arm-none-eabi-g++.exe'
         $arm = Join-Path $build 'arm'
         New-Item -ItemType Directory -Force -Path $arm | Out-Null
         $objects = foreach ($source in $sources) {

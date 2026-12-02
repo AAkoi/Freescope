@@ -8,8 +8,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
-#include <malloc.h>
 #include <new>
+#ifdef _WIN32
+#include <malloc.h>
+#endif
 
 namespace {
 std::size_t allocations = 0;
@@ -24,8 +26,24 @@ void* allocate(std::size_t size)
 void* allocateAligned(std::size_t size, std::align_val_t alignment)
 {
     ++allocations;
-    if(void* result = _aligned_malloc(size == 0 ? 1 : size, static_cast<std::size_t>(alignment))) return result;
+    const std::size_t bytes = size == 0 ? 1 : size;
+    const std::size_t boundary = static_cast<std::size_t>(alignment);
+#ifdef _WIN32
+    if(void* result = _aligned_malloc(bytes, boundary)) return result;
+#else
+    void* result = nullptr;
+    if(::posix_memalign(&result, boundary, bytes) == 0) return result;
+#endif
     std::abort();
+}
+
+void freeAligned(void* memory) noexcept
+{
+#ifdef _WIN32
+    _aligned_free(memory);
+#else
+    std::free(memory);
+#endif
 }
 }
 
@@ -41,10 +59,10 @@ void operator delete(void* p) noexcept { std::free(p); }
 void operator delete[](void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
-void operator delete(void* p, std::align_val_t) noexcept { _aligned_free(p); }
-void operator delete[](void* p, std::align_val_t) noexcept { _aligned_free(p); }
-void operator delete(void* p, std::size_t, std::align_val_t) noexcept { _aligned_free(p); }
-void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { _aligned_free(p); }
+void operator delete(void* p, std::align_val_t) noexcept { freeAligned(p); }
+void operator delete[](void* p, std::align_val_t) noexcept { freeAligned(p); }
+void operator delete(void* p, std::size_t, std::align_val_t) noexcept { freeAligned(p); }
+void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { freeAligned(p); }
 
 namespace {
 using namespace freescope::dsp;

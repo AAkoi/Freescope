@@ -7,6 +7,7 @@ and ScopeModel calculateFft DC-leakage & fundamental accuracy)."""
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -19,7 +20,7 @@ EXE = ROOT / "tmp" / "golden_eval.exe"
 def build_eval() -> None:
     EXE.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
-        "g++", "-std=c++17", "-O2",
+        os.environ.get("CXX") or "g++", "-std=c++17", "-O2",
         f"-I{ROOT / 'dsp' / 'src'}",
         f"-I{ROOT / 'simulator' / 'src'}",
         str(GOLDEN_DIR / "run_golden_eval.cpp"),

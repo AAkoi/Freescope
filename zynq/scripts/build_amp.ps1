@@ -1,6 +1,8 @@
 param(
     [switch]$Clean,
-    [ValidateRange(1, 16)][int]$ParallelJobs = 8
+    [ValidateRange(1, 16)][int]$ParallelJobs = 8,
+    [string]$LvglSourceDir,
+    [switch]$WarningsAsErrors
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,6 +16,7 @@ $manifestPath = Join-Path $buildRoot 'amp-build-manifest.json'
 $toolchain = Join-Path $ampSource 'arm-toolchain.cmake'
 $python = (Get-Command python -ErrorAction Stop).Source
 $cmake = if (Test-Path 'C:\msys64\mingw64\bin\cmake.exe') { 'C:\msys64\mingw64\bin\cmake.exe' } else { (Get-Command cmake -ErrorAction Stop).Source }
+$vitis = if ($env:XILINX_VITIS) { $env:XILINX_VITIS } else { 'G:/dowmload/Vivado20222/Vitis/2022.2' }
 
 if ($Clean -and (Test-Path -LiteralPath $buildRoot)) {
     Remove-Item -LiteralPath $buildRoot -Recurse -Force
@@ -32,13 +35,18 @@ if ($LASTEXITCODE -ne 0) { throw 'amp_ipc_tests failed' }
 & (Join-Path $hostBuild 'deep_memory_tests.exe')
 if ($LASTEXITCODE -ne 0) { throw 'deep_memory_tests failed' }
 
+$armOptions = @("-DAMP_VITIS_ROOT=$vitis", "-DCMAKE_COMPILE_WARNING_AS_ERROR=$($WarningsAsErrors.IsPresent)",
+    "-DFREESCOPE_LWIP_DIR=$vitis/data/embeddedsw/ThirdParty/sw_services/lwip211_v1_8/src/lwip-2.1.1",
+    "-DFREERTOS_SOURCE_DIR=$vitis/data/embeddedsw/ThirdParty/bsp/freertos10_xilinx_v1_12/src/Source",
+    "-DXILINX_STANDALONE_SOURCE_DIR=$vitis/data/embeddedsw/lib/bsp/standalone_v8_0/src")
+if ($LvglSourceDir) { $armOptions += "-DFREESCOPE_LVGL_SOURCE_DIR=$LvglSourceDir" }
 & $cmake -S $ampSource -B $armBuild -G Ninja "-DCMAKE_TOOLCHAIN_FILE=$toolchain" `
-    '-DCMAKE_MAKE_PROGRAM=C:/msys64/mingw64/bin/ninja.exe' -DAMP_BUILD_ARM=ON -DCMAKE_BUILD_TYPE=Release
+    '-DCMAKE_MAKE_PROGRAM=C:/msys64/mingw64/bin/ninja.exe' -DAMP_BUILD_ARM=ON -DCMAKE_BUILD_TYPE=Release @armOptions
 if ($LASTEXITCODE -ne 0) { throw 'AMP ARM configure failed' }
 & $cmake --build $armBuild --target amp_cpu0_ui.elf amp_cpu1_net.elf ps_init.elf --parallel $ParallelJobs
 if ($LASTEXITCODE -ne 0) { throw 'AMP ARM build failed' }
 
-$compilerBin = 'G:\dowmload\Vivado20222\Vitis\2022.2\gnu\aarch32\nt\gcc-arm-none-eabi\bin'
+$compilerBin = Join-Path $vitis 'gnu/aarch32/nt/gcc-arm-none-eabi/bin'
 $nm = Join-Path $compilerBin 'arm-none-eabi-nm.exe'
 $size = Join-Path $compilerBin 'arm-none-eabi-size.exe'
 $cpu0Park = (& $nm -n (Join-Path $armBuild 'amp_cpu0_ui.elf') | Select-String '^([0-9a-fA-F]+)\s+\w\s+amp_cpu0_teardown_park$').Matches.Groups[1].Value
