@@ -232,6 +232,10 @@ public:
     void stepChannelScale(int steps);
     void stepTimebasePublic(int steps);
     void setDisplayIntensity(bool grid, int percentage);
+    void setPersistenceMode(PersistenceMode mode);
+    void setTraceStyle(TraceStyle style);
+    void clearPersistence();
+    std::uint32_t persistenceGeneration() const { return persistenceGeneration_; }
     void markNotificationsRead();
     void clearNotifications();
     void setAcquisitionMode(AcquisitionMode mode, std::size_t averageCount = 2);
@@ -380,6 +384,7 @@ private:
     int fixedMonth_ = 1;
     int fixedDay_ = 1;
     std::uint32_t fixedSecondsOfDay_ = 0;
+    std::uint32_t persistenceGeneration_ = 0;
     ExternalCaptureView externalCapture_{};
     bool externalCaptureActive_ = false;
     int section_ = 0;

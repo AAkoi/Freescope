@@ -17,6 +17,9 @@ struct Image {
 using Sample = double (*)(const void* context, double fraction);
 
 void clear(Image image);
+void decay(Image image, std::uint8_t factor256);
 void rasterize(Image image, Sample sample, const void* context, std::uint32_t rgb, int stroke);
+void rasterizeStyled(Image image, Sample sample, const void* context, std::uint32_t rgb,
+                     int stroke, bool dots, bool phosphorGrade);
 
 } // namespace freescope::waveform

@@ -1672,6 +1672,29 @@ void ScopeModel::setDisplayIntensity(bool grid, int percentage)
     commit(std::move(previous));
 }
 
+void ScopeModel::setPersistenceMode(PersistenceMode mode)
+{
+    auto previous = settings_;
+    settings_.display.persistence = mode;
+    ++persistenceGeneration_;
+    commit(std::move(previous));
+}
+
+void ScopeModel::setTraceStyle(TraceStyle style)
+{
+    auto previous = settings_;
+    settings_.display.traceStyle = style;
+    ++persistenceGeneration_;
+    commit(std::move(previous));
+}
+
+void ScopeModel::clearPersistence()
+{
+    ++persistenceGeneration_;
+    ++waveformRevision_;
+    addNotification(NotificationSeverity::Info, "Persistence cleared", true);
+}
+
 void ScopeModel::setCursorFraction(int which, double fraction)
 {
     if((which == 0 || which == 1) && std::isfinite(fraction)) {

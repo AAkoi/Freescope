@@ -49,17 +49,62 @@ void drawFlag(lv_layer_t* layer, int x, int y, bool pointRight, std::string_view
     drawText(layer, label, x1, y - 11, w, font(FontSize::Tiny), hex(0x000000), LV_TEXT_ALIGN_CENTER);
 }
 
+std::uint64_t computeTraceAxisHash(const ScopeModel& model, const DiagramGeometry& g)
+{
+    std::uint64_t h = 1469598103934665603ULL;
+    auto mix = [&](std::uint64_t v) {
+        h ^= v;
+        h *= 1099511628211ULL;
+    };
+    mix(static_cast<std::uint64_t>(g.count));
+    mix(static_cast<std::uint64_t>(g.splitX));
+    mix(static_cast<std::uint64_t>(g.splitY));
+    mix(static_cast<std::uint64_t>(g.bounds.y2));
+    for(int i = 0; i < g.count; ++i) mix(g.masks[static_cast<std::size_t>(i)]);
+    mix(static_cast<std::uint64_t>(std::llround(model.secondsPerDivision() * 1e12)));
+    mix(static_cast<std::uint64_t>(std::llround(model.horizontalPositionDivisions() * 1e4)));
+    mix(static_cast<std::uint64_t>(std::llround(model.triggerDelaySeconds() * 1e12)));
+    mix(model.zoomState().active ? 1ULL : 0ULL);
+    mix(model.mathEnabled() ? (1ULL + static_cast<std::uint64_t>(model.mathOperation())) : 0ULL);
+    for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+        const auto& c = model.channels()[ch];
+        mix(c.enabled ? 1ULL : 0ULL);
+        mix(static_cast<std::uint64_t>(std::llround(c.voltsPerDivision * 1e6)));
+        mix(static_cast<std::uint64_t>(std::llround(c.offsetVolts * 1e6)));
+        mix(static_cast<std::uint64_t>(std::llround(c.offsetDivisions * 1e4)));
+        mix(static_cast<std::uint64_t>(c.coupling));
+        mix(c.invert ? 1ULL : 0ULL);
+        mix(static_cast<std::uint64_t>(c.probeRatioIndex));
+    }
+    return h;
+}
+
 } // namespace
 
 void ScopeView::prepareTraces(const DiagramGeometry& geometry)
 {
+    const auto& disp = model_.displaySettings();
+    const std::uint64_t axisHash = computeTraceAxisHash(model_, geometry);
+    const bool geometrySame = traceGeometry_.count == geometry.count &&
+                              traceGeometry_.splitX == geometry.splitX &&
+                              traceGeometry_.splitY == geometry.splitY &&
+                              traceGeometry_.bounds.y2 == geometry.bounds.y2;
+    const bool persistReset = (disp.persistence == PersistenceMode::Off) || !geometrySame ||
+                              axisHash != traceAxisHash_ ||
+                              disp.persistence != tracePersistenceMode_ ||
+                              disp.traceStyle != traceStyle_ ||
+                              model_.persistenceGeneration() != tracePersistenceGen_;
     if(traceRevision_ == model_.revision() && traceWaveformRevision_ == model_.waveformRevision() &&
-       traceGeometry_.count == geometry.count && traceGeometry_.splitX == geometry.splitX &&
-       traceGeometry_.splitY == geometry.splitY && traceGeometry_.bounds.y2 == geometry.bounds.y2) {
+       geometrySame && !persistReset) {
         return;
     }
+    const bool waveformAdvanced = traceWaveformRevision_ != model_.waveformRevision();
     traceRevision_ = model_.revision();
     traceWaveformRevision_ = model_.waveformRevision();
+    traceAxisHash_ = axisHash;
+    tracePersistenceMode_ = disp.persistence;
+    tracePersistenceGen_ = model_.persistenceGeneration();
+    traceStyle_ = disp.traceStyle;
     traceGeometry_ = geometry;
 
     if(directWaveformMode_) {
@@ -67,6 +112,8 @@ void ScopeView::prepareTraces(const DiagramGeometry& geometry)
         return;
     }
 
+    const bool dots = disp.traceStyle == TraceStyle::Dots;
+    const bool phosphor = disp.persistence != PersistenceMode::Off;
     std::size_t offset = 0;
     const double t0 = model_.screenTime(0.0);
     const double span = model_.screenTime(1.0) - t0;
@@ -84,22 +131,29 @@ void ScopeView::prepareTraces(const DiagramGeometry& geometry)
             continue;
         }
         waveform::Image image{tracePixels_.data() + offset, count, width, height};
-        waveform::clear(image);
-        for(int pass = 0; pass < 2; ++pass) {
-            for(std::size_t ch = 0; ch < kTraceCount; ++ch) {
-                const bool isMath = ch == kChannelCount;
-                const bool enabled = isMath ? (model_.mathEnabled() && model_.mathOperation() != MathOperation::Fft)
-                                            : model_.channels()[ch].enabled;
-                const bool selected = !isMath && ch == model_.selectedChannelIndex();
-                if((mask & (1U << ch)) == 0U || !enabled ||
-                   static_cast<int>(selected) != pass) {
-                    continue;
+        if(persistReset) {
+            waveform::clear(image);
+        }
+        else if(disp.persistence == PersistenceMode::Short && waveformAdvanced) {
+            waveform::decay(image, 224U);
+        }
+        if(persistReset || waveformAdvanced || !phosphor) {
+            for(int pass = 0; pass < 2; ++pass) {
+                for(std::size_t ch = 0; ch < kTraceCount; ++ch) {
+                    const bool isMath = ch == kChannelCount;
+                    const bool enabled = isMath ? (model_.mathEnabled() && model_.mathOperation() != MathOperation::Fft)
+                                                : model_.channels()[ch].enabled;
+                    const bool selected = !isMath && ch == model_.selectedChannelIndex();
+                    if((mask & (1U << ch)) == 0U || !enabled ||
+                       static_cast<int>(selected) != pass) {
+                        continue;
+                    }
+                    const auto color = isMath ? mathTeal() : channelColor(ch);
+                    const std::uint32_t rgb = (static_cast<std::uint32_t>(color.red) << 16) |
+                                              (static_cast<std::uint32_t>(color.green) << 8) | color.blue;
+                    const TraceSamples samples{model_, ch, t0, span, static_cast<double>(height)};
+                    waveform::rasterizeStyled(image, traceRow, &samples, rgb, scale.stroke(2), dots, phosphor);
                 }
-                const auto color = isMath ? mathTeal() : channelColor(ch);
-                const std::uint32_t rgb = (static_cast<std::uint32_t>(color.red) << 16) |
-                                          (static_cast<std::uint32_t>(color.green) << 8) | color.blue;
-                const TraceSamples samples{model_, ch, t0, span, static_cast<double>(height)};
-                waveform::rasterize(image, traceRow, &samples, rgb, scale.stroke(2));
             }
         }
         descriptor.header.magic = LV_IMAGE_HEADER_MAGIC;

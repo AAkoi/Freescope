@@ -89,7 +89,7 @@ enum class ScopeModel::TileControl {
     TriggerType, TriggerSlope, PulseCondition, PulseWidth, NoiseReject,
     MeasurementSource, MeasurementType, CursorTrack, CursorTrackSource,
     MathEnable, MathOperation, MathSourceA, MathSourceB, ZoomTimebase,
-    DisplayIntensity, Persistence, GridIntensity, TraceStyle, Backlight,
+    DisplayIntensity, Persistence, GridIntensity, TraceStyle, Backlight, ClearPersistence,
     ZoomEnable, ZoomWindow,
 };
 
@@ -304,6 +304,8 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
             add(Control::TraceStyle, "Trace style", displaySettings().traceStyle == TraceStyle::Dots ? "Dots" : "Vectors",
                 Kind::Dropdown, 1, 3);
             add(Control::Backlight, "Backlight", backlight, Kind::Value, 0, 4);
+            action(Control::ClearPersistence, "Clear persistence", 1, 4,
+                   displaySettings().persistence != PersistenceMode::Off);
             break;
         }
         case MenuPage::SaveRecall: {
@@ -633,6 +635,9 @@ void ScopeModel::editTile(int index, int steps)
         case Control::Backlight:
             settings_.display.backlight = std::clamp(settings_.display.backlight + steps, 0, 100);
             break;
+        case Control::ClearPersistence:
+            clearPersistence();
+            return;
         case Control::ZoomEnable:
             settings_.zoom.active = !settings_.zoom.active;
             break;

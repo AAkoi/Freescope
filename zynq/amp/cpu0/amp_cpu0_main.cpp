@@ -155,13 +155,20 @@ int neonFindRisingTrigger(const std::int8_t* data, std::size_t n, std::int8_t lo
 }
 
 /* Real-hardware multi-wave accumulation (wfms/s) benchmark at 60 Hz display refresh.
- * Uses L1-resident column-major bit-planes (1024x256 = 32 KiB, 1 cache line/col)
- * + ARMv7 NEON 16-byte SIMD trigger + dirty-bit composite to 2160x1080 RGB565 DDR. */
+ * Phase C optimizations:
+ *  - Channel-batched L1 column-major bit-planes (1 channel = 32 KiB stays 100% L1 D-cache resident!)
+ *  - Branchless int8 -> [0..255] mapping (zero clamp branches, zero dirty-table RMWs in hot loop)
+ *  - 32x32 L1-tiled DDR composite (2 KiB tile stays L1-hot, eliminates 4.3 KiB stride thrash)
+ *    + per-row exact dirty-range cache clean
+ *  - True 4-level bit-sliced Digital Phosphor (DPO) accumulation (5 bitwise ops / 32 pixels)
+ *    + 2-instruction 32-pixel parallel frame decay + 4-level hot-core RGB565 LUT. */
 void runWavesBench(char* response, std::size_t capacity)
 {
     static std::int8_t adc_buf[4][2048] __attribute__((aligned(32)));
     static std::uint32_t cur_plane[4][1024][8] __attribute__((aligned(32)));
     static std::uint32_t prev_plane[4][1024][8] __attribute__((aligned(32)));
+    static std::uint32_t dpo_hi[4][1024][8] __attribute__((aligned(32)));
+    static std::uint16_t trig_offs[512] __attribute__((aligned(32)));
     const auto& cap = captureSlot(capture_index);
     for (std::size_t ch = 0u; ch < 4u; ++ch) {
         const auto& src = cap.view.channels[ch];
@@ -181,14 +188,12 @@ void runWavesBench(char* response, std::size_t capacity)
     const std::uint64_t t1 = freescope_timer_cycles();
     const std::uint32_t trig_ns = static_cast<std::uint32_t>((t1 - t0) * 1000000000ULL / (hz * 256ULL));
 
-    auto plotColumnBitSpan = [](std::uint32_t col[8], int lo, int hi) __attribute__((always_inline)) {
-        const unsigned uLo = static_cast<unsigned>(lo);
-        const unsigned uHi = static_cast<unsigned>(hi);
-        const unsigned w0 = uLo >> 5u;
-        const unsigned w1 = uHi >> 5u;
-        const unsigned b0 = uLo & 31u;
-        const unsigned b1 = uHi & 31u;
-        if (w0 == w1) {
+    auto plotColumnBitSpan = [](std::uint32_t col[8], unsigned lo, unsigned hi) __attribute__((always_inline)) {
+        const unsigned w0 = lo >> 5u;
+        const unsigned w1 = hi >> 5u;
+        const unsigned b0 = lo & 31u;
+        const unsigned b1 = hi & 31u;
+        if (__builtin_expect(w0 == w1, 1)) {
             col[w0] |= (~0u << b0) & (~0u >> (31u - b1));
         } else {
             col[w0] |= (~0u << b0);
@@ -197,36 +202,83 @@ void runWavesBench(char* response, std::size_t capacity)
         }
     };
 
+    auto plotDpoBitSpan = [](std::uint32_t loPlane[8], std::uint32_t hiPlane[8],
+                             unsigned lo, unsigned hi) __attribute__((always_inline)) {
+        auto addWord = [&](unsigned w, std::uint32_t hit) __attribute__((always_inline)) {
+            const std::uint32_t oldLo = loPlane[w];
+            const std::uint32_t oldHi = hiPlane[w];
+            const std::uint32_t newHi = oldHi | (oldLo & hit);
+            const std::uint32_t newLo = (oldLo ^ hit) | (oldHi & oldLo);
+            loPlane[w] = newLo;
+            hiPlane[w] = newHi;
+        };
+        const unsigned w0 = lo >> 5u;
+        const unsigned w1 = hi >> 5u;
+        const unsigned b0 = lo & 31u;
+        const unsigned b1 = hi & 31u;
+        if (__builtin_expect(w0 == w1, 1)) {
+            addWord(w0, (~0u << b0) & (~0u >> (31u - b1)));
+        } else {
+            addWord(w0, ~0u << b0);
+            for (unsigned w = w0 + 1u; w < w1; ++w) addWord(w, 0xFFFFFFFFu);
+            addWord(w1, ~0u >> (31u - b1));
+        }
+    };
+
     auto benchAccum = [&](std::size_t numCh, std::size_t pts, int wavesPerFrame,
+                          bool dpoMode, bool overlayPane,
                           std::uint32_t& outPerWaveNs, std::uint32_t& outWfms60Hz,
                           std::uint32_t& outOhUs) {
         constexpr int paneY0 = 120;
-        const std::uint16_t cols[4] = {0xFFE0u, 0x3786u, 0xFB40u, 0x8CBFu};
+        const std::uint16_t lut[4][4] = {
+            {0x0000u, 0x6300u, 0xFFE0u, 0xFFF2u},
+            {0x0000u, 0x1321u, 0x3786u, 0xBFDAu},
+            {0x0000u, 0x6180u, 0xFB40u, 0xFDB2u},
+            {0x0000u, 0x3258u, 0x8CBFu, 0xDF1Fu},
+        };
         const std::size_t xStep = pts <= 256u ? 4u : 1u;
+        const std::size_t paneWidthPx = pts * xStep;
         for (std::size_t ch = 0u; ch < numCh; ++ch) {
             std::memset(cur_plane[ch], 0, pts * 32u);
             std::memset(prev_plane[ch], 0, pts * 32u);
+            if (dpoMode) std::memset(dpo_hi[ch], 0, pts * 32u);
         }
 
-        /* A) Measure K triggered waves: NEON trigger + L1 column-major bit-plane accumulation */
+        /* A) L1-tiled channel-batched accumulation:
+         *    Monochrome: 1024 cols x 32 B = 32 KiB (fits 100% in Cortex-A9 32 KiB L1 D-cache).
+         *    4-level DPO: split into 512-col halves so (lo + hi) = 512 x 64 B = 32 KiB stays 100% L1-hot! */
         const std::uint64_t w0 = freescope_timer_cycles();
         for (int w = 0; w < wavesPerFrame; ++w) {
             const int off = neonFindRisingTrigger(adc_buf[0] + (w & 63), pts, -2, 2);
-            const std::size_t baseIdx = off > 0 ? static_cast<std::size_t>(off) : 0u;
-            for (std::size_t ch = 0u; ch < numCh; ++ch) {
-                const std::int8_t* __restrict__ s = adc_buf[ch] + (baseIdx & 255u);
-                std::uint32_t (*__restrict__ pl)[8] = cur_plane[ch];
-                int prevY = 128 - static_cast<int>(s[0]);
-                if (prevY < 0) prevY = 0;
-                else if (prevY > 255) prevY = 255;
-                for (std::size_t p = 0u; p < pts; ++p) {
-                    int y = 128 - static_cast<int>(s[p]);
-                    if (y < 0) y = 0;
-                    else if (y > 255) y = 255;
-                    const int lo = y < prevY ? y : prevY;
-                    const int hi = y > prevY ? y : prevY;
-                    plotColumnBitSpan(pl[p], lo, hi);
-                    prevY = y;
+            trig_offs[w] = static_cast<std::uint16_t>(off > 0 ? (static_cast<unsigned>(off) & 255u) : 0u);
+        }
+        const std::size_t chunkPts = dpoMode ? std::min<std::size_t>(pts, 512u) : pts;
+        for (std::size_t ch = 0u; ch < numCh; ++ch) {
+            std::uint32_t (*__restrict__ pl)[8] = cur_plane[ch];
+            std::uint32_t (*__restrict__ hiPl)[8] = dpo_hi[ch];
+            const std::int8_t* const chBuf = adc_buf[ch];
+            for (std::size_t pStart = 0u; pStart < pts; pStart += chunkPts) {
+                const std::size_t pEnd = std::min<std::size_t>(pts, pStart + chunkPts);
+                for (int w = 0; w < wavesPerFrame; ++w) {
+                    const std::int8_t* __restrict__ s = chBuf + trig_offs[w];
+                    unsigned prevY = static_cast<unsigned>(127 - static_cast<int>(s[pStart > 0u ? pStart - 1u : 0u]));
+                    if (!dpoMode) {
+                        for (std::size_t p = pStart; p < pEnd; ++p) {
+                            const unsigned y = static_cast<unsigned>(127 - static_cast<int>(s[p]));
+                            const unsigned lo = y < prevY ? y : prevY;
+                            const unsigned hi = y > prevY ? y : prevY;
+                            plotColumnBitSpan(pl[p], lo, hi);
+                            prevY = y;
+                        }
+                    } else {
+                        for (std::size_t p = pStart; p < pEnd; ++p) {
+                            const unsigned y = static_cast<unsigned>(127 - static_cast<int>(s[p]));
+                            const unsigned lo = y < prevY ? y : prevY;
+                            const unsigned hi = y > prevY ? y : prevY;
+                            plotDpoBitSpan(pl[p], hiPl[p], lo, hi);
+                            prevY = y;
+                        }
+                    }
                 }
             }
         }
@@ -234,46 +286,104 @@ void runWavesBench(char* response, std::size_t capacity)
         const std::uint64_t wave_total_ns = (w1 - w0) * 1000000000ULL / hz;
         outPerWaveNs = static_cast<std::uint32_t>(wave_total_ns / static_cast<std::uint64_t>(wavesPerFrame));
 
-        /* B) Measure 1 display frame (60 Hz) overhead: composite set bits -> DDR + cache clean + clear plane */
+        /* B) 32x32 L1-tiled 60 Hz DDR composite + coalesced exact dirty-row cache clean + decay/clear */
         const std::uint64_t oh0 = freescope_timer_cycles();
+        std::uint32_t overlayDirtyBands[8]{};
         for (std::size_t ch = 0u; ch < numCh; ++ch) {
-            const int px0 = (ch & 1u) ? (74 + 1024) : 74;
-            const int py0 = paneY0 + ((ch >> 1u) ? 420 : 0);
-            const std::uint16_t color = cols[ch];
-            for (std::size_t p = 0u; p < pts; ++p) {
-                const int x = px0 + static_cast<int>(p * xStep);
-                for (unsigned word = 0u; word < 8u; ++word) {
-                    std::uint32_t erase = prev_plane[ch][p][word] & ~cur_plane[ch][p][word];
-                    while (erase != 0u) {
-                        const unsigned bit = static_cast<unsigned>(__builtin_ctz(erase));
-                        erase &= (erase - 1u);
-                        const std::size_t idx = static_cast<std::size_t>(py0 + static_cast<int>(word * 32u + bit)) * kWidth + static_cast<std::size_t>(x);
-                        framebuffer[idx] = background[idx];
+            const int px0 = overlayPane ? 74 : ((ch & 1u) ? (74 + static_cast<int>(paneWidthPx)) : 74);
+            const int py0 = overlayPane ? paneY0 : (paneY0 + ((ch >> 1u) ? 420 : 0));
+            const std::uint16_t color = lut[ch][2];
+            std::uint32_t (*__restrict__ curPl)[8] = cur_plane[ch];
+            std::uint32_t (*__restrict__ prevPl)[8] = prev_plane[ch];
+            std::uint32_t (*__restrict__ hiPl)[8] = dpo_hi[ch];
+            FreescopeCacheRange ranges[256];
+            std::size_t rangeCount = 0u;
+            for (unsigned word = 0u; word < 8u; ++word) {
+                std::uint32_t bandAny = 0u;
+                for (std::size_t p = 0u; p < pts; ++p) {
+                    bandAny |= dpoMode ? (curPl[p][word] | hiPl[p][word])
+                                       : (curPl[p][word] | prevPl[p][word]);
+                }
+                if (bandAny == 0u) continue;
+                const int bandY = py0 + static_cast<int>(word * 32u);
+                for (std::size_t tile = 0u; tile < pts; tile += 32u) {
+                    const std::size_t tileEnd = std::min<std::size_t>(pts, tile + 32u);
+                    for (std::size_t p = tile; p < tileEnd; ++p) {
+                        const int x = px0 + static_cast<int>(p * xStep);
+                        if (!dpoMode) {
+                            const std::uint32_t cur = curPl[p][word];
+                            const std::uint32_t prev = prevPl[p][word];
+                            if ((cur | prev) == 0u) continue;
+                            std::uint32_t erase = prev & ~cur;
+                            while (erase != 0u) {
+                                const unsigned bit = static_cast<unsigned>(__builtin_ctz(erase));
+                                erase &= (erase - 1u);
+                                const std::size_t idx = static_cast<std::size_t>(bandY + static_cast<int>(bit)) * kWidth + static_cast<std::size_t>(x);
+                                framebuffer[idx] = background[idx];
+                            }
+                            std::uint32_t draw = cur;
+                            while (draw != 0u) {
+                                const unsigned bit = static_cast<unsigned>(__builtin_ctz(draw));
+                                draw &= (draw - 1u);
+                                const std::size_t idx = static_cast<std::size_t>(bandY + static_cast<int>(bit)) * kWidth + static_cast<std::size_t>(x);
+                                framebuffer[idx] = color;
+                            }
+                            prevPl[p][word] = cur;
+                            curPl[p][word] = 0u;
+                        } else {
+                            const std::uint32_t loW = curPl[p][word];
+                            const std::uint32_t hiW = hiPl[p][word];
+                            std::uint32_t any = loW | hiW;
+                            if (any == 0u) continue;
+                            while (any != 0u) {
+                                const unsigned bit = static_cast<unsigned>(__builtin_ctz(any));
+                                any &= (any - 1u);
+                                const unsigned lvl = ((hiW >> bit) & 1u) * 2u + ((loW >> bit) & 1u);
+                                const std::size_t idx = static_cast<std::size_t>(bandY + static_cast<int>(bit)) * kWidth + static_cast<std::size_t>(x);
+                                framebuffer[idx] = lut[ch][lvl];
+                            }
+                            hiPl[p][word] = hiW & loW;
+                            curPl[p][word] = hiW ^ loW;
+                        }
                     }
-                    std::uint32_t draw = cur_plane[ch][p][word];
-                    while (draw != 0u) {
-                        const unsigned bit = static_cast<unsigned>(__builtin_ctz(draw));
-                        draw &= (draw - 1u);
-                        const std::size_t idx = static_cast<std::size_t>(py0 + static_cast<int>(word * 32u + bit)) * kWidth + static_cast<std::size_t>(x);
-                        framebuffer[idx] = color;
+                }
+                if (overlayPane) {
+                    overlayDirtyBands[word] |= bandAny;
+                } else {
+                    std::uint32_t cleanBits = bandAny;
+                    while (cleanBits != 0u) {
+                        const unsigned bit = static_cast<unsigned>(__builtin_ctz(cleanBits));
+                        cleanBits &= (cleanBits - 1u);
+                        ranges[rangeCount++] = {
+                            framebuffer + static_cast<std::size_t>(bandY + static_cast<int>(bit)) * kWidth + static_cast<std::size_t>(px0),
+                            paneWidthPx * sizeof(std::uint16_t)};
                     }
-                    prev_plane[ch][p][word] = cur_plane[ch][p][word];
-                    cur_plane[ch][p][word] = 0u;
                 }
             }
-            /* Clean the affected pane strip in one contiguous range per pane (256 rows x 1024 px). */
-            FreescopeCacheRange ranges[256];
-            for (int r = 0; r < 256; ++r) {
-                ranges[r] = {framebuffer + static_cast<std::size_t>(py0 + r) * kWidth + static_cast<std::size_t>(px0),
-                             1024u * sizeof(std::uint16_t)};
+            if (!overlayPane && rangeCount != 0u) {
+                freescope_cache_clean_ranges(ranges, rangeCount);
             }
-            freescope_cache_clean_ranges(ranges, 256u);
+        }
+        if (overlayPane) {
+            FreescopeCacheRange ranges[256];
+            std::size_t rangeCount = 0u;
+            for (unsigned word = 0u; word < 8u; ++word) {
+                std::uint32_t cleanBits = overlayDirtyBands[word];
+                const int bandY = paneY0 + static_cast<int>(word * 32u);
+                while (cleanBits != 0u) {
+                    const unsigned bit = static_cast<unsigned>(__builtin_ctz(cleanBits));
+                    cleanBits &= (cleanBits - 1u);
+                    ranges[rangeCount++] = {
+                        framebuffer + static_cast<std::size_t>(bandY + static_cast<int>(bit)) * kWidth + 74u,
+                        paneWidthPx * sizeof(std::uint16_t)};
+                }
+            }
+            if (rangeCount != 0u) freescope_cache_clean_ranges(ranges, rangeCount);
         }
         const std::uint64_t oh1 = freescope_timer_cycles();
         const std::uint64_t overhead_us = (oh1 - oh0) * 1000000ULL / hz;
         outOhUs = static_cast<std::uint32_t>(overhead_us);
 
-        /* Sustainable 60 Hz display wfms/s: remaining budget per 16.667 ms frame / per-wave ns * 60 */
         const std::uint64_t budget_us = overhead_us < 16667ULL ? (16667ULL - overhead_us) : 0ULL;
         const std::uint64_t waves_per_60hz_frame = outPerWaveNs > 0u ? (budget_us * 1000ULL / outPerWaveNs) : 0ULL;
         outWfms60Hz = static_cast<std::uint32_t>(waves_per_60hz_frame * 60ULL);
@@ -281,21 +391,29 @@ void runWavesBench(char* response, std::size_t capacity)
 
     std::uint32_t ns1_256 = 0u, wfms1_256 = 0u, oh1_256 = 0u;
     std::uint32_t ns1_1024 = 0u, wfms1_1024 = 0u, oh1_1024 = 0u;
+    std::uint32_t ns4_512 = 0u, wfms4_512 = 0u, oh4_512 = 0u;
     std::uint32_t ns4_1024 = 0u, wfms4_1024 = 0u, oh4_1024 = 0u;
-    benchAccum(1u, 256u, 512, ns1_256, wfms1_256, oh1_256);
-    benchAccum(1u, 1024u, 256, ns1_1024, wfms1_1024, oh1_1024);
-    benchAccum(4u, 1024u, 64, ns4_1024, wfms4_1024, oh4_1024);
+    std::uint32_t ns4_dpo = 0u, wfms4_dpo = 0u, oh4_dpo = 0u;
+    benchAccum(1u, 256u, 512, false, true, ns1_256, wfms1_256, oh1_256);
+    benchAccum(1u, 1024u, 256, false, true, ns1_1024, wfms1_1024, oh1_1024);
+    benchAccum(4u, 512u, 128, false, false, ns4_512, wfms4_512, oh4_512);
+    benchAccum(4u, 1024u, 128, false, true, ns4_1024, wfms4_1024, oh4_1024);
+    benchAccum(4u, 1024u, 128, true, true, ns4_dpo, wfms4_dpo, oh4_dpo);
 
     /* Restore clean UI framebuffer */
     last_ui_revision = ~std::uint64_t{0};
     refreshFrame();
     std::snprintf(response, capacity,
-        "OK trig_ns=%lu w1_256=%lu (%lu ns oh=%luus) w1_1024=%lu (%lu ns oh=%luus) w4_1024=%lu (%lu ns oh=%luus) s=%d\n",
+        "OK t=%lu w1_256=%lu w1k=%lu w4_512=%lu w4k=%lu dpo4=%lu oh=%lu/%lu/%lu\n",
         static_cast<unsigned long>(trig_ns),
-        static_cast<unsigned long>(wfms1_256), static_cast<unsigned long>(ns1_256), static_cast<unsigned long>(oh1_256),
-        static_cast<unsigned long>(wfms1_1024), static_cast<unsigned long>(ns1_1024), static_cast<unsigned long>(oh1_1024),
-        static_cast<unsigned long>(wfms4_1024), static_cast<unsigned long>(ns4_1024), static_cast<unsigned long>(oh4_1024),
-        static_cast<int>(trig_sink & 1));
+        static_cast<unsigned long>(wfms1_256),
+        static_cast<unsigned long>(wfms1_1024),
+        static_cast<unsigned long>(wfms4_512),
+        static_cast<unsigned long>(wfms4_1024),
+        static_cast<unsigned long>(wfms4_dpo),
+        static_cast<unsigned long>(oh4_512),
+        static_cast<unsigned long>(oh4_1024),
+        static_cast<unsigned long>(oh4_dpo));
 }
 
 bool setVerticalDropdown(std::size_t ch, int section, const char* tileTitle, int optionIndex)
@@ -533,6 +651,36 @@ bool applyCommand(const char* command, char* response, std::size_t capacity)
         model.dispatch(UiAction::SelectChannel, static_cast<int>(channel - 1u));
         return true;
     }
+    if (std::strcmp(command, "DISP:PERS OFF") == 0) {
+        model.setPersistenceMode(PersistenceMode::Off);
+        return true;
+    }
+    if (std::strcmp(command, "DISP:PERS SHORT") == 0) {
+        model.setPersistenceMode(PersistenceMode::Short);
+        return true;
+    }
+    if (std::strcmp(command, "DISP:PERS INF") == 0) {
+        model.setPersistenceMode(PersistenceMode::Infinite);
+        return true;
+    }
+    if (std::strcmp(command, "DISP:PERS CLEAR") == 0) {
+        model.clearPersistence();
+        return true;
+    }
+    if (std::strcmp(command, "DISP:STYLE VEC") == 0) {
+        model.setTraceStyle(TraceStyle::Vectors);
+        return true;
+    }
+    if (std::strcmp(command, "DISP:STYLE DOTS") == 0) {
+        model.setTraceStyle(TraceStyle::Dots);
+        return true;
+    }
+    unsigned intensityVal = 0u;
+    if (std::sscanf(command, "DISP:INT %u%n", &intensityVal, &consumed) == 1 &&
+        command[consumed] == '\0' && intensityVal <= 100u) {
+        model.setDisplayIntensity(false, static_cast<int>(intensityVal));
+        return true;
+    }
     std::snprintf(response, capacity, "ERR unsupported command\n");
     return false;
 }
@@ -636,10 +784,11 @@ void publishWave(std::uint32_t timestampUs)
     wave.cursor_x_milli[1] = static_cast<std::uint16_t>(model.cursorTwoFraction() * 1000.0);
     const char* edgeStr = model.triggerSlope() == TriggerSlope::Falling ? "FALL" :
                           (model.triggerSlope() == TriggerSlope::Both ? "BOTH" : "RISE");
+    const auto& disp = model.displaySettings();
     std::snprintf(wave.state_json, sizeof(wave.state_json),
         "{\"tb_ns\":%lu,\"acq\":\"%s\",\"trig_src\":%u,\"trig_edge\":\"%s\",\"trig_mv\":%ld,\"model_revision\":%lu,"
         "\"pane_count\":%u,\"panes\":[%lu,%lu,%lu,%lu],\"cursor\":%u,\"menu\":%u,\"zoom\":%u,\"meas_on\":%u,\"sel\":%u,"
-        "\"arr\":\"%s\",\"curx\":[%u,%u],\"ch\":["
+        "\"arr\":\"%s\",\"curx\":[%u,%u],\"pers\":%u,\"style\":%u,\"int\":%d,\"pgen\":%lu,\"ch\":["
         "{\"on\":%s,\"mv\":%lu,\"off\":%ld,\"c\":%u,\"inv\":%u,\"p\":%u},"
         "{\"on\":%s,\"mv\":%lu,\"off\":%ld,\"c\":%u,\"inv\":%u,\"p\":%u},"
         "{\"on\":%s,\"mv\":%lu,\"off\":%ld,\"c\":%u,\"inv\":%u,\"p\":%u},"
@@ -656,6 +805,8 @@ void publishWave(std::uint32_t timestampUs)
         static_cast<unsigned>(wave.selected_channel),
         wave.arrangement != 0u ? "OVERLAY" : "AUTO",
         static_cast<unsigned>(wave.cursor_x_milli[0]), static_cast<unsigned>(wave.cursor_x_milli[1]),
+        static_cast<unsigned>(disp.persistence), static_cast<unsigned>(disp.traceStyle),
+        disp.intensity, static_cast<unsigned long>(model.persistenceGeneration()),
         model.channels()[0].enabled ? "true" : "false", static_cast<unsigned long>(wave.volts_per_div_uv[0] / 1000u), static_cast<long>(wave.offset_uv[0] / 1000), static_cast<unsigned>(model.channels()[0].coupling), model.channels()[0].invert ? 1u : 0u, kProbeInts[std::clamp(model.channels()[0].probeRatioIndex, 0, 3)],
         model.channels()[1].enabled ? "true" : "false", static_cast<unsigned long>(wave.volts_per_div_uv[1] / 1000u), static_cast<long>(wave.offset_uv[1] / 1000), static_cast<unsigned>(model.channels()[1].coupling), model.channels()[1].invert ? 1u : 0u, kProbeInts[std::clamp(model.channels()[1].probeRatioIndex, 0, 3)],
         model.channels()[2].enabled ? "true" : "false", static_cast<unsigned long>(wave.volts_per_div_uv[2] / 1000u), static_cast<long>(wave.offset_uv[2] / 1000), static_cast<unsigned>(model.channels()[2].coupling), model.channels()[2].invert ? 1u : 0u, kProbeInts[std::clamp(model.channels()[2].probeRatioIndex, 0, 3)],

@@ -174,6 +174,10 @@ private:
     DiagramGeometry traceGeometry_{};
     std::uint64_t traceRevision_ = 0;
     std::uint64_t traceWaveformRevision_ = 0;
+    std::uint64_t traceAxisHash_ = 0;
+    std::uint32_t tracePersistenceGen_ = 0;
+    PersistenceMode tracePersistenceMode_ = PersistenceMode::Off;
+    TraceStyle traceStyle_ = TraceStyle::Vectors;
     std::uint64_t statusHeaderRevision_ = 0;
 
     double verticalSplit_ = 0.5;

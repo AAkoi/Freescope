@@ -173,6 +173,12 @@ button:hover,button.active{border-color:var(--blue);background:#2e4858}
       <button onclick="cmd('UI:MEAS ON')">Show Meas</button>
       <button onclick="cmd('UI:MEAS OFF')">Hide Meas</button>
     </div>
+    <h3>Display & Phosphor</h3>
+    <div class="row"><span>Persistence</span><select id="persMode"><option value="OFF">Off</option><option value="SHORT">Short (DPO)</option><option value="INF">Infinite</option></select></div>
+    <div class="row"><span>Trace Style</span><select id="traceStyle"><option value="VEC">Vectors</option><option value="DOTS">Dots</option></select></div>
+    <div class="btns">
+      <button id="clearPersBtn" disabled onclick="clearPersist();cmd('DISP:PERS CLEAR');drawWaves()">Clear Phosphor</button>
+    </div>
     <h3>Zynq-7020 Telemetry</h3>
     <div class="row"><span id="telemetry" style="color:var(--muted);font:11px ui-monospace,monospace">Connecting...</span></div>
   </aside>
@@ -200,6 +206,7 @@ let refFrame=null,refMask=0,refOn=false,specOn=false,mathOn=false,measTab='meas'
 let selected=0,running=true,cursors=false,zoom=false,menuOpen=false,measure=false,arr='AUTO';
 let paneMasks=[1,4,2,8],paneCount=4,cursorX=[.35,.65],cursorY=[.3,.7],drag=null;
 let cpu0Fps=0,cpu0MeanUs=0,chProbes=[1,1,1,1];
+let persMode=0,traceStyle=1,persGen=0,lastAxisKey='',lastFrameSeq=-1,pcvSeed=true;
 let statHist=[0,1,2,3].map(()=>({n:0,vMin:Infinity,vMax:0,vSum:0,fSum:0}));
 
 const panesEl=document.getElementById('panes'),cardsEl=document.getElementById('cards'),vertEl=document.getElementById('vertical');
@@ -217,7 +224,8 @@ for(let i=0;i<4;i++){
   pane.className='pane';
   pane.innerHTML=`<canvas></canvas><b class="chip" style="color:${C[i]}">C${i+1}</b><div class="hud"></div>`;
   panesEl.append(pane);
-  paneObjs.push({el:pane,cv:pane.querySelector('canvas'),chip:pane.querySelector('.chip'),hud:pane.querySelector('.hud')});
+  const pcv=document.createElement('canvas');
+  paneObjs.push({el:pane,cv:pane.querySelector('canvas'),pcv,chip:pane.querySelector('.chip'),hud:pane.querySelector('.hud')});
 
   const card=document.createElement('div');
   card.className='channel'+(i===0?' selected':'');
@@ -289,7 +297,10 @@ document.getElementById('timeScale').onchange=e=>cmd('TIM:SCALE '+e.target.value
 document.getElementById('trigLevel').onchange=e=>cmd('TRIG:LEVEL '+e.target.value);
 document.getElementById('trigSource').onchange=e=>cmd('TRIG:SOUR '+e.target.value);
 document.getElementById('trigEdge').onchange=e=>cmd('TRIG:EDGE '+e.target.value);
+document.getElementById('persMode').onchange=e=>{clearPersist();cmd('DISP:PERS '+e.target.value);};
+document.getElementById('traceStyle').onchange=e=>{clearPersist();cmd('DISP:STYLE '+e.target.value);};
 document.getElementById('pngBtn').onclick=savePng;
+function clearPersist(){pcvSeed=true;for(const p of paneObjs){p.pcv.getContext('2d').clearRect(0,0,p.pcv.width,p.pcv.height);}}
 document.getElementById('csvBtn').onclick=saveCsv;
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&menuOpen)toggleMenu(false);});
 
@@ -336,6 +347,8 @@ function resize(){
     if(r.width<2||r.height<2)continue;
     p.cv.width=Math.round(r.width*dpr);
     p.cv.height=Math.round(r.height*dpr);
+    p.pcv.width=p.cv.width;p.pcv.height=p.cv.height;
+    pcvSeed=true;
   }
   drawWaves();
 }
@@ -399,8 +412,43 @@ function drawWaves(){
     const mvDiv=chMv(firstCh);
     const box=drawGrid(g,w,h,dpr,mvDiv,tbNs);
     const chips=[];
+    const isNewFrame=seq!==lastFrameSeq;
+    const drawTrace=(ctx,s,n,col,lw)=>{
+      if(traceStyle===0){
+        ctx.fillStyle=col;const ds=Math.max(1.8,lw)*dpr,step=Math.max(1,Math.floor(n/320));
+        for(let i=0;i<n;i+=step){
+          const x=box.gx+i*box.gw/(n-1),y=box.cy-(s[i]/125)*(box.gh/2);
+          ctx.fillRect(x-ds*.5,y-ds*.5,ds,ds);
+        }
+      }else{
+        ctx.strokeStyle=col;ctx.lineWidth=lw*dpr;ctx.beginPath();
+        for(let i=0;i<n;i++){
+          const x=box.gx+i*box.gw/(n-1),y=box.cy-(s[i]/125)*(box.gh/2);
+          i===0?ctx.moveTo(x,y):ctx.lineTo(x,y);
+        }
+        ctx.stroke();
+      }
+    };
     if(lastFrame&&lastMeta){
       const n=lastMeta.points;
+      const liveUpdate=running&&isNewFrame;
+      if(persMode>0&&(liveUpdate||pcvSeed)){
+        const pg=po.pcv.getContext('2d');
+        if(persMode===1&&liveUpdate&&!pcvSeed){
+          pg.globalCompositeOperation='destination-out';
+          pg.fillStyle='rgba(0,0,0,0.12)';
+          pg.fillRect(0,0,w,h);
+        }
+        pg.globalCompositeOperation='lighter';
+        pg.globalAlpha=pcvSeed?0.85:(persMode===1?0.55:0.42);
+        for(let ch=0;ch<4;ch++){
+          if(!(mask&(1<<ch)))continue;
+          const s=channelSlice(lastFrame,lastMeta.mask,ch,n);
+          if(s)drawTrace(pg,s,n,C[ch],ch===selected?1.9:1.4);
+        }
+        pg.globalCompositeOperation='source-over';pg.globalAlpha=1;
+      }
+      if(persMode>0)g.drawImage(po.pcv,0,0);
       for(let ch=0;ch<4;ch++){
         if(!(mask&(1<<ch)))continue;
         chips.push('C'+(ch+1));
@@ -417,12 +465,9 @@ function drawWaves(){
             g.stroke();
           }
         }
-        g.strokeStyle=C[ch];g.lineWidth=(ch===selected?2.1:1.6)*dpr;g.beginPath();
-        for(let i=0;i<n;i++){
-          const x=box.gx+i*box.gw/(n-1),y=box.cy-(s[i]/125)*(box.gh/2);
-          i===0?g.moveTo(x,y):g.lineTo(x,y);
+        if(persMode===0){
+          drawTrace(g,s,n,C[ch],ch===selected?2.1:1.6);
         }
-        g.stroke();
         if(ch===trigSrc){
           const tMvDiv=chMv(trigSrc);
           const ty=Math.max(box.gy+6,Math.min(box.gy+box.gh-6,box.cy-(trigMv/Math.max(1,tMvDiv))*(box.gh/10)));
@@ -486,12 +531,20 @@ function drawWaves(){
         for(let ch=0;ch<4;ch++){
           if(!(mask&(1<<ch)))continue;
           const s=channelSlice(lastFrame,lastMeta.mask,ch,n);if(!s)continue;
-          g.strokeStyle=C[ch];g.lineWidth=1.5*dpr;g.beginPath();
-          for(let i=i0;i<=i1;i++){
-            const x=box.gx+((i-i0)/span)*box.gw,y=ic-(s[i]/125)*(ih/2);
-            i===i0?g.moveTo(x,y):g.lineTo(x,y);
+          if(traceStyle===0){
+            g.fillStyle=C[ch];const ds=1.8*dpr;
+            for(let i=i0;i<=i1;i++){
+              const x=box.gx+((i-i0)/span)*box.gw,y=ic-(s[i]/125)*(ih/2);
+              g.fillRect(x-ds*.5,y-ds*.5,ds,ds);
+            }
+          }else{
+            g.strokeStyle=C[ch];g.lineWidth=1.5*dpr;g.beginPath();
+            for(let i=i0;i<=i1;i++){
+              const x=box.gx+((i-i0)/span)*box.gw,y=ic-(s[i]/125)*(ih/2);
+              i===i0?g.moveTo(x,y):g.lineTo(x,y);
+            }
+            g.stroke();
           }
-          g.stroke();
         }
         g.fillStyle='#5eb8ff';g.font=`700 ${Math.round(9*dpr)}px ui-monospace,Consolas,monospace`;
         g.textAlign='left';g.textBaseline='top';
@@ -514,6 +567,8 @@ function drawWaves(){
     po.chip.textContent=chips.length?chips.join(' · '):'Empty';
     po.chip.style.color=C[firstCh]||'#F2F5F7';
   }
+  lastFrameSeq=seq;
+  if(lastFrame&&lastMeta)pcvSeed=false;
 }
 
 function renderMeas(){
@@ -564,6 +619,21 @@ function applyState(s){
   cursors=!!s.cursor;zoom=!!s.zoom;menuOpen=!!s.menu;
   if(typeof s.meas_on==='number')measure=!!s.meas_on;
   if(s.arr)arr=s.arr;
+  if(typeof s.pers==='number'){
+    if(s.pers!==persMode)clearPersist();
+    persMode=s.pers;
+    setVal(document.getElementById('persMode'),['OFF','SHORT','INF'][persMode]||'OFF');
+    const cpb=document.getElementById('clearPersBtn');if(cpb)cpb.disabled=persMode===0;
+  }
+  if(typeof s.style==='number'){
+    if(s.style!==traceStyle)clearPersist();
+    traceStyle=s.style;
+    setVal(document.getElementById('traceStyle'),traceStyle===0?'DOTS':'VEC');
+  }
+  if(typeof s.pgen==='number'&&s.pgen!==persGen){persGen=s.pgen;clearPersist();}
+  const axisKey=`${s.tb_ns}|${s.pane_count}|${(s.panes||[]).join(',')}|${(s.ch||[]).map(c=>`${c.on?1:0}:${c.mv}:${c.off}:${c.c}:${c.inv}`).join('|')}`;
+  if(lastAxisKey&&axisKey!==lastAxisKey)clearPersist();
+  lastAxisKey=axisKey;
   if(Array.isArray(s.curx)&&s.curx.length===2&&!drag){cursorX=[s.curx[0]/1000,s.curx[1]/1000];}
   document.getElementById('cursorBtn').classList.toggle('active',cursors);
   document.getElementById('zoomBtn').classList.toggle('active',zoom);

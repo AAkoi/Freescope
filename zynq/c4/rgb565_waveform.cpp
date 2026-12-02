@@ -6,6 +6,10 @@
 #include <cmath>
 #include <cstring>
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
+
 extern "C" {
 #include "cache.h"
 #include "timer.h"
@@ -17,18 +21,127 @@ namespace {
 constexpr int kWidth = 2160;
 constexpr int kHeight = 1080;
 constexpr std::size_t kFrameBytes = static_cast<std::size_t>(kWidth) * kHeight * sizeof(std::uint16_t);
+constexpr std::uint8_t kPhosphorHitBoost = 22U;
+constexpr std::uint8_t kPhosphorDecayStep = 5U;
+
+/* 2.22 MiB static digital phosphor intensity map: (channel << 6) | heat(1..63), 0 = empty. */
+alignas(64) std::uint8_t g_phosphor_map[kHeight][kWidth];
+
+inline std::uint16_t packRgb565(unsigned r, unsigned g, unsigned b)
+{
+    if(r > 255U) r = 255U;
+    if(g > 255U) g = 255U;
+    if(b > 255U) b = 255U;
+    return static_cast<std::uint16_t>(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
 
 std::uint16_t rgb565(unsigned rgb, int intensity)
 {
     const unsigned red = ((rgb >> 16) & 0xffU) * static_cast<unsigned>(intensity) / 100U;
     const unsigned green = ((rgb >> 8) & 0xffU) * static_cast<unsigned>(intensity) / 100U;
     const unsigned blue = (rgb & 0xffU) * static_cast<unsigned>(intensity) / 100U;
-    return static_cast<std::uint16_t>(((red >> 3) << 11) | ((green >> 2) << 5) | (blue >> 3));
+    return packRgb565(red, green, blue);
 }
 
 inline std::uint16_t clampY(int y)
 {
     return static_cast<std::uint16_t>(y < 0 ? 0 : (y >= kHeight ? kHeight - 1 : y));
+}
+
+std::uint64_t computeAxisHash(const ScopeModel& model, const DiagramGeometry& g)
+{
+    std::uint64_t h = 1469598103934665603ULL;
+    auto mix = [&](std::uint64_t v) {
+        h ^= v;
+        h *= 1099511628211ULL;
+    };
+    mix(static_cast<std::uint64_t>(g.count));
+    mix(static_cast<std::uint64_t>(g.splitX));
+    mix(static_cast<std::uint64_t>(g.splitY));
+    mix(static_cast<std::uint64_t>(g.bounds.y2));
+    for(int i = 0; i < g.count; ++i) mix(g.masks[static_cast<std::size_t>(i)]);
+    mix(static_cast<std::uint64_t>(std::llround(model.secondsPerDivision() * 1e12)));
+    mix(static_cast<std::uint64_t>(std::llround(model.horizontalPositionDivisions() * 1e4)));
+    mix(static_cast<std::uint64_t>(std::llround(model.triggerDelaySeconds() * 1e12)));
+    mix(model.zoomState().active ? 1ULL : 0ULL);
+    for(std::size_t ch = 0; ch < 4; ++ch) {
+        const auto& c = model.channels()[ch];
+        mix(c.enabled ? 1ULL : 0ULL);
+        mix(static_cast<std::uint64_t>(std::llround(c.voltsPerDivision * 1e6)));
+        mix(static_cast<std::uint64_t>(std::llround(c.offsetVolts * 1e6)));
+        mix(static_cast<std::uint64_t>(std::llround(c.offsetDivisions * 1e4)));
+        mix(static_cast<std::uint64_t>(c.coupling));
+        mix(c.invert ? 1ULL : 0ULL);
+        mix(static_cast<std::uint64_t>(c.probeRatioIndex));
+    }
+    return h;
+}
+
+int collectGlobalClips(const ScopeModel& model, const ScopeView& view,
+                       const DiagramGeometry& geometry, lv_area_t out[6])
+{
+    int count = 0;
+    if(model.menuOpen()) {
+        out[count++] = ui::pixelArea(
+            ui::kDialogArea.x1, ui::kDialogArea.y1, ui::kNavArea.x2, ui::kNavArea.y2);
+    }
+    if(model.toastState().visible) {
+        constexpr int tw = 560;
+        constexpr int th = 48;
+        const int tx = (ui::kScreenW - tw) / 2;
+        const int ty = ui::kDiagramY + 14;
+        out[count++] = ui::pixelArea(tx, ty, tx + tw - 1, ty + th - 1);
+    }
+    if(view.notificationsOpen()) {
+        constexpr int nw = 420;
+        constexpr int nh = 42 + 6 * 48;
+        const int nx = ui::kStatusX + 330 + 170 + 330 + 100 - nw;
+        const int ny = ui::kDiagramY;
+        out[count++] = ui::pixelArea(nx, ny, nx + nw - 1, ny + nh - 1);
+    }
+    if(view.keyboardOpen()) {
+        constexpr int kw = 1760;
+        constexpr int kh = 216;
+        const int kx = (ui::kScreenW - kw) / 2;
+        const int ky = ui::kSignalBarY - kh;
+        out[count++] = ui::pixelArea(kx, ky, kx + kw - 1, ui::kSignalBarY - 1);
+    }
+    if(model.spectrumEnabled() && geometry.count > 0) {
+        int specPane = 0;
+        for(int p = 0; p < geometry.count; ++p) {
+            if((geometry.masks[static_cast<std::size_t>(p)] & (1U << model.selectedChannelIndex())) != 0U) {
+                specPane = p;
+                break;
+            }
+        }
+        const auto area = ui::pixelArea(geometry.areas[static_cast<std::size_t>(specPane)].x1,
+                                        geometry.areas[static_cast<std::size_t>(specPane)].y1,
+                                        geometry.areas[static_cast<std::size_t>(specPane)].x2,
+                                        geometry.areas[static_cast<std::size_t>(specPane)].y2);
+        const int iw = (area.x2 - area.x1) * 44 / 100;
+        const int ih = (area.y2 - area.y1) * 38 / 100;
+        const int s_right = area.x2 - 12;
+        const int s_top = area.y1 + 44;
+        out[count++] = lv_area_t{s_right - iw, s_top, s_right, s_top + ih};
+    }
+    if(model.zoomState().active && geometry.count > 0) {
+        const auto area = ui::pixelArea(geometry.areas[0].x1, geometry.areas[0].y1,
+                                        geometry.areas[0].x2, geometry.areas[0].y2);
+        const int zTop = area.y2 - (area.y2 - area.y1) * 30 / 100;
+        out[count++] = lv_area_t{area.x1, zTop, area.x2, area.y2};
+    }
+    return count;
+}
+
+inline bool pointBlocked(int x, int y, const lv_area_t* clips, int clipCount)
+{
+    for(int ci = 0; ci < clipCount; ++ci) {
+        const auto& r = clips[ci];
+        if(x >= r.x1 && x <= r.x2 && y >= r.y1 && y <= r.y2) {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace
@@ -38,7 +151,66 @@ void Rgb565WaveformRenderer::reset()
     pane_count_ = 0;
     background_revision_ = 0;
     waveform_revision_ = 0;
+    phosphor_axis_hash_ = 0;
+    phosphor_generation_ = 0;
+    phosphor_mode_ = PersistenceMode::Off;
+    phosphor_style_ = TraceStyle::Vectors;
+    phosphor_lut_intensity_ = -1;
     background_valid_ = false;
+    clearPhosphor();
+}
+
+void Rgb565WaveformRenderer::clearPhosphor()
+{
+    if(phosphor_has_data_) {
+        for(int y = 0; y < kHeight; ++y) {
+            if(phosphor_row_max_[y] >= phosphor_row_min_[y]) {
+                const int left = phosphor_row_min_[y];
+                const int count = phosphor_row_max_[y] - left + 1;
+                std::memset(&g_phosphor_map[y][left], 0, static_cast<std::size_t>(count));
+            }
+        }
+    }
+    std::fill(std::begin(phosphor_row_min_), std::end(phosphor_row_min_), static_cast<std::int16_t>(kWidth));
+    std::fill(std::begin(phosphor_row_max_), std::end(phosphor_row_max_), static_cast<std::int16_t>(-1));
+    phosphor_has_data_ = false;
+}
+
+void Rgb565WaveformRenderer::rebuildPhosphorLut(int intensity)
+{
+    if(intensity == phosphor_lut_intensity_) return;
+    phosphor_lut_intensity_ = intensity;
+    const unsigned scale = static_cast<unsigned>(std::clamp(intensity, 10, 100));
+    constexpr unsigned kBgR = 6U;
+    constexpr unsigned kBgG = 10U;
+    constexpr unsigned kBgB = 13U;
+    for(std::size_t ch = 0; ch < 4; ++ch) {
+        const unsigned rgb = ui::channelColorValue(ch);
+        const unsigned baseR = (rgb >> 16) & 0xffU;
+        const unsigned baseG = (rgb >> 8) & 0xffU;
+        const unsigned baseB = rgb & 0xffU;
+        phosphor_lut_[ch][0] = 0U;
+        for(unsigned heat = 1U; heat < 64U; ++heat) {
+            unsigned r = 0U, g = 0U, b = 0U;
+            if(heat <= 44U) {
+                /* Cool decay tail (heat 1..20) -> vivid saturated phosphor (21..44). */
+                const unsigned t = 18U + (heat * 237U) / 44U; /* 23..255 */
+                r = (kBgR * (255U - t) + baseR * t) / 255U;
+                g = (kBgG * (255U - t) + baseG * t) / 255U;
+                b = (kBgB * (255U - t) + baseB * t) / 255U;
+            } else {
+                /* Incandescent digital phosphor hot-core bloom (heat 45..63 -> up to 65% white). */
+                const unsigned bloom = ((heat - 44U) * 166U) / 19U; /* 0..166 */
+                r = baseR + ((255U - baseR) * bloom) / 255U;
+                g = baseG + ((255U - baseG) * bloom) / 255U;
+                b = baseB + ((255U - baseB) * bloom) / 255U;
+            }
+            r = (r * scale) / 100U;
+            g = (g * scale) / 100U;
+            b = (b * scale) / 100U;
+            phosphor_lut_[ch][heat] = packRgb565(r, g, b);
+        }
+    }
 }
 
 void Rgb565WaveformRenderer::cacheBackground(const std::uint16_t* framebuffer,
@@ -54,6 +226,142 @@ void Rgb565WaveformRenderer::markDirty(int left, int right, int y)
 {
     if(left < dirty_min_x_[y]) dirty_min_x_[y] = static_cast<std::int16_t>(left);
     if(right > dirty_max_x_[y]) dirty_max_x_[y] = static_cast<std::int16_t>(right);
+}
+
+void Rgb565WaveformRenderer::decayPhosphor(std::uint16_t* framebuffer,
+                                           const std::uint16_t* background,
+                                           const lv_area_t* global_clips,
+                                           int global_clip_count,
+                                           WaveformRenderStats& stats)
+{
+    if(!phosphor_has_data_) return;
+    /* 2-way interleaved row striping: decays every row at ~45 Hz with 2x lower DDR/L2 overhead. */
+    const int phase = static_cast<int>(phosphor_decay_phase_++ & 1U);
+    const bool hasClips = global_clip_count > 0;
+    bool anyLive = false;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    const uint8x16_t vMask3F = vdupq_n_u8(0x3FU);
+    const uint8x16_t vMaskC0 = vdupq_n_u8(0xC0U);
+    const uint8x16_t vStep = vdupq_n_u8(kPhosphorDecayStep);
+#endif
+    for(int y = 0; y < kHeight; ++y) {
+        const int rowMin = phosphor_row_min_[y];
+        const int rowMax = phosphor_row_max_[y];
+        if(rowMax < rowMin) continue;
+        if((y & 1) != phase) {
+            anyLive = true;
+            continue;
+        }
+        std::uint8_t* const row = g_phosphor_map[y];
+        std::uint16_t* const fbRow = framebuffer + static_cast<std::size_t>(y) * kWidth;
+        const std::uint16_t* const bgRow = background + static_cast<std::size_t>(y) * kWidth;
+        int newMin = kWidth;
+        int newMax = -1;
+        int x = rowMin;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        const int alignedEnd = rowMin + ((rowMax - rowMin + 1) & ~15);
+        for(; x < alignedEnd; x += 16) {
+            const uint8x16_t v = vld1q_u8(row + x);
+            const uint64x2_t v64 = vreinterpretq_u64_u8(v);
+            if((vgetq_lane_u64(v64, 0) | vgetq_lane_u64(v64, 1)) == 0ULL) {
+                continue;
+            }
+            alignas(16) std::uint8_t oldB[16];
+            alignas(16) std::uint8_t newB[16];
+            vst1q_u8(oldB, v);
+            const uint8x16_t heat = vandq_u8(v, vMask3F);
+            const uint8x16_t nh = vqsubq_u8(heat, vStep);
+            const uint8x16_t nz = vtstq_u8(nh, vMask3F);
+            const uint8x16_t out = vandq_u8(vorrq_u8(vandq_u8(v, vMaskC0), nh), nz);
+            vst1q_u8(row + x, out);
+            vst1q_u8(newB, out);
+            int dirtyLo = 16;
+            int dirtyHi = -1;
+            for(int k = 0; k < 16; ++k) {
+                if(oldB[k] == 0U) continue;
+                const int px = x + k;
+                const std::uint8_t nv = newB[k];
+                if(nv == 0U) {
+                    if(!hasClips || !pointBlocked(px, y, global_clips, global_clip_count)) {
+                        fbRow[px] = bgRow[px];
+                        ++stats.restoredPixels;
+                        if(k < dirtyLo) dirtyLo = k;
+                        dirtyHi = k;
+                    }
+                } else {
+                    if(px < newMin) newMin = px;
+                    newMax = px;
+                    if(!hasClips || !pointBlocked(px, y, global_clips, global_clip_count)) {
+                        fbRow[px] = phosphor_lut_[nv >> 6][nv & 0x3FU];
+                        ++stats.drawnPixels;
+                        if(k < dirtyLo) dirtyLo = k;
+                        dirtyHi = k;
+                    }
+                }
+            }
+            if(dirtyHi >= dirtyLo) {
+                markDirty(x + dirtyLo, x + dirtyHi, y);
+            }
+        }
+#endif
+        for(; x <= rowMax; ++x) {
+            const std::uint8_t v = row[x];
+            if(v == 0U) continue;
+            const std::uint8_t heat = v & 0x3FU;
+            const std::uint8_t nh = heat > kPhosphorDecayStep ? static_cast<std::uint8_t>(heat - kPhosphorDecayStep) : 0U;
+            if(nh == 0U) {
+                row[x] = 0U;
+                if(!hasClips || !pointBlocked(x, y, global_clips, global_clip_count)) {
+                    fbRow[x] = bgRow[x];
+                    markDirty(x, x, y);
+                    ++stats.restoredPixels;
+                }
+            } else {
+                const std::uint8_t nv = static_cast<std::uint8_t>((v & 0xC0U) | nh);
+                row[x] = nv;
+                if(x < newMin) newMin = x;
+                newMax = x;
+                if(!hasClips || !pointBlocked(x, y, global_clips, global_clip_count)) {
+                    fbRow[x] = phosphor_lut_[nv >> 6][nh];
+                    markDirty(x, x, y);
+                    ++stats.drawnPixels;
+                }
+            }
+        }
+        phosphor_row_min_[y] = static_cast<std::int16_t>(newMin);
+        phosphor_row_max_[y] = static_cast<std::int16_t>(newMax);
+        if(newMax >= newMin) anyLive = true;
+    }
+    phosphor_has_data_ = anyLive;
+}
+
+void Rgb565WaveformRenderer::compositePhosphor(std::uint16_t* framebuffer,
+                                               const lv_area_t* global_clips,
+                                               int global_clip_count,
+                                               WaveformRenderStats& stats)
+{
+    if(!phosphor_has_data_) return;
+    for(int y = 0; y < kHeight; ++y) {
+        const int rowMin = phosphor_row_min_[y];
+        const int rowMax = phosphor_row_max_[y];
+        if(rowMax < rowMin) continue;
+        const std::uint8_t* const row = g_phosphor_map[y];
+        std::uint16_t* const fbRow = framebuffer + static_cast<std::size_t>(y) * kWidth;
+        int dirtyLo = kWidth;
+        int dirtyHi = -1;
+        for(int x = rowMin; x <= rowMax; ++x) {
+            const std::uint8_t v = row[x];
+            if(v == 0U) continue;
+            if(pointBlocked(x, y, global_clips, global_clip_count)) continue;
+            fbRow[x] = phosphor_lut_[v >> 6][v & 0x3FU];
+            if(x < dirtyLo) dirtyLo = x;
+            dirtyHi = x;
+            ++stats.drawnPixels;
+        }
+        if(dirtyHi >= dirtyLo) {
+            markDirty(dirtyLo, dirtyHi, y);
+        }
+    }
 }
 
 void Rgb565WaveformRenderer::restorePrevious(std::uint16_t* framebuffer,
@@ -106,39 +414,21 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
         return;
     }
 
-    const int intensity = std::clamp(model.displaySettings().intensity, 0, 100);
+    const auto& disp = model.displaySettings();
+    const int intensity = std::clamp(disp.intensity, 0, 100);
+    const bool dotsMode = disp.traceStyle == TraceStyle::Dots;
+    const bool phosphorActive = disp.persistence != PersistenceMode::Off;
+    if(phosphorActive) {
+        rebuildPhosphorLut(intensity);
+    }
+
     std::uint16_t colors[4]{};
     for(std::size_t channel = 0; channel < 4; ++channel) {
         colors[channel] = rgb565(ui::channelColorValue(channel), intensity);
     }
-    /* Collect global overlay occlusion rects (Menu, Toast, Notification popover, Keyboard). */
-    lv_area_t global_clips[4]{};
-    int global_clip_count = 0;
-    if(model.menuOpen()) {
-        global_clips[global_clip_count++] = ui::pixelArea(
-            ui::kDialogArea.x1, ui::kDialogArea.y1, ui::kNavArea.x2, ui::kNavArea.y2);
-    }
-    if(model.toastState().visible) {
-        constexpr int tw = 560;
-        constexpr int th = 48;
-        const int tx = (ui::kScreenW - tw) / 2;
-        const int ty = ui::kDiagramY + 14;
-        global_clips[global_clip_count++] = ui::pixelArea(tx, ty, tx + tw - 1, ty + th - 1);
-    }
-    if(view.notificationsOpen()) {
-        constexpr int nw = 420;
-        constexpr int nh = 42 + 6 * 48;
-        const int nx = ui::kStatusX + 330 + 170 + 330 + 100 - nw;
-        const int ny = ui::kDiagramY;
-        global_clips[global_clip_count++] = ui::pixelArea(nx, ny, nx + nw - 1, ny + nh - 1);
-    }
-    if(view.keyboardOpen()) {
-        constexpr int kw = 1760;
-        constexpr int kh = 216;
-        const int kx = (ui::kScreenW - kw) / 2;
-        const int ky = ui::kSignalBarY - kh;
-        global_clips[global_clip_count++] = ui::pixelArea(kx, ky, kx + kw - 1, ui::kSignalBarY - 1);
-    }
+
+    lv_area_t global_clips[6]{};
+    const int global_clip_count = collectGlobalClips(model, view, geometry, global_clips);
 
     for(int pane = 0; pane < geometry.count; ++pane) {
         const auto area = ui::pixelArea(geometry.areas[static_cast<std::size_t>(pane)].x1,
@@ -149,7 +439,7 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
         const int height = lv_area_get_height(&area);
         const int center_y = area.y1 + height / 2;
         const std::uint32_t mask = geometry.masks[static_cast<std::size_t>(pane)];
-        lv_area_t pane_clips[5]{};
+        lv_area_t pane_clips[6]{};
         int pane_clip_count = 0;
         for(int ci = 0; ci < global_clip_count; ++ci) {
             const auto& r = global_clips[ci];
@@ -157,23 +447,11 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
                 pane_clips[pane_clip_count++] = r;
             }
         }
-        const bool is_spec_pane =
-            (mask & (1U << model.selectedChannelIndex())) != 0U ||
-            (pane == 0 && (geometry.masks[0] & (1U << model.selectedChannelIndex())) == 0U &&
-             (geometry.count < 2 || (geometry.masks[1] & (1U << model.selectedChannelIndex())) == 0U) &&
-             (geometry.count < 3 || (geometry.masks[2] & (1U << model.selectedChannelIndex())) == 0U) &&
-             (geometry.count < 4 || (geometry.masks[3] & (1U << model.selectedChannelIndex())) == 0U));
-        if(is_spec_pane && model.spectrumEnabled()) {
-            const int iw = (area.x2 - area.x1) * 44 / 100;
-            const int ih = (area.y2 - area.y1) * 38 / 100;
-            const int s_right = area.x2 - 12;
-            const int s_top = area.y1 + 44;
-            pane_clips[pane_clip_count++] = lv_area_t{s_right - iw, s_top, s_right, s_top + ih};
-        }
         const int effective_pane_bottom =
             (pane == 0 && model.zoomState().active)
                 ? std::min<int>(area.y2, area.y2 - (area.y2 - area.y1) * 30 / 100 - 1)
                 : static_cast<int>(area.y2);
+
         for(int pass = 0; pass < 2; ++pass) {
             for(std::size_t channel = 0; channel < capture->channelCount; ++channel) {
                 if((mask & (1U << channel)) == 0U || !model.channels()[channel].enabled ||
@@ -212,6 +490,8 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
                 const std::int16_t* const min_samples = source.samples;
                 const std::int16_t* const max_samples = source.maximumSamples;
                 const std::uint16_t color = colors[channel];
+                const std::uint8_t chBits = static_cast<std::uint8_t>(channel << 6);
+                const std::uint16_t* const lut = phosphor_lut_[channel];
 
                 const int pane_left = area.x1;
                 const int pane_right = area.x2;
@@ -219,45 +499,59 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
                 const int pane_bottom = effective_pane_bottom;
                 pane_masks_[pane] |= 1U << channel;
                 auto* spans = previous_[channel][pane];
-                std::fill(spans + pane_left, spans + pane_right + 1, Span{});
+                if(!phosphorActive) {
+                    std::fill(spans + pane_left, spans + pane_right + 1, Span{});
+                }
 
-                for(int column = 0; column < width; ++column, pos_q16 += step_q16) {
+                const int colStep = dotsMode ? 3 : 1;
+                const std::int64_t advance_q16 = step_q16 * colStep;
+                for(int column = 0; column < width; column += colStep, pos_q16 += advance_q16) {
                     const std::int64_t end_q16 = pos_q16 + step_q16;
                     const std::int64_t mid_q16 = (pos_q16 + end_q16) >> 1;
                     if(mid_q16 < 0 || mid_q16 >= max_pos_q16) {
                         continue;
                     }
-                    std::size_t begin = pos_q16 > 0 ? static_cast<std::size_t>(pos_q16 >> 16) : 0u;
-                    std::size_t finish = end_q16 > 0 ? static_cast<std::size_t>(end_q16 >> 16) : 0u;
-                    if(begin > max_sample) begin = max_sample;
-                    if(finish > max_sample) finish = max_sample;
-                    if(finish < begin) {
-                        begin = static_cast<std::size_t>(mid_q16 >> 16);
-                        if(begin > max_sample) begin = max_sample;
-                        finish = begin;
-                    }
-                    std::int16_t min_code = min_samples[begin];
-                    std::int16_t max_code = max_samples != nullptr ? max_samples[begin] : min_code;
-                    if(max_samples == nullptr) {
-                        for(std::size_t sample = begin + 1; sample <= finish; ++sample) {
-                            const std::int16_t v = min_samples[sample];
-                            if(v < min_code) min_code = v;
-                            if(v > max_code) max_code = v;
-                        }
+                    int top = 0;
+                    int bottom = 0;
+                    if(dotsMode) {
+                        std::size_t sampleIdx = static_cast<std::size_t>(mid_q16 >> 16);
+                        if(sampleIdx > max_sample) sampleIdx = max_sample;
+                        const int y = clampY((y_base_q16 + static_cast<std::int32_t>(min_samples[sampleIdx]) * y_scale_q16) >> 16);
+                        top = y - 1 > pane_top ? y - 1 : pane_top;
+                        bottom = y + 1 < pane_bottom ? y + 1 : pane_bottom;
                     } else {
-                        for(std::size_t sample = begin + 1; sample <= finish; ++sample) {
-                            const std::int16_t lo = min_samples[sample];
-                            const std::int16_t hi = max_samples[sample];
-                            if(lo < min_code) min_code = lo;
-                            if(hi > max_code) max_code = hi;
+                        std::size_t begin = pos_q16 > 0 ? static_cast<std::size_t>(pos_q16 >> 16) : 0u;
+                        std::size_t finish = end_q16 > 0 ? static_cast<std::size_t>(end_q16 >> 16) : 0u;
+                        if(begin > max_sample) begin = max_sample;
+                        if(finish > max_sample) finish = max_sample;
+                        if(finish < begin) {
+                            begin = static_cast<std::size_t>(mid_q16 >> 16);
+                            if(begin > max_sample) begin = max_sample;
+                            finish = begin;
                         }
+                        std::int16_t min_code = min_samples[begin];
+                        std::int16_t max_code = max_samples != nullptr ? max_samples[begin] : min_code;
+                        if(max_samples == nullptr) {
+                            for(std::size_t sample = begin + 1; sample <= finish; ++sample) {
+                                const std::int16_t v = min_samples[sample];
+                                if(v < min_code) min_code = v;
+                                if(v > max_code) max_code = v;
+                            }
+                        } else {
+                            for(std::size_t sample = begin + 1; sample <= finish; ++sample) {
+                                const std::int16_t lo = min_samples[sample];
+                                const std::int16_t hi = max_samples[sample];
+                                if(lo < min_code) min_code = lo;
+                                if(hi > max_code) max_code = hi;
+                            }
+                        }
+                        const int y0 = clampY((y_base_q16 + static_cast<std::int32_t>(min_code) * y_scale_q16) >> 16);
+                        const int y1 = clampY((y_base_q16 + static_cast<std::int32_t>(max_code) * y_scale_q16) >> 16);
+                        top = y0 < y1 ? y0 : y1;
+                        bottom = y0 < y1 ? y1 : y0;
+                        top = top - 1 > pane_top ? top - 1 : pane_top;
+                        bottom = bottom + 1 < pane_bottom ? bottom + 1 : pane_bottom;
                     }
-                    const int y0 = clampY((y_base_q16 + static_cast<std::int32_t>(min_code) * y_scale_q16) >> 16);
-                    const int y1 = clampY((y_base_q16 + static_cast<std::int32_t>(max_code) * y_scale_q16) >> 16);
-                    int top = y0 < y1 ? y0 : y1;
-                    int bottom = y0 < y1 ? y1 : y0;
-                    top = top - 1 > pane_top ? top - 1 : pane_top;
-                    bottom = bottom + 1 < pane_bottom ? bottom + 1 : pane_bottom;
                     const int x = pane_left + column;
                     int right = x + 1 <= pane_right ? x + 1 : pane_right;
                     bool has_col_clip = false;
@@ -276,33 +570,52 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
                         }
                     }
                     if(top > bottom) continue;
-                    auto& span = spans[x];
-                    span.first = static_cast<std::int16_t>(span.first < 0 ? top :
-                        std::min<int>(span.first, top));
-                    span.last = static_cast<std::int16_t>(std::max<int>(span.last, bottom));
-                    if(right != x) {
-                        spans[right] = {static_cast<std::int16_t>(top),
-                                        static_cast<std::int16_t>(bottom)};
-                    }
-                    auto offset = static_cast<std::size_t>(top) * kWidth + static_cast<std::size_t>(x);
                     const int dx = right - x;
-                    if(!has_col_clip) {
-                        for(int y = top; y <= bottom; ++y, offset += kWidth) {
-                            framebuffer[offset] = color;
-                            framebuffer[offset + static_cast<std::size_t>(dx)] = color;
-                            markDirty(x, right, y);
+                    auto offset = static_cast<std::size_t>(top) * kWidth + static_cast<std::size_t>(x);
+
+                    if(!phosphorActive) {
+                        auto& span = spans[x];
+                        span.first = static_cast<std::int16_t>(span.first < 0 ? top :
+                            std::min<int>(span.first, top));
+                        span.last = static_cast<std::int16_t>(std::max<int>(span.last, bottom));
+                        if(right != x) {
+                            spans[right] = {static_cast<std::int16_t>(top),
+                                            static_cast<std::int16_t>(bottom)};
                         }
-                        stats.drawnPixels += (bottom - top + 1) * (dx + 1);
-                    } else {
-                        for(int y = top; y <= bottom; ++y, offset += kWidth) {
-                            bool blocked = false;
-                            for(int ci = 0; ci < pane_clip_count; ++ci) {
-                                const auto& r = pane_clips[ci];
-                                if(x >= r.x1 && x <= r.x2 && y >= r.y1 && y <= r.y2) { blocked = true; break; }
+                        if(!has_col_clip) {
+                            for(int y = top; y <= bottom; ++y, offset += kWidth) {
+                                framebuffer[offset] = color;
+                                framebuffer[offset + static_cast<std::size_t>(dx)] = color;
+                                markDirty(x, right, y);
                             }
-                            if(blocked) continue;
-                            framebuffer[offset] = color;
-                            framebuffer[offset + static_cast<std::size_t>(dx)] = color;
+                            stats.drawnPixels += (bottom - top + 1) * (dx + 1);
+                        } else {
+                            for(int y = top; y <= bottom; ++y, offset += kWidth) {
+                                if(pointBlocked(x, y, pane_clips, pane_clip_count)) continue;
+                                framebuffer[offset] = color;
+                                framebuffer[offset + static_cast<std::size_t>(dx)] = color;
+                                markDirty(x, right, y);
+                                stats.drawnPixels += (dx + 1);
+                            }
+                        }
+                    } else {
+                        phosphor_has_data_ = true;
+                        for(int y = top; y <= bottom; ++y, offset += kWidth) {
+                            if(has_col_clip && pointBlocked(x, y, pane_clips, pane_clip_count)) continue;
+                            auto hitPixel = [&](int px, std::size_t idx) {
+                                std::uint8_t& cell = g_phosphor_map[y][px];
+                                const std::uint8_t prev = cell;
+                                unsigned heat = kPhosphorHitBoost;
+                                if(prev != 0U && (prev & 0xC0U) == chBits) {
+                                    heat = std::min<unsigned>(63U, (prev & 0x3FU) + kPhosphorHitBoost);
+                                }
+                                cell = static_cast<std::uint8_t>(chBits | heat);
+                                framebuffer[idx] = lut[heat];
+                            };
+                            hitPixel(x, offset);
+                            if(dx != 0) hitPixel(right, offset + static_cast<std::size_t>(dx));
+                            if(x < phosphor_row_min_[y]) phosphor_row_min_[y] = static_cast<std::int16_t>(x);
+                            if(right > phosphor_row_max_[y]) phosphor_row_max_[y] = static_cast<std::int16_t>(right);
                             markDirty(x, right, y);
                             stats.drawnPixels += (dx + 1);
                         }
@@ -321,14 +634,61 @@ WaveformRenderStats Rgb565WaveformRenderer::render(const ScopeModel& model, cons
     WaveformRenderStats stats;
     std::fill(std::begin(dirty_min_x_), std::end(dirty_min_x_), static_cast<std::int16_t>(kWidth));
     std::fill(std::begin(dirty_max_x_), std::end(dirty_max_x_), static_cast<std::int16_t>(-1));
-    if(!background_valid_ || fullDiagramRedraw || model.revision() != background_revision_) {
+
+    const auto& disp = model.displaySettings();
+    const DiagramGeometry geometry = view.diagramGeometry();
+    const std::uint64_t axisHash = computeAxisHash(model, geometry);
+    const bool phosphorActive = disp.persistence != PersistenceMode::Off;
+    const bool phosphorReset = !phosphorActive ||
+                               axisHash != phosphor_axis_hash_ ||
+                               disp.persistence != phosphor_mode_ ||
+                               disp.traceStyle != phosphor_style_ ||
+                               model.persistenceGeneration() != phosphor_generation_;
+    const bool bgChanged = !background_valid_ || fullDiagramRedraw || model.revision() != background_revision_;
+    if(phosphorReset) {
+        if(!bgChanged && phosphor_has_data_ && background_valid_) {
+            for(int y = 0; y < kHeight; ++y) {
+                const int rmin = phosphor_row_min_[y];
+                const int rmax = phosphor_row_max_[y];
+                if(rmax < rmin) continue;
+                std::uint16_t* const fbRow = framebuffer + static_cast<std::size_t>(y) * kWidth;
+                const std::uint16_t* const bgRow = background + static_cast<std::size_t>(y) * kWidth;
+                for(int x = rmin; x <= rmax; ++x) {
+                    if(g_phosphor_map[y][x] != 0U) {
+                        fbRow[x] = bgRow[x];
+                        ++stats.restoredPixels;
+                    }
+                }
+                markDirty(rmin, rmax, y);
+            }
+        }
+        clearPhosphor();
+        phosphor_axis_hash_ = axisHash;
+        phosphor_mode_ = disp.persistence;
+        phosphor_style_ = disp.traceStyle;
+        phosphor_generation_ = model.persistenceGeneration();
+    }
+
+    lv_area_t global_clips[6]{};
+    const int global_clip_count = collectGlobalClips(model, view, geometry, global_clips);
+    const bool waveformChanged = (model.waveformRevision() != waveform_revision_);
+    if(bgChanged) {
         cacheBackground(framebuffer, background, model.revision());
         stats.copiedBackground = true;
-    }
-    else {
+        if(phosphorActive && phosphor_has_data_) {
+            rebuildPhosphorLut(std::clamp(disp.intensity, 0, 100));
+            compositePhosphor(framebuffer, global_clips, global_clip_count, stats);
+        }
+    } else if(!phosphorActive) {
         restorePrevious(framebuffer, background, stats);
+    } else if(disp.persistence == PersistenceMode::Short && waveformChanged) {
+        rebuildPhosphorLut(std::clamp(disp.intensity, 0, 100));
+        decayPhosphor(framebuffer, background, global_clips, global_clip_count, stats);
     }
-    drawCurrent(model, view, framebuffer, stats);
+
+    if(!phosphorActive || phosphorReset || waveformChanged) {
+        drawCurrent(model, view, framebuffer, stats);
+    }
     waveform_revision_ = model.waveformRevision();
 
     FreescopeCacheRange ranges[kHeight];

@@ -25,6 +25,28 @@ std::uint32_t composite(std::uint32_t below, std::uint32_t rgb, std::uint32_t al
     return pixel;
 }
 
+std::uint32_t compositePhosphor(std::uint32_t below, std::uint32_t rgb, std::uint32_t alpha)
+{
+    const std::uint32_t oldAlpha = below >> 24;
+    if(oldAlpha == 0U) {
+        /* First phosphor hit: vivid channel hue with headroom for hot-core grading. */
+        const std::uint32_t hitAlpha = (alpha * 196U + 127U) / 255U;
+        return (hitAlpha << 24) | rgb;
+    }
+    const std::uint32_t newAlpha = std::min<std::uint32_t>(255U, oldAlpha + ((alpha * 80U) >> 8));
+    /* Hot-core bloom: repeated hits lift RGB smoothly toward incandescent white. */
+    const std::uint32_t bloom = oldAlpha > 140U ? std::min<std::uint32_t>(160U, (oldAlpha - 140U) * 2U) : 0U;
+    std::uint32_t pixel = newAlpha << 24;
+    for(unsigned shift = 0; shift < 24; shift += 8) {
+        const std::uint32_t fg = (rgb >> shift) & 255U;
+        const std::uint32_t hot = fg + (((255U - fg) * bloom) >> 8);
+        const std::uint32_t bg = (below >> shift) & 255U;
+        const std::uint32_t blended = (hot * 3U + bg) >> 2;
+        pixel |= std::min<std::uint32_t>(255U, blended) << shift;
+    }
+    return pixel;
+}
+
 } // namespace
 
 void clear(Image image)
@@ -34,17 +56,65 @@ void clear(Image image)
     }
 }
 
+void decay(Image image, std::uint8_t factor256)
+{
+    if(!valid(image)) {
+        return;
+    }
+    const std::size_t total = static_cast<std::size_t>(image.width) * image.height;
+    std::uint32_t* const pixels = image.pixels;
+    for(std::size_t i = 0; i < total; ++i) {
+        const std::uint32_t p = pixels[i];
+        if(p == 0U) continue;
+        const std::uint32_t a = ((p >> 24) * static_cast<std::uint32_t>(factor256)) >> 8;
+        if(a < 10U) {
+            pixels[i] = 0U;
+        } else {
+            pixels[i] = (a << 24) | (p & 0x00FFFFFFU);
+        }
+    }
+}
+
 void rasterize(Image image, Sample sample, const void* context, std::uint32_t rgb, int stroke)
+{
+    rasterizeStyled(image, sample, context, rgb, stroke, false, false);
+}
+
+void rasterizeStyled(Image image, Sample sample, const void* context, std::uint32_t rgb,
+                     int stroke, bool dots, bool phosphorGrade)
 {
     if(!valid(image) || !sample || stroke <= 0) {
         return;
     }
-    constexpr int subSamples = 4;
-    const double step = 1.0 / (static_cast<double>(image.width) * subSamples);
-    const double half = stroke * 0.5;
     const double lastRow = image.height - 1;
     const std::size_t stride = static_cast<std::size_t>(image.width);
     rgb &= 0x00FFFFFFU;
+
+    if(dots) {
+        const int radius = std::max(1, stroke / 2);
+        const int xStep = std::max(2, stroke + 1);
+        const double invW = image.width > 1 ? 1.0 / static_cast<double>(image.width - 1) : 0.0;
+        for(int x = 0; x < image.width; x += xStep) {
+            const double val = sample(context, static_cast<double>(x) * invW);
+            if(!std::isfinite(val)) continue;
+            const int cy = static_cast<int>(std::lround(std::clamp(val, 0.0, lastRow)));
+            const int y0 = std::max(0, cy - radius);
+            const int y1 = std::min(image.height - 1, cy + radius);
+            const int x0 = std::max(0, x - radius + 1);
+            const int x1 = std::min(image.width - 1, x + radius);
+            for(int row = y0; row <= y1; ++row) {
+                for(int col = x0; col <= x1; ++col) {
+                    auto& pixel = image.pixels[static_cast<std::size_t>(row) * stride + static_cast<std::size_t>(col)];
+                    pixel = phosphorGrade ? compositePhosphor(pixel, rgb, 255U) : (0xFF000000U | rgb);
+                }
+            }
+        }
+        return;
+    }
+
+    constexpr int subSamples = 4;
+    const double step = 1.0 / (static_cast<double>(image.width) * subSamples);
+    const double half = stroke * 0.5;
     double left = sample(context, 0.0);
     for(int x = 0; x < image.width; ++x) {
         double low = lastRow;
@@ -73,11 +143,15 @@ void rasterize(Image image, Sample sample, const void* context, std::uint32_t rg
         for(int row = first; row < end; ++row) {
             const double coverage = std::min(bottom, row + 1.0) - std::max(top, static_cast<double>(row));
             const auto alpha = static_cast<std::uint32_t>(coverage * 255.0 + 0.5);
+            if(alpha == 0U) continue;
             auto& pixel = image.pixels[static_cast<std::size_t>(row) * stride + static_cast<std::size_t>(x)];
-            if(alpha == 255U || (pixel == 0 && alpha != 0)) {
+            if(phosphorGrade) {
+                pixel = compositePhosphor(pixel, rgb, alpha);
+            }
+            else if(alpha == 255U || pixel == 0) {
                 pixel = (alpha << 24) | rgb;
             }
-            else if(alpha != 0) {
+            else {
                 pixel = composite(pixel, rgb, alpha);
             }
         }

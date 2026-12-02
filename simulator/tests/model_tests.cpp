@@ -1219,6 +1219,25 @@ void testUiAuditRegressions()
     assert(std::abs(live.selectedChannel().voltsPerDivision - 5.0) < 1e-9);
     live.showInfoToast("Help toast test");
     assert(live.toastState().visible);
+
+    /* 8. Phase C digital phosphor persistence & trace style APIs + Clear persistence tile. */
+    open(live, MenuPage::Settings);
+    assert(!tile(live, "Clear persistence").enabled);
+    const std::uint32_t gen0 = live.persistenceGeneration();
+    live.setPersistenceMode(PersistenceMode::Short);
+    assert(live.displaySettings().persistence == PersistenceMode::Short);
+    assert(live.persistenceGeneration() == gen0 + 1);
+    assert(tile(live, "Clear persistence").enabled);
+    live.setTraceStyle(TraceStyle::Dots);
+    assert(live.displaySettings().traceStyle == TraceStyle::Dots);
+    assert(live.persistenceGeneration() == gen0 + 2);
+    const std::uint64_t wrev0 = live.waveformRevision();
+    live.clearPersistence();
+    assert(live.persistenceGeneration() == gen0 + 3);
+    assert(live.waveformRevision() == wrev0 + 1);
+    assert(live.toastState().visible && live.toastState().text == "Persistence cleared");
+    live.setPersistenceMode(PersistenceMode::Off);
+    assert(!tile(live, "Clear persistence").enabled);
 }
 
 } // namespace
