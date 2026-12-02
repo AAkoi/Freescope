@@ -162,9 +162,23 @@ public:
     double horizontalPositionDivisions() const;
     bool xyMode() const;
     bool rollModeActive() const;
+    struct RefScreenSpan {
+        bool visible = false;
+        bool peakMode = false;
+        double x0Fraction = 0.0;
+        double x1Fraction = 1.0;
+        double coveredSamples = 0.0;
+    };
+
     bool refEnabled() const;
     bool refValid() const;
     std::size_t refChannel() const { return refChannel_; }
+    double refSecondsPerDivision() const { return static_cast<double>(refSecPerDiv_); }
+    double refVoltsPerDivision() const { return static_cast<double>(refVoltsPerDiv_); }
+    bool refPeakMode() const { return refPeakMode_; }
+    RefScreenSpan refScreenSpan() const;
+    bool sampleRefScreenRange(double screenFrac0, double screenFrac1,
+                              double& outLoDiv, double& outHiDiv) const;
     double sampleRefDivisions(double fraction) const;
     bool cursorsEnabled() const;
     double cursorOneFraction() const;
@@ -438,11 +452,17 @@ private:
     std::uint32_t fixedSecondsOfDay_ = 0;
     std::uint32_t persistenceGeneration_ = 0;
     std::uint32_t spectrumAvgResetGen_ = 0;
-    static constexpr std::size_t kRefSampleCount = 256;
-    std::array<std::int16_t, kRefSampleCount> refSamples_{}; // Q11 divisions (+/-5 div -> +/-10240)
+    static constexpr std::size_t kRefSampleCount = 512;
+    static constexpr std::size_t kRefLegacySampleCount = 256;
+    std::array<std::int16_t, kRefSampleCount> refSamples_{}; // Physical volts normalized to refVoltageScale_ (+/-32767)
+    double refStartTime_ = -5.0e-6;
+    double refSpanSeconds_ = 10.0e-6;
+    double refVoltageScale_ = 1.0;
     float refVoltsPerDiv_ = 0.2f;
     float refSecPerDiv_ = 1.0e-6f;
     std::uint8_t refChannel_ = 0;
+    bool refPeakMode_ = false;
+    bool refCapturedInverted_ = false;
     bool refValid_ = false;
     std::uint32_t refGeneration_ = 0;
     EditGroup lastEditGroup_ = EditGroup::None;

@@ -1,7 +1,8 @@
 #include "scope_model.hpp"
 
-#include <cmath>
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <type_traits>
@@ -9,7 +10,7 @@
 namespace freescope {
 namespace {
 
-constexpr std::uint8_t kSettingsVersion = 4;
+constexpr std::uint8_t kSettingsVersion = 5;
 constexpr std::uint32_t kCrcPolynomial = 0xEDB88320U;
 constexpr std::array<double, kTimebaseCount> kSerializedTimebases{
     20e-9, 50e-9, 100e-9, 200e-9, 500e-9, 1e-6, 2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 100e-6,
@@ -540,6 +541,8 @@ std::size_t ScopeModel::saveSettings(std::uint8_t* buffer, std::size_t capacity)
        !writeBool(settings_.xyMode) || !writeBool(settings_.refEnabled) ||
        !writeBool(refValid_) || !writer.value(refChannel_) ||
        !writer.value(refVoltsPerDiv_) || !writer.value(refSecPerDiv_) ||
+       !writeDouble(refStartTime_) || !writeDouble(refSpanSeconds_) ||
+       !writeDouble(refVoltageScale_) || !writeBool(refPeakMode_) || !writeBool(refCapturedInverted_) ||
        (refValid_ && !writer.bytes(refSamples_.data(), sizeof(refSamples_))) ||
        !writeSize(writer, settings_.analysis.size())) {
         return 0;
@@ -757,8 +760,38 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
     std::uint8_t restoredRefChannel = 0;
     float restoredRefVoltsPerDiv = 0.2f;
     float restoredRefSecPerDiv = 1.0e-6f;
+    double restoredRefStartTime = -5.0e-6;
+    double restoredRefSpanSeconds = 10.0e-6;
+    double restoredRefVoltageScale = 1.0;
+    bool restoredRefPeakMode = false;
+    bool restoredRefCapturedInverted = false;
     std::array<std::int16_t, kRefSampleCount> restoredRefSamples{};
-    if(version >= 4U) {
+    if(version >= 5U) {
+        if(!reader.value(restored.triggerUpperLevel) || !reader.value(restored.triggerLowerLevel) ||
+           !readBool(restored.xyMode) || !readBool(restored.refEnabled) ||
+           !readBool(restoredRefValid) || !reader.value(restoredRefChannel) ||
+           !reader.value(restoredRefVoltsPerDiv) || !reader.value(restoredRefSecPerDiv) ||
+           !reader.value(restoredRefStartTime) || !reader.value(restoredRefSpanSeconds) ||
+           !reader.value(restoredRefVoltageScale) || !readBool(restoredRefPeakMode) ||
+           !readBool(restoredRefCapturedInverted) ||
+           !std::isfinite(restored.triggerUpperLevel) || !std::isfinite(restored.triggerLowerLevel) ||
+           restored.triggerLowerLevel > restored.triggerUpperLevel ||
+           restoredRefChannel >= kChannelCount ||
+           !std::isfinite(restoredRefVoltsPerDiv) || restoredRefVoltsPerDiv <= 0.0f ||
+           !std::isfinite(restoredRefSecPerDiv) || restoredRefSecPerDiv <= 0.0f ||
+           !std::isfinite(restoredRefStartTime) || std::fabs(restoredRefStartTime) > 1.0e6 ||
+           !std::isfinite(restoredRefSpanSeconds) || restoredRefSpanSeconds <= 0.0 || restoredRefSpanSeconds > 1.0e6 ||
+           !std::isfinite(restoredRefVoltageScale) || restoredRefVoltageScale <= 0.0 || restoredRefVoltageScale > 1.0e9) {
+            return false;
+        }
+        if(restoredRefValid) {
+            if(!reader.bytes(restoredRefSamples.data(), sizeof(restoredRefSamples))) {
+                return false;
+            }
+        }
+    }
+    else if(version == 4U) {
+        std::array<std::int16_t, kRefLegacySampleCount> legacySamples{};
         if(!reader.value(restored.triggerUpperLevel) || !reader.value(restored.triggerLowerLevel) ||
            !readBool(restored.xyMode) || !readBool(restored.refEnabled) ||
            !readBool(restoredRefValid) || !reader.value(restoredRefChannel) ||
@@ -771,13 +804,52 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
             return false;
         }
         if(restoredRefValid) {
-            if(!reader.bytes(restoredRefSamples.data(), sizeof(restoredRefSamples))) {
+            if(!reader.bytes(legacySamples.data(), sizeof(legacySamples))) {
                 return false;
             }
-            for(const std::int16_t code : restoredRefSamples) {
+            for(const std::int16_t code : legacySamples) {
                 if(code < -12288 || code > 12288) {
                     return false;
                 }
+            }
+            constexpr std::array<double, 4> kProbeScales{1.0, 10.0, 100.0, 1000.0};
+            const auto& refChState = restored.channels[restoredRefChannel];
+            const double probe = kProbeScales[static_cast<std::size_t>(std::clamp(refChState.probeRatioIndex, 0, 3))];
+            const double effVdiv = static_cast<double>(restoredRefVoltsPerDiv) * probe;
+            const double sign = refChState.invert ? -1.0 : 1.0;
+            const double span = 10.0 * static_cast<double>(restoredRefSecPerDiv);
+            const double startT = (-5.0 + restored.horizontalPosition) * static_cast<double>(restoredRefSecPerDiv) +
+                                  restored.triggerDelay;
+            if(!std::isfinite(effVdiv) || effVdiv <= 0.0 || effVdiv > 1.0e9 ||
+               !std::isfinite(span) || span <= 0.0 || span > 1.0e6 ||
+               !std::isfinite(startT) || std::fabs(startT) > 1.0e6) {
+                return false;
+            }
+            restoredRefStartTime = startT;
+            restoredRefSpanSeconds = span;
+            restoredRefPeakMode = false;
+            restoredRefCapturedInverted = refChState.invert;
+            restoredRefVoltsPerDiv = static_cast<float>(effVdiv);
+            std::array<double, kRefSampleCount> migratedVolts{};
+            double maxAbsV = 0.0;
+            for(std::size_t i = 0; i < kRefSampleCount; ++i) {
+                const double pos = (static_cast<double>(i) / static_cast<double>(kRefSampleCount - 1U)) *
+                                   static_cast<double>(kRefLegacySampleCount - 1U);
+                const std::size_t i0 = static_cast<std::size_t>(pos);
+                const std::size_t i1 = std::min(i0 + 1U, kRefLegacySampleCount - 1U);
+                const double f = pos - static_cast<double>(i0);
+                const double d = (static_cast<double>(legacySamples[i0]) * (1.0 - f) +
+                                  static_cast<double>(legacySamples[i1]) * f) / 2048.0;
+                const double v = ((d - refChState.offsetDivisions) * sign) * effVdiv - refChState.offsetVolts * probe;
+                migratedVolts[i] = v;
+                if(std::isfinite(v)) maxAbsV = std::max(maxAbsV, std::fabs(v));
+            }
+            const double scaleV = std::clamp(maxAbsV, 1.0e-6, 1.0e9);
+            restoredRefVoltageScale = scaleV;
+            for(std::size_t i = 0; i < kRefSampleCount; ++i) {
+                const double v = std::isfinite(migratedVolts[i]) ? migratedVolts[i] : 0.0;
+                restoredRefSamples[i] = static_cast<std::int16_t>(
+                    std::lround(std::clamp((v / scaleV) * 32767.0, -32767.0, 32767.0)));
             }
         }
     }
@@ -858,6 +930,11 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
     refChannel_ = restoredRefChannel;
     refVoltsPerDiv_ = restoredRefVoltsPerDiv;
     refSecPerDiv_ = restoredRefSecPerDiv;
+    refStartTime_ = restoredRefStartTime;
+    refSpanSeconds_ = restoredRefSpanSeconds;
+    refVoltageScale_ = restoredRefVoltageScale;
+    refPeakMode_ = restoredRefPeakMode;
+    refCapturedInverted_ = restoredRefCapturedInverted;
     refSamples_ = restoredRefSamples;
     ++refGeneration_;
     savedSetups_ = restoredSavedSetups;

@@ -6,6 +6,7 @@
 #include <charconv>
 
 #include "core_fft.hpp"
+#include "scope_format.hpp"
 #include "ui_draw.hpp"
 #include "waveform_raster.hpp"
 
@@ -310,21 +311,55 @@ void ScopeView::drawOverlays(lv_layer_t* layer, const DiagramGeometry& g)
         }
         const lv_area_t& ra = g.areas[static_cast<std::size_t>(refPane)];
         const int rw = ra.x2 - ra.x1;
-        constexpr int kRefPts = 128;
         const lv_color_t refCol = hex(0xB8B0D8);
-        int px0 = ra.x1;
-        int py0 = std::clamp(divisionToY(ra, model_.sampleRefDivisions(0.0)), static_cast<int>(ra.y1 + 2), static_cast<int>(ra.y2 - 2));
-        for(int i = 1; i < kRefPts; ++i) {
-            const double f = static_cast<double>(i) / static_cast<double>(kRefPts - 1);
-            const int px1 = ra.x1 + static_cast<int>(std::lround(f * rw));
-            const int py1 = std::clamp(divisionToY(ra, model_.sampleRefDivisions(f)), static_cast<int>(ra.y1 + 2), static_cast<int>(ra.y2 - 2));
-            drawLine(layer, px0, py0, px1, py1, refCol, 2, LV_OPA_70);
-            px0 = px1;
-            py0 = py1;
+        const auto span = model_.refScreenSpan();
+        if(span.visible && rw >= 2) {
+            const int x0 = ra.x1 + static_cast<int>(std::lround(span.x0Fraction * rw));
+            const int x1 = ra.x1 + static_cast<int>(std::lround(span.x1Fraction * rw));
+            const int visW = std::max(1, x1 - x0);
+            const int cols = std::clamp(visW + 1, 2, 512);
+            const double visFrac = span.x1Fraction - span.x0Fraction;
+            const bool useEnvelope = span.peakMode || (span.coveredSamples > static_cast<double>(cols) * 2.5);
+            int prevX = x0;
+            int prevY = 0;
+            bool hasPrev = false;
+            for(int i = 0; i < cols; ++i) {
+                const double tA = span.x0Fraction + (static_cast<double>(i) / static_cast<double>(cols)) * visFrac;
+                const double tB = useEnvelope
+                    ? (span.x0Fraction + (static_cast<double>(i + 1) / static_cast<double>(cols)) * visFrac)
+                    : (span.x0Fraction + (static_cast<double>(i) / static_cast<double>(cols - 1)) * visFrac);
+                double loDiv = 0.0;
+                double hiDiv = 0.0;
+                if(!model_.sampleRefScreenRange(useEnvelope ? tA : tB, tB, loDiv, hiDiv)) {
+                    hasPrev = false;
+                    continue;
+                }
+                const int px = x0 + static_cast<int>(std::lround(
+                    (static_cast<double>(i) / static_cast<double>(cols - 1)) * visW));
+                const int yTop = std::clamp(divisionToY(ra, hiDiv),
+                                            static_cast<int>(ra.y1 + 2), static_cast<int>(ra.y2 - 2));
+                const int yBot = std::clamp(divisionToY(ra, loDiv),
+                                            static_cast<int>(ra.y1 + 2), static_cast<int>(ra.y2 - 2));
+                if(useEnvelope && (yBot - yTop) > 1) {
+                    drawLine(layer, px, yTop, px, yBot, refCol, 2, LV_OPA_40);
+                    drawLine(layer, px, yTop, px, yTop + 1, refCol, 2, LV_OPA_80);
+                    drawLine(layer, px, yBot - 1, px, yBot, refCol, 2, LV_OPA_80);
+                    hasPrev = false;
+                } else {
+                    const int py = (yTop + yBot) / 2;
+                    if(hasPrev) {
+                        drawLine(layer, prevX, prevY, px, py, refCol, 2, LV_OPA_80, 6, 3);
+                    }
+                    prevX = px;
+                    prevY = py;
+                    hasPrev = true;
+                }
+            }
         }
-        char refTag[16];
-        std::snprintf(refTag, sizeof(refTag), "REF C%u", static_cast<unsigned>(refCh + 1));
-        drawText(layer, refTag, ra.x2 - 104, ra.y1 + 6, 92, font(FontSize::Tiny), refCol, LV_TEXT_ALIGN_RIGHT);
+        const auto tbTxt = format::time(model_.refSecondsPerDivision());
+        char refTag[40];
+        std::snprintf(refTag, sizeof(refTag), "REF C%u %s/", static_cast<unsigned>(refCh + 1), tbTxt.c_str());
+        drawText(layer, refTag, ra.x2 - 170, ra.y1 + 6, 158, font(FontSize::Tiny), refCol, LV_TEXT_ALIGN_RIGHT);
     }
 
     if(model_.xyMode()) {

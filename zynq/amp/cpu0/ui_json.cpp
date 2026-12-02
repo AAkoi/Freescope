@@ -1,4 +1,5 @@
 #include "ui_json.hpp"
+#include "scope_format.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -248,13 +249,46 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
         o.key("rch"); o.num(static_cast<long long>(m.refChannel()));
         o.key("refg"); o.num(static_cast<long long>(m.refGeneration()));
         if(m.refEnabled()) {
+            const auto span = m.refScreenSpan();
+            const auto tbTxt = format::time(m.refSecondsPerDivision());
+            char refTag[40];
+            std::snprintf(refTag, sizeof(refTag), "REF C%u %s/",
+                          static_cast<unsigned>(m.refChannel() + 1U), tbTxt.c_str());
+            o.key("refm"); o.str(refTag);
+            const std::size_t smoothPts = lite ? 128U : 256U;
+            const std::size_t pairCount = lite ? 96U : 192U;
+            const bool usePairs = span.visible &&
+                                  (span.peakMode || span.coveredSamples > static_cast<double>(smoothPts) * 2.5);
+            o.key("refp"); o.boolean(usePairs);
+            o.key("refx");
+            o.open('[');
+            o.item(); o.num(span.visible ? static_cast<long long>(std::llround(span.x0Fraction * 1000.0)) : 0);
+            o.item(); o.num(span.visible ? static_cast<long long>(std::llround(span.x1Fraction * 1000.0)) : 0);
+            o.close(']');
             o.key("refd");
             o.open('[');
-            const std::size_t refPts = lite ? 128U : 256U;
-            for(std::size_t i = 0; i < refPts; ++i) {
-                o.item();
-                const double div = m.sampleRefDivisions(static_cast<double>(i) / static_cast<double>(refPts - 1U));
-                o.num(static_cast<long long>(std::llround(div * 1000.0)));
+            if(span.visible) {
+                const double visFrac = span.x1Fraction - span.x0Fraction;
+                if(usePairs) {
+                    for(std::size_t i = 0; i < pairCount; ++i) {
+                        const double f0 = span.x0Fraction + (static_cast<double>(i) / static_cast<double>(pairCount)) * visFrac;
+                        const double f1 = span.x0Fraction + (static_cast<double>(i + 1U) / static_cast<double>(pairCount)) * visFrac;
+                        double loDiv = 0.0;
+                        double hiDiv = 0.0;
+                        (void)m.sampleRefScreenRange(f0, f1, loDiv, hiDiv);
+                        o.item(); o.num(static_cast<long long>(std::llround(loDiv * 1000.0)));
+                        o.item(); o.num(static_cast<long long>(std::llround(hiDiv * 1000.0)));
+                    }
+                } else {
+                    for(std::size_t i = 0; i < smoothPts; ++i) {
+                        const double f = span.x0Fraction +
+                            (static_cast<double>(i) / static_cast<double>(smoothPts - 1U)) * visFrac;
+                        double loDiv = 0.0;
+                        double hiDiv = 0.0;
+                        (void)m.sampleRefScreenRange(f, f, loDiv, hiDiv);
+                        o.item(); o.num(static_cast<long long>(std::llround(0.5 * (loDiv + hiDiv) * 1000.0)));
+                    }
+                }
             }
             o.close(']');
         }

@@ -285,7 +285,8 @@ function rSig(){
   const ac=['#12d6d0','#b8b0d8','#ff70c8'];
   $('acts').innerHTML=(ui.act||[]).map((a,i)=>{
     const fn=i===0?"cmd('UI:PAGE 9')":i===1?'togRef()':"cmd('UI:TB 5')",on=i===1?(!!ui.ref||!!a.a):!!a.a;
-    return`<button class="${on?'on':''}" style="border-top-color:${ac[i]}" onclick="${fn}"><span>${a.p?'+':''}</span><span>${esc(a.l)}</span></button>`;
+    const ex=i===1?` ondblclick="event.stopPropagation();cmd('UI:REF CAPTURE')" title="Click: Show/Hide Ref · Dbl-click: Re-capture"`:'';
+    return`<button class="${on?'on':''}" style="border-top-color:${ac[i]}" onclick="${fn}"${ex}><span>${a.p?'+':''}</span><span>${esc(a.l)}</span></button>`;
   }).join('')+`<button class="mbtn${ui.menu?' on':''}" onclick="cmd('UI:MENU TOGGLE')"><span>☰</span><span>Menu</span></button>`;
 }
 function togRef(){cmd('UI:REF TOGGLE');}
@@ -371,6 +372,9 @@ function showCtx(ev,ch){
     ['Toggle Cursors (C)',()=>cmd('UI:TB 7')],
     ['Toggle Zoom (Z)',()=>cmd('UI:TB 3')],
     ['Toggle Spectrum (F)',()=>cmd('UI:TB 5')],
+    0,
+    [`Capture Ref (C${c+1})`,()=>{cmd(`UI:SELECT ${c+1}`);cmd('UI:REF CAPTURE');}],
+    ['Clear Ref',()=>cmd('UI:REF CLEAR')],
     ['Shortcuts (?)',()=>$('hmod').classList.add('open')]
   ];
   cm.innerHTML=items.map((x,i)=>!x?'<div class="csep"></div>':`<button data-ci="${i}">${esc(x[0])}</button>`).join('');
@@ -542,7 +546,30 @@ function drawW(){
     const cx=w/2,cy=h/2;g.strokeStyle='#7c8890';g.lineWidth=1;g.beginPath();g.moveTo(cx,0);g.lineTo(cx,h);g.moveTo(0,cy);g.lineTo(w,cy);
     for(let i=1;i<50;i++){const tx=i*w/50,ty=i*h/50,t=(i%5===0)?4*d:2*d;g.moveTo(tx,cy-t);g.lineTo(tx,cy+t);g.moveTo(cx-t,ty);g.lineTo(cx+t,ty);}
     g.stroke();
+    const refOn=!!(ui&&ui.ref),rch=(ui&&ui.rch)||0,refChVisible=ms.some(m=>!!(m&(1<<rch)));
+    const drawRef=()=>{
+      const rd=ui.refd||[],rn=rd.length,rx=ui.refx||[0,1000];
+      const rx0=(rx[0]/1000)*w,rx1=(rx[1]/1000)*w,rw=Math.max(1,rx1-rx0);
+      if(ui.refp&&rn>=4){
+        const np=rn>>1;
+        g.strokeStyle='rgba(184,176,216,0.34)';g.lineWidth=Math.max(1.2*d,rw/np+0.6);g.beginPath();
+        for(let k=0;k<np;k++){const x=rx0+(k+0.5)/np*rw,yLo=cl(cy-(rd[k*2]/1000)*(h/10),2,h-2),yHi=cl(cy-(rd[k*2+1]/1000)*(h/10),2,h-2);g.moveTo(x,yHi);g.lineTo(x,yLo);}g.stroke();
+        g.strokeStyle='rgba(184,176,216,0.82)';g.lineWidth=1.4*d;g.lineJoin='round';
+        for(let e=0;e<2;e++){g.beginPath();for(let k=0;k<np;k++){const x=rx0+(k+0.5)/np*rw,y=cl(cy-(rd[k*2+e]/1000)*(h/10),2,h-2);k?g.lineTo(x,y):g.moveTo(x,y);}g.stroke();}
+      }else if(rn>=2){
+        g.save();g.strokeStyle='rgba(184,176,216,0.88)';g.lineWidth=1.8*d;g.lineJoin='round';g.setLineDash([7*d,4*d]);g.beginPath();
+        for(let k=0;k<rn;k++){const x=rx0+(k/(rn-1))*rw,y=cl(cy-(rd[k]/1000)*(h/10),2,h-2);k?g.lineTo(x,y):g.moveTo(x,y);}g.stroke();g.restore();
+      }
+      g.fillStyle='#b8b0d8';g.font=`700 ${Math.round(9*d)}px ui-monospace,Consolas,monospace`;g.textAlign='right';g.textBaseline='top';g.fillText(ui.refm||('REF C'+(rch+1)),w-14*d,6*d);
+    };
     if(!mk){
+      if(refOn&&pi===0){
+        g.fillStyle='#b8b0d8';g.font=`${Math.round(10*d)}px ui-monospace,Consolas,monospace`;
+        if(ui&&ui.vt&&ui.vt[rch]){g.textAlign='left';g.textBaseline='middle';for(let j=0;j<10;j++)g.fillText(ui.vt[rch][j],6*d,cl(j*h/10,8*d,h-22*d));}
+        if(ui&&ui.ht){g.textAlign='center';g.textBaseline='bottom';for(let j=1;j<10;j++)g.fillText(ui.ht[j-1],j*w/10,h-3*d);}
+        g.globalAlpha=opa;drawRef();g.globalAlpha=1;
+        continue;
+      }
       g.fillStyle='rgba(15,21,26,0.84)';const bw=Math.min(w-40*d,380*d),bh=42*d;g.fillRect(cx-bw/2,cy-bh/2,bw,bh);
       g.strokeStyle='#2b3842';g.strokeRect(cx-bw/2,cy-bh/2,bw,bh);
       g.fillStyle='#a8b6bf';g.font=`600 ${Math.round(13*d)}px system-ui,Segoe UI,Arial`;g.textAlign='center';g.textBaseline='middle';
@@ -568,17 +595,11 @@ function drawW(){
       }
       if(pers>0)g.drawImage(p.pcv,0,0);
       g.globalAlpha=opa;
-      const refOn=!!(ui&&ui.ref&&ui.refd&&ui.refd.length>=2),rch=(ui&&ui.rch)||0;
       for(let c=0;c<4;c++){
         if(!(mk&(1<<c)))continue;const s=chSl(lf,lm.mask,c,n);if(!s)continue;
         if(pers===0)dTr(g,s,0,n-1,0,h,CC[c],c===sel?2.1:1.6);
       }
-      if(refOn&&(mk&(1<<rch))){
-        const rd=ui.refd,rn=rd.length;
-        g.strokeStyle='rgba(184,176,216,0.70)';g.lineWidth=1.5*d;g.lineJoin='round';g.beginPath();
-        for(let i=0;i<rn;i++){const x=(i/(rn-1))*w,y=cl(cy-(rd[i]/1000)*(h/10),2,h-2);i?g.lineTo(x,y):g.moveTo(x,y);}g.stroke();
-        g.fillStyle='#b8b0d8';g.font=`700 ${Math.round(9*d)}px ui-monospace,Consolas,monospace`;g.textAlign='right';g.textBaseline='top';g.fillText('REF C'+(rch+1),w-14*d,6*d);
-      }
+      if(refOn&&((mk&(1<<rch))||(!refChVisible&&pi===0)))drawRef();
       if(ui&&ui.math&&(mk&16)){
         const sa=ui.msa||0,sb=ui.msb??1,s1=chSl(lf,lm.mask,sa,n),s2=chSl(lf,lm.mask,sb,n),op=ui.mop||0;
         if(op===4&&lsp&&lsp.bins&&lsp.bins.length>=2){
@@ -700,7 +721,7 @@ function syncDom(){
 }
 function applyUi(nx){
   const prev=ui,pp=prev?(prev.panes||[]).join(','):'#';
-  if(nx.ref&&!nx.refd&&prev&&prev.refd&&nx.refg===prev.refg)nx.refd=prev.refd;
+  if(nx.ref&&nx.refd===undefined&&prev&&prev.refd&&nx.refg===prev.refg){nx.refd=prev.refd;nx.refx=prev.refx;nx.refp=prev.refp;nx.refm=prev.refm;}
   if(nx.xy&&!nx.xyd&&prev&&prev.xyd)nx.xyd=prev.xyd;
   ui=nx;const dp=ui.disp||{};
   if(dp.pgen!==lpg||dp.pers!==lpe||dp.style!==lst){lpg=dp.pgen;lpe=dp.pers;lst=dp.style;clrP();}
@@ -747,7 +768,8 @@ function savePng(){
   const o=document.createElement('canvas'),pr=pe.getBoundingClientRect(),d=devicePixelRatio||1;
   o.width=Math.max(1,Math.round(pr.width*d));o.height=Math.max(1,Math.round(pr.height*d));
   const g=o.getContext('2d');g.fillStyle='#000';g.fillRect(0,0,o.width,o.height);
-  for(let i=0;i<((ui&&ui.panes)?ui.panes.length:4);i++){const r=po[i].cv.getBoundingClientRect();g.drawImage(po[i].cv,Math.round((r.left-pr.left)*d),Math.round((r.top-pr.top)*d),Math.round(r.width*d),Math.round(r.height*d));}
+  const np=getPanes().length;
+  for(let i=0;i<np;i++){const r=po[i].cv.getBoundingClientRect();g.drawImage(po[i].cv,Math.round((r.left-pr.left)*d),Math.round((r.top-pr.top)*d),Math.round(r.width*d),Math.round(r.height*d));}
   const a=document.createElement('a');a.href=o.toDataURL('image/png');a.download='freescope_mxo5.png';a.click();
 }
 function saveCsv(){

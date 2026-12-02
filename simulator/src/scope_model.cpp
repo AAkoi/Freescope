@@ -268,16 +268,140 @@ bool ScopeModel::xyMode() const { return settings_.xyMode; }
 bool ScopeModel::rollModeActive() const { return settings_.running && secondsPerDivision() >= 100e-3; }
 bool ScopeModel::refEnabled() const { return settings_.refEnabled && refValid_; }
 bool ScopeModel::refValid() const { return refValid_; }
+
+ScopeModel::RefScreenSpan ScopeModel::refScreenSpan() const
+{
+    RefScreenSpan out{};
+    if(!refValid_ || !(refSpanSeconds_ > 0.0)) {
+        return out;
+    }
+    const double curT0 = screenTime(0.0);
+    const double curT1 = screenTime(1.0);
+    const double curSpan = curT1 - curT0;
+    if(!(curSpan > 0.0) || !std::isfinite(curT0) || !std::isfinite(curT1)) {
+        return out;
+    }
+    const double refT0 = refStartTime_;
+    const double refT1 = refStartTime_ + refSpanSeconds_;
+    const double visT0 = std::max(curT0, refT0);
+    const double visT1 = std::min(curT1, refT1);
+    if(visT1 <= visT0) {
+        return out;
+    }
+    out.visible = true;
+    out.peakMode = refPeakMode_;
+    out.x0Fraction = std::clamp((visT0 - curT0) / curSpan, 0.0, 1.0);
+    out.x1Fraction = std::clamp((visT1 - curT0) / curSpan, 0.0, 1.0);
+    const double uSpan = (visT1 - visT0) / refSpanSeconds_;
+    const double totalSlots = refPeakMode_ ? static_cast<double>(kRefSampleCount / 2U)
+                                           : static_cast<double>(kRefSampleCount);
+    out.coveredSamples = uSpan * totalSlots;
+    return out;
+}
+
+bool ScopeModel::sampleRefScreenRange(double screenFrac0, double screenFrac1,
+                                      double& outLoDiv, double& outHiDiv) const
+{
+    outLoDiv = 0.0;
+    outHiDiv = 0.0;
+    if(!refValid_ || !(refSpanSeconds_ > 0.0) || !(refVoltageScale_ > 0.0) ||
+       !std::isfinite(screenFrac0) || !std::isfinite(screenFrac1)) {
+        return false;
+    }
+    if(screenFrac1 < screenFrac0) {
+        std::swap(screenFrac0, screenFrac1);
+    }
+    const double tA = screenTime(std::clamp(screenFrac0, 0.0, 1.0));
+    const double tB = screenTime(std::clamp(screenFrac1, 0.0, 1.0));
+    const double refT0 = refStartTime_;
+    const double refT1 = refStartTime_ + refSpanSeconds_;
+    const double eps = std::max(refSpanSeconds_, std::fabs(refT0) + std::fabs(refT1)) * 1.0e-12;
+    if(tB < refT0 - eps || tA > refT1 + eps) {
+        return false;
+    }
+    const double cA = std::clamp(tA, refT0, refT1);
+    const double cB = std::clamp(tB, refT0, refT1);
+    const double u0 = std::clamp((cA - refT0) / refSpanSeconds_, 0.0, 1.0);
+    const double u1 = std::clamp((cB - refT0) / refSpanSeconds_, 0.0, 1.0);
+    const double codeToVolts = refVoltageScale_ / 32767.0;
+
+    double loV = 0.0;
+    double hiV = 0.0;
+    if(refPeakMode_) {
+        constexpr std::size_t kPairs = kRefSampleCount / 2U;
+        constexpr double kPairsD = static_cast<double>(kPairs);
+        const std::size_t b0 = std::min<std::size_t>(
+            kPairs - 1U, static_cast<std::size_t>(std::floor(u0 * kPairsD)));
+        std::size_t b1 = b0;
+        if(u1 > u0) {
+            const double scaledEnd = std::nextafter(u1 * kPairsD, 0.0);
+            b1 = std::min<std::size_t>(
+                kPairs - 1U, static_cast<std::size_t>(std::max(0.0, std::floor(scaledEnd))));
+            if(b1 < b0) b1 = b0;
+        }
+        std::int16_t loCode = refSamples_[b0 * 2U];
+        std::int16_t hiCode = refSamples_[b0 * 2U + 1U];
+        for(std::size_t b = b0 + 1U; b <= b1; ++b) {
+            loCode = std::min(loCode, refSamples_[b * 2U]);
+            hiCode = std::max(hiCode, refSamples_[b * 2U + 1U]);
+        }
+        loV = static_cast<double>(loCode) * codeToVolts;
+        hiV = static_cast<double>(hiCode) * codeToVolts;
+    } else {
+        auto interpVolts = [&](double pos) -> double {
+            const double clamped = std::clamp(pos, 0.0, static_cast<double>(kRefSampleCount - 1U));
+            const std::size_t i0 = static_cast<std::size_t>(clamped);
+            const std::size_t i1 = std::min(i0 + 1U, kRefSampleCount - 1U);
+            const double frac = clamped - static_cast<double>(i0);
+            const double v0 = static_cast<double>(refSamples_[i0]) * codeToVolts;
+            const double v1 = static_cast<double>(refSamples_[i1]) * codeToVolts;
+            return v0 + (v1 - v0) * frac;
+        };
+        const double p0 = u0 * static_cast<double>(kRefSampleCount - 1U);
+        const double p1 = u1 * static_cast<double>(kRefSampleCount - 1U);
+        if(p1 - p0 <= 1.0) {
+            const double v = interpVolts(0.5 * (p0 + p1));
+            loV = v;
+            hiV = v;
+        } else {
+            const double vStart = interpVolts(p0);
+            const double vEnd = interpVolts(p1);
+            loV = std::min(vStart, vEnd);
+            hiV = std::max(vStart, vEnd);
+            const std::size_t firstInt = static_cast<std::size_t>(std::ceil(p0));
+            const std::size_t lastInt = std::min<std::size_t>(kRefSampleCount - 1U, static_cast<std::size_t>(std::floor(p1)));
+            for(std::size_t idx = firstInt; idx <= lastInt; ++idx) {
+                const double v = static_cast<double>(refSamples_[idx]) * codeToVolts;
+                loV = std::min(loV, v);
+                hiV = std::max(hiV, v);
+            }
+        }
+    }
+
+    constexpr std::array<double, 4> kProbeScales{1.0, 10.0, 100.0, 1000.0};
+    const std::size_t ch = std::min<std::size_t>(refChannel_, kChannelCount - 1U);
+    const auto& channel = channels()[ch];
+    const double probe = kProbeScales[static_cast<std::size_t>(std::clamp(channel.probeRatioIndex, 0, 3))];
+    const double scale = std::max(channel.voltsPerDivision * probe, 1e-12);
+    const double capSign = refCapturedInverted_ ? -1.0 : 1.0;
+    const double d0 = ((loV + channel.offsetVolts * probe) / scale) * capSign + channel.offsetDivisions;
+    const double d1 = ((hiV + channel.offsetVolts * probe) / scale) * capSign + channel.offsetDivisions;
+    if(!std::isfinite(d0) || !std::isfinite(d1)) {
+        return false;
+    }
+    outLoDiv = std::clamp(std::min(d0, d1), -1000.0, 1000.0);
+    outHiDiv = std::clamp(std::max(d0, d1), -1000.0, 1000.0);
+    return true;
+}
+
 double ScopeModel::sampleRefDivisions(double fraction) const
 {
-    if(!refValid_ || !std::isfinite(fraction)) return 0.0;
-    const double f = std::clamp(fraction, 0.0, 1.0) * static_cast<double>(kRefSampleCount - 1U);
-    const std::size_t i0 = static_cast<std::size_t>(f);
-    const std::size_t i1 = std::min(i0 + 1U, kRefSampleCount - 1U);
-    const double frac = f - static_cast<double>(i0);
-    const double d0 = static_cast<double>(refSamples_[i0]) / 2048.0;
-    const double d1 = static_cast<double>(refSamples_[i1]) / 2048.0;
-    return d0 + (d1 - d0) * frac;
+    double lo = 0.0;
+    double hi = 0.0;
+    if(!sampleRefScreenRange(fraction, fraction, lo, hi)) {
+        return 0.0;
+    }
+    return 0.5 * (lo + hi);
 }
 bool ScopeModel::cursorsEnabled() const { return hasAnalysis(AnalysisKind::Cursors); }
 double ScopeModel::cursorOneFraction() const { return settings_.cursorX[0]; }
@@ -2367,16 +2491,184 @@ void ScopeModel::setXyMode(bool enabled)
 
 void ScopeModel::captureRefWaveform()
 {
-    const std::size_t ch = selectedChannel_;
+    const std::size_t ch = std::min<std::size_t>(selectedChannel_, kChannelCount - 1U);
     const double t0 = screenTime(0.0);
     const double span = screenTime(1.0) - t0;
-    for(std::size_t i = 0; i < kRefSampleCount; ++i) {
-        const double frac = static_cast<double>(i) / static_cast<double>(kRefSampleCount - 1U);
-        const double v = sampleVoltage(ch, t0 + frac * span);
-        const double div = std::clamp(displayDivisions(ch, v), -6.0, 6.0);
-        refSamples_[i] = static_cast<std::int16_t>(std::lround(div * 2048.0));
+    if(!(span > 0.0) || !std::isfinite(t0) || !std::isfinite(span)) {
+        return;
     }
-    refVoltsPerDiv_ = static_cast<float>(channels()[ch].voltsPerDivision);
+    const auto& channel = channels()[ch];
+    constexpr std::array<double, 4> kProbeScales{1.0, 10.0, 100.0, 1000.0};
+    const double probe = kProbeScales[static_cast<std::size_t>(std::clamp(channel.probeRatioIndex, 0, 3))];
+
+    double freqHz = 0.0;
+    if(externalCaptureActive_ && ch < externalCapture_.channelCount) {
+        freqHz = rawMeasurements(ch).frequencyHz;
+    } else {
+        freqHz = channel.frequencyHz;
+    }
+    const double cyclesInSpan = (freqHz > 0.0 && std::isfinite(freqHz)) ? (span * freqHz) : 0.0;
+    const bool extValid = externalCaptureActive_ && ch < externalCapture_.channelCount &&
+                          externalCapture_.channels[ch].samples != nullptr &&
+                          externalCapture_.channels[ch].sampleCount >= 2U &&
+                          externalCapture_.channels[ch].sampleRateHz > 0.0;
+    const double rawSamplesInSpan = extValid ? (span * externalCapture_.channels[ch].sampleRateHz) : 0.0;
+    const bool usePeakMode = extValid
+        ? (rawSamplesInSpan > static_cast<double>(kRefSampleCount) &&
+           (cyclesInSpan > 32.0 || cyclesInSpan <= 0.0 || rawSamplesInSpan >= 8192.0))
+        : (cyclesInSpan > 32.0);
+
+    std::array<double, kRefSampleCount> rawVolts{};
+    if(usePeakMode) {
+        constexpr std::size_t kPairs = kRefSampleCount / 2U;
+        if(extValid && channel.coupling != Coupling::GND) {
+            const auto& cap = externalCapture_.channels[ch];
+            const double q8ToVolts = cap.voltsPerCode / 256.0;
+            const double acShift = (channel.coupling == Coupling::AC) ? externalCaptureMeanVolts_[ch] : 0.0;
+            const bool rollCyclic = (secondsPerDivision() >= 100e-3 || externalCapture_.rollSampleOffset != 0U);
+            const std::size_t rollOff = externalCapture_.rollSampleOffset % cap.sampleCount;
+            const double countD = static_cast<double>(cap.sampleCount);
+            auto codeToVolts = [&](std::int16_t code) -> double {
+                return (static_cast<double>(code) * q8ToVolts + cap.offsetVolts - acShift) * probe;
+            };
+            bool hasFullMinMax = false;
+            std::int16_t fullLoCode = 32767;
+            std::int16_t fullHiCode = -32768;
+            auto ensureFullMinMax = [&]() {
+                if(hasFullMinMax) return;
+                for(std::size_t idx = 0; idx < cap.sampleCount; ++idx) {
+                    const std::int16_t c = cap.samples[idx];
+                    if(c < fullLoCode) fullLoCode = c;
+                    if(c > fullHiCode) fullHiCode = c;
+                }
+                hasFullMinMax = true;
+            };
+            for(std::size_t b = 0; b < kPairs; ++b) {
+                const double tb0 = t0 + (static_cast<double>(b) / static_cast<double>(kPairs)) * span;
+                const double tb1 = t0 + (static_cast<double>(b + 1U) / static_cast<double>(kPairs)) * span;
+                const double p0 = (externalCapture_.triggerTimeSeconds + tb0) * cap.sampleRateHz -
+                                  static_cast<double>(cap.firstSample);
+                const double p1 = (externalCapture_.triggerTimeSeconds + tb1) * cap.sampleRateHz -
+                                  static_cast<double>(cap.firstSample);
+                if(!std::isfinite(p0) || !std::isfinite(p1)) {
+                    rawVolts[b * 2U] = 0.0;
+                    rawVolts[b * 2U + 1U] = 0.0;
+                    continue;
+                }
+                if(!rollCyclic && (p1 < 0.0 || p0 > countD - 1.0)) {
+                    rawVolts[b * 2U] = 0.0;
+                    rawVolts[b * 2U + 1U] = 0.0;
+                    continue;
+                }
+                if(rollCyclic) {
+                    const double f0 = std::floor(p0);
+                    const double f1 = std::ceil(p1);
+                    const double nSampD = std::max(1.0, f1 - f0 + 1.0);
+                    if(!std::isfinite(nSampD) || nSampD >= countD) {
+                        ensureFullMinMax();
+                        rawVolts[b * 2U] = codeToVolts(fullLoCode);
+                        rawVolts[b * 2U + 1U] = codeToVolts(fullHiCode);
+                    } else {
+                        double remD = std::fmod(f0, countD);
+                        if(remD < 0.0) remD += countD;
+                        const std::size_t rem = std::min<std::size_t>(
+                            cap.sampleCount - 1U, static_cast<std::size_t>(remD));
+                        const std::size_t nSamp = static_cast<std::size_t>(nSampD);
+                        std::size_t idx = (rem + rollOff) % cap.sampleCount;
+                        std::int16_t loCode = cap.samples[idx];
+                        std::int16_t hiCode = loCode;
+                        for(std::size_t k = 1U; k < nSamp; ++k) {
+                            if(++idx == cap.sampleCount) idx = 0U;
+                            const std::int16_t c = cap.samples[idx];
+                            if(c < loCode) loCode = c;
+                            if(c > hiCode) hiCode = c;
+                        }
+                        rawVolts[b * 2U] = codeToVolts(loCode);
+                        rawVolts[b * 2U + 1U] = codeToVolts(hiCode);
+                    }
+                } else {
+                    const double c0 = std::clamp(std::floor(p0), 0.0, countD - 1.0);
+                    const double c1 = std::clamp(std::ceil(p1), c0, countD - 1.0);
+                    const std::size_t i0 = static_cast<std::size_t>(c0);
+                    const std::size_t i1 = static_cast<std::size_t>(c1);
+                    std::int16_t loCode = cap.samples[i0];
+                    std::int16_t hiCode = loCode;
+                    for(std::size_t idx = i0 + 1U; idx <= i1; ++idx) {
+                        const std::int16_t c = cap.samples[idx];
+                        if(c < loCode) loCode = c;
+                        if(c > hiCode) hiCode = c;
+                    }
+                    double loV = codeToVolts(loCode);
+                    double hiV = codeToVolts(hiCode);
+                    if(p0 < 0.0 || p1 > countD - 1.0) {
+                        loV = std::min(loV, 0.0);
+                        hiV = std::max(hiV, 0.0);
+                    }
+                    rawVolts[b * 2U] = loV;
+                    rawVolts[b * 2U + 1U] = hiV;
+                }
+            }
+        } else {
+            /* Analytical simulator dense envelope: sample endpoints + waveform extrema phases cleanly. */
+            const auto& trace = currentTrace();
+            const double period = freqHz > 0.0 ? (1.0 / freqHz) : span;
+            constexpr std::array<double, 4> kKeyPhases{0.10, 0.25, 0.60, 0.75};
+            for(std::size_t b = 0; b < kPairs; ++b) {
+                const double tb0 = t0 + (static_cast<double>(b) / static_cast<double>(kPairs)) * span;
+                const double tb1 = t0 + (static_cast<double>(b + 1U) / static_cast<double>(kPairs)) * span;
+                double loV = sampleVoltage(ch, tb0);
+                double hiV = loV;
+                auto probeT = [&](double ts) {
+                    const double v = sampleVoltage(ch, ts);
+                    loV = std::min(loV, v);
+                    hiV = std::max(hiV, v);
+                };
+                probeT(tb1);
+                for(int s = 1; s < 16; ++s) {
+                    probeT(tb0 + (static_cast<double>(s) / 16.0) * (tb1 - tb0));
+                }
+                if(freqHz > 0.0 && (tb1 - tb0) >= period * 0.5) {
+                    const double baseCycles = (tb0 + trace.time - trace.skew[ch]) * freqHz +
+                                              channel.phaseRadians / kTau;
+                    const double baseFloor = std::floor(baseCycles);
+                    for(double kp : kKeyPhases) {
+                        double c = baseFloor + kp;
+                        if(c < baseCycles) c += 1.0;
+                        const double ts = tb0 + (c - baseCycles) * period;
+                        if(ts >= tb0 && ts <= tb1) {
+                            probeT(ts);
+                        }
+                    }
+                }
+                rawVolts[b * 2U] = loV;
+                rawVolts[b * 2U + 1U] = hiV;
+            }
+        }
+    } else {
+        for(std::size_t i = 0; i < kRefSampleCount; ++i) {
+            const double frac = static_cast<double>(i) / static_cast<double>(kRefSampleCount - 1U);
+            rawVolts[i] = sampleVoltage(ch, t0 + frac * span);
+        }
+    }
+
+    double maxAbsV = 0.0;
+    for(double v : rawVolts) {
+        if(std::isfinite(v)) {
+            maxAbsV = std::max(maxAbsV, std::fabs(v));
+        }
+    }
+    const double scaleV = std::clamp(maxAbsV, 1.0e-6, 1.0e9);
+    for(std::size_t i = 0; i < kRefSampleCount; ++i) {
+        const double v = std::isfinite(rawVolts[i]) ? rawVolts[i] : 0.0;
+        const double scaled = std::clamp((v / scaleV) * 32767.0, -32767.0, 32767.0);
+        refSamples_[i] = static_cast<std::int16_t>(std::lround(scaled));
+    }
+    refStartTime_ = t0;
+    refSpanSeconds_ = span;
+    refVoltageScale_ = scaleV;
+    refPeakMode_ = usePeakMode;
+    refCapturedInverted_ = channel.invert;
+    refVoltsPerDiv_ = static_cast<float>(channel.voltsPerDivision * probe);
     refSecPerDiv_ = static_cast<float>(secondsPerDivision());
     refChannel_ = static_cast<std::uint8_t>(ch);
     refValid_ = true;
@@ -2401,6 +2693,11 @@ void ScopeModel::toggleRefWaveform()
 void ScopeModel::clearRefWaveform()
 {
     refValid_ = false;
+    refPeakMode_ = false;
+    refCapturedInverted_ = false;
+    refVoltageScale_ = 1.0;
+    refStartTime_ = -5.0e-6;
+    refSpanSeconds_ = 10.0e-6;
     refSamples_.fill(0);
     ++refGeneration_;
     auto previous = settings_;

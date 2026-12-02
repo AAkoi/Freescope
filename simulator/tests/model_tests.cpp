@@ -1437,6 +1437,101 @@ void testSprint3TriggersRollXyRefAndSinc()
     restored.clearRefWaveform();
     assert(!restored.refValid() && !restored.refEnabled());
 
+    /* 4b. Physical-coordinate Ref mapping + Codex regression tests:
+           smooth zoom-in, zoom-out, V/div tracking, inverted+offsetVolts parity,
+           alias-free external ADC full-bucket peak scan, and huge scale rejection! */
+    ScopeModel refModel;
+    assert(refModel.setChannelVoltsPerDivision(0, 0.2));
+    assert(refModel.setTimebaseSecondsPerDivision(2.0e-6)); // CH1=1 MHz -> 20 cycles <= 32 -> smooth mode
+    refModel.captureRefWaveform();
+    assert(refModel.refValid() && !refModel.refPeakMode());
+    const double peakAtCapture = refModel.sampleRefDivisions(0.5);
+    /* Zoom in from 2 us/div to 500 ns/div (25% of span -> ~128 of 512 samples). */
+    assert(refModel.setTimebaseSecondsPerDivision(500.0e-9));
+    const auto zoomInSpan = refModel.refScreenSpan();
+    assert(zoomInSpan.visible && near(zoomInSpan.x0Fraction, 0.0) && near(zoomInSpan.x1Fraction, 1.0));
+    assert(std::fabs(zoomInSpan.coveredSamples - 128.0) < 2.0);
+    assert(near(refModel.sampleRefDivisions(0.5), peakAtCapture));
+    /* Change V/div from 200 mV/div to 500 mV/div: Ref scales proportionally by 0.2/0.5 = 0.4x! */
+    assert(refModel.setChannelVoltsPerDivision(0, 0.5));
+    assert(std::fabs(refModel.sampleRefDivisions(0.5) - peakAtCapture * 0.4) < 0.02);
+    /* Capture at 2 us/div then zoom out to 10 us/div: Ref stays anchored to [0.4, 0.6] of screen width! */
+    assert(refModel.setChannelVoltsPerDivision(0, 0.2));
+    assert(refModel.setTimebaseSecondsPerDivision(2.0e-6));
+    refModel.captureRefWaveform();
+    assert(refModel.setTimebaseSecondsPerDivision(10.0e-6));
+    const auto zoomOutSpan = refModel.refScreenSpan();
+    assert(zoomOutSpan.visible && std::fabs(zoomOutSpan.x0Fraction - 0.4) < 1e-6 &&
+           std::fabs(zoomOutSpan.x1Fraction - 0.6) < 1e-6);
+    /* Exact boundary endpoints x0/x1 MUST resolve cleanly (no ULP rejection -> false zero drop!). */
+    double bLo = 0.0, bHi = 0.0;
+    assert(refModel.sampleRefScreenRange(zoomOutSpan.x0Fraction, zoomOutSpan.x0Fraction, bLo, bHi));
+    assert(refModel.sampleRefScreenRange(zoomOutSpan.x1Fraction, zoomOutSpan.x1Fraction, bLo, bHi));
+    /* Inverted channel + nonzero offsetVolts (+100 mV at 100 mV/div): Ref MUST match live displayDivisions! */
+    ScopeModel invRefModel;
+    assert(invRefModel.setChannelVoltsPerDivision(0, 0.1));
+    open(invRefModel, MenuPage::Vertical);
+    edit(invRefModel, "Offset", 1); // nonzero offsetVolts
+    edit(invRefModel, "Invert channel", 1);
+    assert(invRefModel.channels()[0].invert && std::fabs(invRefModel.channels()[0].offsetVolts) > 1e-6);
+    invRefModel.captureRefWaveform();
+    const double liveDivMid = invRefModel.displayDivisions(0, invRefModel.sampleVoltage(0, invRefModel.screenTime(0.5)));
+    assert(std::fabs(invRefModel.sampleRefDivisions(0.5) - liveDivMid) < 0.01);
+    /* Toggling live invert AFTER capture MUST keep Ref fixed in its captured orientation! */
+    edit(invRefModel, "Invert channel", 1);
+    assert(!invRefModel.channels()[0].invert);
+    assert(std::fabs(invRefModel.sampleRefDivisions(0.5) - liveDivMid) < 0.01);
+    /* External ADC alias-free full-bucket scan: 62-sample period sine across 256 buckets (~124 samples/bucket)
+       MUST capture full peak-to-peak envelope without stride aliasing! */
+    {
+        ScopeModel extRefModel;
+        assert(extRefModel.setChannelVoltsPerDivision(0, 0.2));
+        assert(extRefModel.setTimebaseSecondsPerDivision(1.0e-3)); // 10 ms span
+        constexpr std::size_t kExtN = 31744; // 256 * 124 samples
+        static std::array<std::int16_t, kExtN> extBuf{};
+        for(std::size_t k = 0; k < kExtN; ++k) {
+            const double v = 0.4 * std::sin(2.0 * 3.14159265358979323846 * static_cast<double>(k) / 62.0);
+            extBuf[k] = static_cast<std::int16_t>(std::lround((v / (2.0 / 256.0)) * 256.0));
+        }
+        ExternalCaptureView ev{};
+        ev.channelCount = 1;
+        ev.triggerTimeSeconds = 5.0e-3;
+        ev.revision = 1;
+        ev.channels[0].samples = extBuf.data();
+        ev.channels[0].sampleCount = kExtN;
+        ev.channels[0].sampleRateHz = static_cast<double>(kExtN) / 10.0e-3;
+        ev.channels[0].voltsPerCode = 2.0 / 256.0;
+        ev.channels[0].measurements = {ev.channels[0].sampleRateHz / 62.0, 0.8, 0.2828, 0.0};
+        assert(extRefModel.ingestExternalCapture(ev));
+        extRefModel.captureRefWaveform();
+        assert(extRefModel.refValid() && extRefModel.refPeakMode());
+        double eLo = 0.0, eHi = 0.0;
+        assert(extRefModel.sampleRefScreenRange(0.45, 0.55, eLo, eHi));
+        assert((eHi - eLo) > 3.9);
+
+        /* Isolated glitch at index 100 (bucket 0) on flat 31,744-sample ADC record (freqHz == 0):
+           MUST capture the transient AND point query in bucket 0 vs bucket 1 must stay localized! */
+        extBuf.fill(0);
+        extBuf[100] = static_cast<std::int16_t>(std::lround((0.6 / (2.0 / 256.0)) * 256.0)); // +0.60 V (+3 div)
+        ev.revision = 2;
+        ev.channels[0].measurements = {0.0, 0.6, 0.01, 0.0};
+        assert(extRefModel.ingestExternalCapture(ev));
+        extRefModel.captureRefWaveform();
+        assert(extRefModel.refValid() && extRefModel.refPeakMode());
+        double gLo0 = 0.0, gHi0 = 0.0, gLo1 = 0.0, gHi1 = 0.0;
+        assert(extRefModel.sampleRefScreenRange(0.001, 0.001, gLo0, gHi0)); // strictly bucket 0
+        assert(gHi0 > 2.9);
+        assert(extRefModel.sampleRefScreenRange(0.005, 0.005, gLo1, gHi1)); // strictly bucket 1 (0.005 > 1/256)
+        assert(std::fabs(gHi1) < 0.05);
+    }
+    /* Dense slow timebase in analytical simulator (1 ms/div -> >32 cycles): peak-envelope mode! */
+    assert(refModel.setTimebaseSecondsPerDivision(1.0e-3));
+    refModel.captureRefWaveform();
+    assert(refModel.refValid() && refModel.refPeakMode());
+    double envLo = 0.0, envHi = 0.0;
+    assert(refModel.sampleRefScreenRange(0.45, 0.55, envLo, envHi));
+    assert((envHi - envLo) > 2.0);
+
     /* 5. Codex R1 regression tests: exact analytical SlewRate/Runt/Window timestamps, NaN guard,
           10x->1x dual-threshold clamp safety, and cyclic Roll sample offset. */
     ScopeModel trigModel;
