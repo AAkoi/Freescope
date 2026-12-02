@@ -53,6 +53,8 @@ public:
        Rejects user paths ending in ".tmp"; enforces >= 10% free block reserve. */
     VolumeStatus writeFileAtomic(const char* path, const std::uint8_t* data, std::size_t len);
     VolumeStatus readFile(const char* path, std::uint8_t* outBuf, std::size_t maxLen, std::size_t& outLen);
+    VolumeStatus readFileRange(const char* path, std::uint64_t offset,
+                               std::uint8_t* outBuf, std::size_t maxLen, std::size_t& outLen);
     VolumeStatus remove(const char* path);
     VolumeStatus rename(const char* oldPath, const char* newPath);
     VolumeStatus statFile(const char* path, std::uint64_t& outSize, bool& outIsDir);

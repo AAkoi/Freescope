@@ -16,5 +16,8 @@
    - 中文 UTF-8 文件名读写/列目录、`CONIN$`/`CONOUT$` 与 C 接口 `fs_is_valid_name`/`fs_sanitize_name`、`*.tmp` 禁写、嵌套子目录零分配 BFS `.tmp` 清理、首启仅空白块 0/1 才格式化守卫、`BootCtlStore` 生产双扇区回滚/提交、`≥10%`（夹紧 `[10%,50%]`）空闲配额拒绝、严苛 NOR `NotErased` 语义全绿；
    - **10,000 次实际触发掉电模糊测试**（`powerCutTriggered()` 强断言：`6,000 SYSFS + 2,000 MEDIAFS + 2,000 BOOTCTL`）= **0 损坏、0 半文件、0 残留 `.tmp`**。
    - 纯 C `fsrpc_proto.c` 通过独立 Python 十六进制线格式向量比对（32,768 + 64 字节上限）。
-6. **后续阶段**：
-   - Milestone 1 待独立只读复审 R2 通过后合入 `main`；随后开展 Milestone 2（Phase 2 流式 `png_writer` + `ttf_subset` + `pdf_writer` 中文 PDF + 容量表回填，以及 Phase 3 `vfs` + `remote_volume` + `fake_stm32_sd`）。
+6. **Milestone 2（Phase 2 PNG/中文 PDF + Phase 3 VFS/RemoteVolume/FakeSTM32SD）**：
+   - **流式 PNG (`png_writer`) + TTF 子集器 (`ttf_subset`) + 中文 PDF (`pdf_writer`)**：零动态分配，复用同一 RFC 1950 zlib 流（`/Predictor 11`）。实测 `2160×1080` 常规 PNG `83,383 B (81.4 KiB)`、高噪 PNG `241,786 B (236.1 KiB)`、单页中文 PDF `103,150 B (100.7 KiB, TTF 子集 14,336 B)`、双页中文 PDF `115,021 B (112.3 KiB)`；已通过 Pillow 逐像素一致性及 `pypdf` + `PyMuPDF` 双工具中文可复制/非空白渲染校验，容量表已回填 `storage/docs/DESIGN.md`。
+   - **统一 VFS + FSRPC 客户端 (`vfs` / `remote_volume`) + `fake_stm32_sd`**：`/int` 与 `/sd` 统一挂载、`/Freescope` 外只读沙箱、超时/CRC 错/`BUSY(retry_after_ms)` 重试、拔卡离线不影响 `/int`、STM32 复位 `SessionReset` 重握手恢复、跨卷中文文件复制/移动（大小写不敏感自动 `_1` 后缀）与 **10,000 文件分页列目录**全通过。
+   - **纯度与 ARM `-Werror`**：`check_storage_purity.py --strict` = **0 违规（24 源文件）**；全部新增 `storage/src/*.cpp` 通过 ARM Cortex-A9 `-Wall -Wextra -Wpedantic -Werror -fno-exceptions -fno-rtti`。
+   - 待独立只读交叉审核通过后合入 `main`；Phase 4（模拟器/HTTP/SCPI/UI 接入）留待波次 2 持 `CORE.lock` 执行。

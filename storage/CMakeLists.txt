@@ -30,6 +30,11 @@ add_library(freescope_storage_core STATIC
     src/lfs_glue.cpp
     src/lfs_volume.cpp
     src/name_rules.cpp
+    src/png_writer.cpp
+    src/ttf_subset.cpp
+    src/pdf_writer.cpp
+    src/vfs.cpp
+    src/remote_volume.cpp
 )
 target_include_directories(freescope_storage_core PUBLIC src)
 target_link_libraries(freescope_storage_core PUBLIC littlefs_static freescope_fsrpc)
@@ -39,6 +44,7 @@ target_compile_options(freescope_storage_core PRIVATE
 
 add_library(freescope_storage_sim STATIC
     sim/flash_hal_sim.cpp
+    sim/fake_stm32_sd.cpp
 )
 target_include_directories(freescope_storage_sim PUBLIC sim)
 target_link_libraries(freescope_storage_sim PUBLIC freescope_storage_core)
@@ -48,6 +54,14 @@ add_executable(storage_phase1_tests tests/storage_phase1_tests.cpp)
 target_link_libraries(storage_phase1_tests PRIVATE freescope_storage_sim)
 target_compile_options(storage_phase1_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
+add_executable(storage_phase2_tests tests/storage_phase2_tests.cpp)
+target_link_libraries(storage_phase2_tests PRIVATE freescope_storage_core)
+target_compile_options(storage_phase2_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
 add_executable(storage_phase3_tests tests/storage_phase3_tests.cpp)
 target_link_libraries(storage_phase3_tests PRIVATE freescope_storage_core)
 target_compile_options(storage_phase3_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+add_executable(storage_phase3_vfs_tests tests/storage_phase3_vfs_tests.cpp)
+target_link_libraries(storage_phase3_vfs_tests PRIVATE freescope_storage_sim)
+target_compile_options(storage_phase3_vfs_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)

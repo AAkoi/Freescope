@@ -441,6 +441,54 @@ VolumeStatus LfsVolume::readFile(const char* path, std::uint8_t* outBuf, std::si
     return mapLfsErr(err);
 }
 
+VolumeStatus LfsVolume::readFileRange(const char* path, std::uint64_t offset,
+                                      std::uint8_t* outBuf, std::size_t maxLen, std::size_t& outLen)
+{
+    outLen = 0U;
+    if(!mounted_) return VolumeStatus::NotMounted;
+    if(path == nullptr || (outBuf == nullptr && maxLen > 0U)) return VolumeStatus::InvalidArg;
+    if(offset > 0x7FFFFFFFULL) return VolumeStatus::InvalidArg;
+
+    lfs_file_t file{};
+    lfs_file_config fcfg{};
+    fcfg.buffer = glue_.fileBuffer();
+    int err = lfs_file_opencfg(&glue_.lfs(), &file, path, LFS_O_RDONLY, &fcfg);
+    if(err != LFS_ERR_OK) {
+        return mapLfsErr(err);
+    }
+    const lfs_soff_t sz = lfs_file_size(&glue_.lfs(), &file);
+    if(sz < 0) {
+        (void)lfs_file_close(&glue_.lfs(), &file);
+        return mapLfsErr(static_cast<int>(sz));
+    }
+    if(offset >= static_cast<std::uint64_t>(sz) || maxLen == 0U) {
+        err = lfs_file_close(&glue_.lfs(), &file);
+        return mapLfsErr(err);
+    }
+    if(offset > 0U) {
+        const lfs_soff_t pos = lfs_file_seek(&glue_.lfs(), &file, static_cast<lfs_soff_t>(offset), LFS_SEEK_SET);
+        if(pos < 0) {
+            (void)lfs_file_close(&glue_.lfs(), &file);
+            return mapLfsErr(static_cast<int>(pos));
+        }
+    }
+    const std::size_t avail = static_cast<std::size_t>(static_cast<std::uint64_t>(sz) - offset);
+    const std::size_t toRead = (maxLen < avail) ? maxLen : avail;
+    std::size_t total = 0U;
+    while(total < toRead) {
+        const lfs_ssize_t n = lfs_file_read(&glue_.lfs(), &file, outBuf + total,
+                                            static_cast<lfs_size_t>(toRead - total));
+        if(n <= 0) {
+            (void)lfs_file_close(&glue_.lfs(), &file);
+            return (n < 0) ? mapLfsErr(static_cast<int>(n)) : VolumeStatus::IoError;
+        }
+        total += static_cast<std::size_t>(n);
+    }
+    err = lfs_file_close(&glue_.lfs(), &file);
+    outLen = total;
+    return mapLfsErr(err);
+}
+
 VolumeStatus LfsVolume::remove(const char* path)
 {
     if(!mounted_) return VolumeStatus::NotMounted;
