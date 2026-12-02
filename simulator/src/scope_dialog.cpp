@@ -20,6 +20,8 @@ constexpr std::array<std::string_view, 3> kPersistenceNames{"Off", "Short", "Inf
 constexpr std::array<double, kTimebaseCount> kDialogTimebases{
     20e-9, 50e-9, 100e-9, 200e-9, 500e-9, 1e-6,
     2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 100e-6,
+    200e-6, 500e-6, 1e-3, 2e-3, 5e-3, 10e-3,
+    20e-3, 50e-3, 100e-3, 200e-3, 500e-3,
 };
 constexpr int kCaptureModeCount = 3;
 
@@ -823,6 +825,213 @@ bool ScopeModel::selectDropdownOption(int tileIndex, int optionIndex)
     }
     auto previous = settings_;
     editTile(tileIndex, delta);
+    commit(std::move(previous));
+    return true;
+}
+
+ValueUnitKind ScopeModel::tileUnitKind(int tileIndex) const
+{
+    StaticVector<TileControl, kDialogTileCapacity> controls;
+    const DialogState state = buildDialog(&controls);
+    if(tileIndex < 0 || static_cast<std::size_t>(tileIndex) >= controls.size() ||
+       state.tiles[static_cast<std::size_t>(tileIndex)].kind != TileKind::Value) {
+        return ValueUnitKind::None;
+    }
+    switch(controls[static_cast<std::size_t>(tileIndex)]) {
+        case TileControl::Scale:
+        case TileControl::Offset:
+        case TileControl::Level:
+        case TileControl::CursorY1:
+        case TileControl::CursorY2:
+            return ValueUnitKind::Voltage;
+        case TileControl::Timebase:
+        case TileControl::ZoomTimebase:
+        case TileControl::Skew:
+        case TileControl::Delay:
+        case TileControl::Holdoff:
+        case TileControl::PulseWidth:
+        case TileControl::CursorX1:
+        case TileControl::CursorX2:
+            return ValueUnitKind::Time;
+        case TileControl::Position:
+        case TileControl::HorizontalPosition:
+            return ValueUnitKind::Divisions;
+        case TileControl::Span:
+            return ValueUnitKind::Frequency;
+        case TileControl::Brightness:
+        case TileControl::Backlight:
+        case TileControl::ZoomWindow:
+            return ValueUnitKind::Percent;
+        case TileControl::AverageCount:
+        case TileControl::History:
+            return ValueUnitKind::Integer;
+        default:
+            return ValueUnitKind::None;
+    }
+}
+
+bool ScopeModel::setTileNumericValue(int tileIndex, double siValue)
+{
+    if(!std::isfinite(siValue)) return false;
+    StaticVector<TileControl, kDialogTileCapacity> controls;
+    const DialogState state = buildDialog(&controls);
+    if(tileIndex < 0 || static_cast<std::size_t>(tileIndex) >= controls.size() ||
+       !state.tiles[static_cast<std::size_t>(tileIndex)].enabled ||
+       state.tiles[static_cast<std::size_t>(tileIndex)].kind != TileKind::Value) {
+        return false;
+    }
+    static constexpr double kProbeMult[4] = {1.0, 10.0, 100.0, 1000.0};
+    auto previous = settings_;
+    ChannelState& ch = settings_.channels[selectedChannel_];
+    const double chProbe = kProbeMult[std::clamp(ch.probeRatioIndex, 0, 3)];
+    switch(controls[static_cast<std::size_t>(tileIndex)]) {
+        case TileControl::Scale: {
+            static constexpr double kScales[] = {0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0};
+            const double rawV = std::max(1e-6, std::abs(siValue) / chProbe);
+            int bestIdx = 0;
+            double bestErr = std::abs(std::log(kScales[0] / rawV));
+            for(int i = 1; i < 9; ++i) {
+                const double err = std::abs(std::log(kScales[i] / rawV));
+                if(err < bestErr) { bestErr = err; bestIdx = i; }
+            }
+            ch.scaleIndex = bestIdx;
+            ch.voltsPerDivision = kScales[bestIdx];
+            break;
+        }
+        case TileControl::Offset: {
+            const double rawV = siValue / chProbe;
+            const double limit = std::max(2.0, ch.voltsPerDivision * 5.0);
+            ch.offsetVolts = std::clamp(rawV, -limit, limit);
+            break;
+        }
+        case TileControl::Position:
+            ch.offsetDivisions = std::clamp(siValue, -4.5, 4.5);
+            break;
+        case TileControl::Skew:
+            ch.skewSeconds = std::clamp(siValue, -100e-9, 100e-9);
+            break;
+        case TileControl::Timebase: {
+            const double target = std::max(1e-12, std::abs(siValue));
+            int bestIdx = 0;
+            double bestErr = std::abs(std::log(kDialogTimebases[0] / target));
+            for(std::size_t i = 1; i < kDialogTimebases.size(); ++i) {
+                const double err = std::abs(std::log(kDialogTimebases[i] / target));
+                if(err < bestErr) { bestErr = err; bestIdx = static_cast<int>(i); }
+            }
+            settings_.timebaseIndex = bestIdx;
+            const double zoomSec = std::clamp(
+                settings_.zoom.widthFraction * kDialogTimebases[static_cast<std::size_t>(bestIdx)],
+                kDialogTimebases[0], kDialogTimebases[static_cast<std::size_t>(bestIdx)]);
+            settings_.zoom.secondsPerDivision = zoomSec;
+            int bestZoomIdx = 0;
+            double bestZoomErr = std::abs(std::log(kDialogTimebases[0] / zoomSec));
+            for(std::size_t i = 1; i <= static_cast<std::size_t>(bestIdx) && i < kDialogTimebases.size(); ++i) {
+                const double err = std::abs(std::log(kDialogTimebases[i] / zoomSec));
+                if(err < bestZoomErr) { bestZoomErr = err; bestZoomIdx = static_cast<int>(i); }
+            }
+            settings_.zoomTimebaseIndex = bestZoomIdx;
+            break;
+        }
+        case TileControl::HorizontalPosition:
+            settings_.horizontalPosition = std::clamp(siValue, -5.0, 5.0);
+            break;
+        case TileControl::Delay:
+            settings_.triggerDelay = std::clamp(siValue, -5.0, 5.0);
+            break;
+        case TileControl::ZoomTimebase: {
+            const double target = std::max(1e-12, std::abs(siValue));
+            int bestIdx = 0;
+            double bestErr = std::abs(std::log(kDialogTimebases[0] / target));
+            for(std::size_t i = 1; i <= static_cast<std::size_t>(settings_.timebaseIndex) && i < kDialogTimebases.size(); ++i) {
+                const double err = std::abs(std::log(kDialogTimebases[i] / target));
+                if(err < bestErr) { bestErr = err; bestIdx = static_cast<int>(i); }
+            }
+            settings_.zoomTimebaseIndex = bestIdx;
+            settings_.zoom.secondsPerDivision = kDialogTimebases[static_cast<std::size_t>(bestIdx)];
+            settings_.zoom.widthFraction = std::clamp(
+                settings_.zoom.secondsPerDivision / kDialogTimebases[static_cast<std::size_t>(settings_.timebaseIndex)],
+                0.01, 1.0);
+            break;
+        }
+        case TileControl::ZoomWindow: {
+            const double frac = std::clamp(siValue / 100.0, 0.02, 1.0);
+            settings_.zoom.widthFraction = frac;
+            settings_.zoom.centerFraction = std::clamp(settings_.zoom.centerFraction, frac * 0.5, 1.0 - frac * 0.5);
+            const double mainSec = kDialogTimebases[static_cast<std::size_t>(settings_.timebaseIndex)];
+            const double zoomSec = std::clamp(frac * mainSec, kDialogTimebases[0], mainSec);
+            settings_.zoom.secondsPerDivision = zoomSec;
+            int bestZoomIdx = 0;
+            double bestZoomErr = std::abs(std::log(kDialogTimebases[0] / zoomSec));
+            for(std::size_t i = 1; i <= static_cast<std::size_t>(settings_.timebaseIndex) && i < kDialogTimebases.size(); ++i) {
+                const double err = std::abs(std::log(kDialogTimebases[i] / zoomSec));
+                if(err < bestZoomErr) { bestZoomErr = err; bestZoomIdx = static_cast<int>(i); }
+            }
+            settings_.zoomTimebaseIndex = bestZoomIdx;
+            break;
+        }
+        case TileControl::Level: {
+            const auto& trigCh = settings_.channels[triggerSource()];
+            const double tProbe = kProbeMult[std::clamp(trigCh.probeRatioIndex, 0, 3)];
+            const double limit = std::max(2.0 * tProbe, trigCh.voltsPerDivision * tProbe * 5.0);
+            settings_.triggerLevel = std::clamp(siValue, -limit, limit);
+            break;
+        }
+        case TileControl::Holdoff:
+            settings_.triggerHoldoff = std::clamp(siValue, 0.0, 1.0);
+            break;
+        case TileControl::PulseWidth:
+            settings_.pulseWidthSeconds = std::clamp(siValue, 1e-9, 1.0);
+            break;
+        case TileControl::CursorX1:
+        case TileControl::CursorX2: {
+            const double t0 = screenTime(0.0);
+            const double span = screenTime(1.0) - t0;
+            if(span > 0.0) {
+                const int idx = controls[static_cast<std::size_t>(tileIndex)] == TileControl::CursorX1 ? 0 : 1;
+                settings_.cursorX[static_cast<std::size_t>(idx)] = std::clamp((siValue - t0) / span, 0.02, 0.98);
+            }
+            break;
+        }
+        case TileControl::CursorY1:
+        case TileControl::CursorY2: {
+            const int idx = controls[static_cast<std::size_t>(tileIndex)] == TileControl::CursorY1 ? 0 : 1;
+            const double limit = std::max(2.0 * chProbe, ch.voltsPerDivision * chProbe * 5.0);
+            settings_.cursorY[static_cast<std::size_t>(idx)] = std::clamp(siValue, -limit, limit);
+            break;
+        }
+        case TileControl::Span: {
+            static constexpr double kSpans[] = {100e3, 200e3, 500e3, 1e6, 2e6, 5e6, 10e6};
+            const double target = std::max(1e3, std::abs(siValue));
+            int bestIdx = 0;
+            double bestErr = std::abs(std::log(kSpans[0] / target));
+            for(std::size_t i = 1; i < 7; ++i) {
+                const double err = std::abs(std::log(kSpans[i] / target));
+                if(err < bestErr) { bestErr = err; bestIdx = static_cast<int>(i); }
+            }
+            settings_.spectrumSpanIndex = bestIdx;
+            break;
+        }
+        case TileControl::Brightness:
+            settings_.brightness = std::clamp(static_cast<int>(std::lround(siValue)), 20, 100);
+            break;
+        case TileControl::Backlight:
+            settings_.display.backlight = std::clamp(static_cast<int>(std::lround(siValue)), 20, 100);
+            break;
+        case TileControl::AverageCount:
+            settings_.averageCount = static_cast<std::size_t>(std::clamp(static_cast<int>(std::lround(siValue)), 2, 64));
+            break;
+        case TileControl::History:
+            if(!traces_.empty()) {
+                const std::int64_t minIdx = static_cast<std::int64_t>(traces_.front().index);
+                const std::int64_t maxIdx = static_cast<std::int64_t>(traces_.back().index);
+                const std::int64_t targetIdx = std::clamp<std::int64_t>(
+                    static_cast<std::int64_t>(std::llround(siValue)), minIdx, maxIdx);
+                changeHistory(static_cast<int>(targetIdx - static_cast<std::int64_t>(historyIndex())));
+            }
+            break;
+        default:
+            return false;
+    }
     commit(std::move(previous));
     return true;
 }

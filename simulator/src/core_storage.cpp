@@ -11,8 +11,9 @@ namespace {
 
 constexpr std::uint8_t kSettingsVersion = 1;
 constexpr std::uint32_t kCrcPolynomial = 0xEDB88320U;
-constexpr std::array<double, 12> kSerializedTimebases{
+constexpr std::array<double, kTimebaseCount> kSerializedTimebases{
     20e-9, 50e-9, 100e-9, 200e-9, 500e-9, 1e-6, 2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 100e-6,
+    200e-6, 500e-6, 1e-3, 2e-3, 5e-3, 10e-3, 20e-3, 50e-3, 100e-3, 200e-3, 500e-3,
 };
 
 class Writer {

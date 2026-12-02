@@ -11,7 +11,25 @@ namespace {
 
 enum DialogHit { HitClose = 1, HitChannelTab = 2, HitSection = 3, HitStep = 4,
                  HitTile = 5, HitSlider = 6, HitSlotSave = 7, HitSlotRecall = 8,
-                 HitDropdownOption = 9, HitTileDelete = 10 };
+                 HitDropdownOption = 9, HitTileDelete = 10,
+                 HitOpacitySlider = 11, HitHelp = 12 };
+
+const char* helpTextForPage(MenuPage page)
+{
+    switch(page) {
+        case MenuPage::Vertical: return "Vertical: Tap value for keypad, or drag trace vertically";
+        case MenuPage::Horizontal: return "Horizontal: Tap Time/div for keypad, or press Left/Right";
+        case MenuPage::Trigger: return "Trigger: Drag right-edge T badge directly on screen";
+        case MenuPage::Acquisition: return "Acquisition: Choose Sample/Peak/HighRes/Average mode";
+        case MenuPage::Measurement: return "Measurement: Add up to 8 metrics; view Stats tab below";
+        case MenuPage::Cursor: return "Cursor: Drag X1/X2 and Y1/Y2 lines directly on grid";
+        case MenuPage::Spectrum: return "Spectrum: 1024-pt FFT in dBV; adjust Span & Window";
+        case MenuPage::Math: return "Math: Configure M1 Add/Sub/Mul/Inv/FFT from C1-C4";
+        case MenuPage::Settings: return "Settings: Adjust intensity, persistence, and trace style";
+        case MenuPage::SaveRecall: return "Save/Recall: Store up to 3 complete instrument setups";
+    }
+    return "Freescope MXO5 Help";
+}
 
 constexpr int kTabRowH = 62;
 constexpr int kTileH = 80;
@@ -56,25 +74,35 @@ void ScopeView::drawDialog(lv_layer_t* layer)
     constexpr auto o = kDialogArea;
     const auto& d = model_.dialog();
     const lv_color_t well = wellSlate();
-    fillRect(layer, o.x1, o.y1, o.x2, o.y2, well);
+    fillRect(layer, o.x1, o.y1, o.x2, o.y2, well, dialogOpacity_);
 
     /* header */
-    fillRect(layer, o.x1, o.y1, o.x2, o.y1 + kDialogHeaderH - 1, duskSlate());
+    fillRect(layer, o.x1, o.y1, o.x2, o.y1 + kDialogHeaderH - 1, duskSlate(), dialogOpacity_);
     drawText(layer, d.title, o.x1 + 22, o.y1 + 12, 220, font(FontSize::Body), textPrimary());
-    fillRect(layer, o.x1 + 250, o.y1 + 27, o.x2 - 170, o.y1 + 29, hex(0x1E262B));
-    fillRect(layer, o.x1 + 250, o.y1 + 15, o.x1 + 264, o.y1 + 41, slateSteel());
+    /* Header dialog opacity slider (UI-012: live 65%-100% transparency control). */
+    const int opLeft = o.x1 + 250;
+    const int opRight = o.x2 - 170;
+    const int opSpan = std::max(1, opRight - opLeft - 14);
+    const int opNorm = std::clamp<int>(dialogOpacity_, 165, 255) - 165;
+    const int opThumbX = opLeft + (opNorm * opSpan) / 90;
+    fillRect(layer, opLeft, o.y1 + 27, opRight, o.y1 + 29, hex(0x1E262B));
+    fillRect(layer, opLeft, o.y1 + 27, opThumbX + 7, o.y1 + 29, accent());
+    fillRect(layer, opThumbX, o.y1 + 15, opThumbX + 14, o.y1 + 41, slateSteel());
+    strokeRect(layer, opThumbX, o.y1 + 15, opThumbX + 14, o.y1 + 41, accent(), 1);
     drawIcon(layer, Icon::Help, o.x2 - 110, o.y1 + 28, textPrimary(), 0.7);
     drawIcon(layer, Icon::Close, o.x2 - 34, o.y1 + 28, textPrimary(), 0.9);
+    dialogHits_.push_back({{opLeft - 6, o.y1 + 8, opRight + 6, o.y1 + kDialogHeaderH - 8}, HitOpacitySlider, 0, 0});
+    dialogHits_.push_back({{o.x2 - 138, o.y1, o.x2 - 78, o.y1 + kDialogHeaderH - 1}, HitHelp, 0, 0});
     dialogHits_.push_back({{o.x2 - 74, o.y1, o.x2, o.y1 + kDialogHeaderH - 1}, HitClose, 0, 0});
 
     /* channel tabs */
     int top = o.y1 + kDialogHeaderH;
     if(!d.channelTabs.empty()) {
-        fillRect(layer, o.x1, top, o.x2, top + kTabRowH - 1, duskSlate());
+        fillRect(layer, o.x1, top, o.x2, top + kTabRowH - 1, duskSlate(), dialogOpacity_);
         for(std::size_t i = 0; i < d.channelTabs.size(); ++i) {
             const int x = o.x1 + 14 + static_cast<int>(i) * 100;
             const bool on = static_cast<int>(i) == d.activeChannelTab;
-            fillRect(layer, x, top + 4, x + 96, top + kTabRowH - 1, on ? slateSteel() : wellSlate());
+            fillRect(layer, x, top + 4, x + 96, top + kTabRowH - 1, on ? slateSteel() : wellSlate(), dialogOpacity_);
             fillRect(layer, x, top + 4, x + 96, top + 9, channelColor(i));
             drawText(layer, d.channelTabs[i], x, top + 22, 96, font(FontSize::Body, true),
                      textPrimary(), LV_TEXT_ALIGN_CENTER);
@@ -92,13 +120,13 @@ void ScopeView::drawDialog(lv_layer_t* layer)
     /* section rail (omitted for pages without sections) */
     const int railW = d.sections.empty() ? 0 : kSectionRailW;
     if(railW > 0) {
-        fillRect(layer, o.x1, top, o.x1 + railW - 1, o.y2, inkSlate());
+        fillRect(layer, o.x1, top, o.x1 + railW - 1, o.y2, inkSlate(), dialogOpacity_);
     }
     for(std::size_t i = 0; i < d.sections.size(); ++i) {
         const int y = top + static_cast<int>(i) * kSectionH;
         const bool on = static_cast<int>(i) == d.activeSection;
         if(on) {
-            fillRect(layer, o.x1, y, o.x1 + kSectionRailW - 1, y + kSectionH - 2, duskSlate());
+            fillRect(layer, o.x1, y, o.x1 + kSectionRailW - 1, y + kSectionH - 2, duskSlate(), dialogOpacity_);
             fillRect(layer, o.x1, y, o.x1 + 4, y + kSectionH - 2, accent());
         }
         drawText(layer, d.sections[i], o.x1 + 20, y + 20, kSectionRailW - 24, font(FontSize::Small),
@@ -132,9 +160,9 @@ void ScopeView::drawDialog(lv_layer_t* layer)
         const bool isActiveTarget = t.enabled && idx == model_.activeTile() &&
                                     t.kind != TileKind::Action && t.kind != TileKind::MeasurementItem;
         const lv_color_t ink = t.enabled ? textPrimary() : textDisabled();
-        fillRect(layer, x, y, x + w - 1, y + kTileH - 1, pressed ? slateSteel() : duskSlate());
+        fillRect(layer, x, y, x + w - 1, y + kTileH - 1, pressed ? slateSteel() : duskSlate(), dialogOpacity_);
         if(t.kind != TileKind::Action) {
-            fillRect(layer, x, y + 30, x + w - 1, y + kTileH - 1, inkSlate());
+            fillRect(layer, x, y + 30, x + w - 1, y + kTileH - 1, inkSlate(), dialogOpacity_);
         }
         if(isActiveTarget) {
             fillRect(layer, x, y, x + 3, y + kTileH - 1, accent());
@@ -292,6 +320,14 @@ void ScopeView::onDialogInput(lv_event_code_t code, const lv_point_t& p)
         if(hit != nullptr && (hit->kind == HitSlotSave || hit->kind == HitSlotRecall)) {
             pressedTile_ = tileToken(hit->a, hit->b);
         }
+        if(hit != nullptr && hit->kind == HitOpacitySlider) {
+            dialogOpacityDrag_ = true;
+            const int opLeft = kDialogArea.x1 + 250;
+            const int opRight = kDialogArea.x2 - 170;
+            const int clamped = std::clamp<int>(p.x, opLeft, opRight);
+            dialogOpacity_ = static_cast<lv_opa_t>(165 + ((clamped - opLeft) * 90) / std::max(1, opRight - opLeft));
+            lv_obj_invalidate(dialog_);
+        }
         if(hit != nullptr && hit->kind == HitSlider) {
             sliderDrag_ = hit->a;
             model_.dispatch(UiAction::TileActivate, hit->a, 0);
@@ -300,6 +336,13 @@ void ScopeView::onDialogInput(lv_event_code_t code, const lv_point_t& p)
         if(hit != nullptr && hit->kind == HitStep) {
             model_.dispatch(UiAction::TileActivate, hit->a, hit->b);
         }
+    }
+    else if(code == LV_EVENT_PRESSING && dialogOpacityDrag_) {
+        const int opLeft = kDialogArea.x1 + 250;
+        const int opRight = kDialogArea.x2 - 170;
+        const int clamped = std::clamp<int>(p.x, opLeft, opRight);
+        dialogOpacity_ = static_cast<lv_opa_t>(165 + ((clamped - opLeft) * 90) / std::max(1, opRight - opLeft));
+        lv_obj_invalidate(dialog_);
     }
     else if(code == LV_EVENT_PRESSING && sliderDrag_ >= 0) {
         updateDialogSlider(sliderDrag_, p.x);
@@ -332,6 +375,9 @@ void ScopeView::onDialogInput(lv_event_code_t code, const lv_point_t& p)
         return;
     }
     else if(code == LV_EVENT_RELEASED && hit != nullptr) {
+        if(dialogOpacityDrag_) {
+            dialogOpacityDrag_ = false;
+        }
         if(sliderDrag_ >= 0) {
             updateDialogSlider(sliderDrag_, p.x);
             sliderDrag_ = -1;
@@ -340,6 +386,10 @@ void ScopeView::onDialogInput(lv_event_code_t code, const lv_point_t& p)
         pressedTile_ = -1;
         switch(hit->kind) {
             case HitClose: model_.dispatch(UiAction::CloseMenu); break;
+            case HitHelp:
+                model_.showInfoToast(helpTextForPage(model_.page()));
+                lv_obj_invalidate(diagram_);
+                break;
             case HitChannelTab: model_.dispatch(UiAction::SelectChannel, hit->a); break;
             case HitSection: model_.dispatch(UiAction::SelectSection, hit->a); break;
             case HitTile:
@@ -353,6 +403,13 @@ void ScopeView::onDialogInput(lv_event_code_t code, const lv_point_t& p)
                             dropdownPage_ = model_.page();
                             dropdownSection_ = dialog.activeSection;
                             lv_obj_invalidate(dialog_);
+                        }
+                        else if(kind == TileKind::Value) {
+                            lastTextTapTile_ = -1;
+                            model_.dispatch(UiAction::TileActivate, hit->a, 0);
+                            if(model_.tileUnitKind(hit->a) != ValueUnitKind::None) {
+                                openNumericKeypad(hit->a);
+                            }
                         }
                         else if(kind == TileKind::Text) {
                             const std::uint32_t now = lv_tick_get();
@@ -387,6 +444,7 @@ void ScopeView::onDialogInput(lv_event_code_t code, const lv_point_t& p)
         }
     }
     else if(code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        dialogOpacityDrag_ = false;
         sliderDrag_ = -1;
         pressedTile_ = -1;
     }

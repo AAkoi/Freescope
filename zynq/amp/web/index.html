@@ -151,6 +151,10 @@ button:hover,button.active{border-color:var(--blue);background:#2e4858}
       <option value="200">200 ns/div</option><option value="500">500 ns/div</option><option value="1000" selected>1 µs/div</option>
       <option value="2000">2 µs/div</option><option value="5000">5 µs/div</option><option value="10000">10 µs/div</option>
       <option value="20000">20 µs/div</option><option value="50000">50 µs/div</option><option value="100000">100 µs/div</option>
+      <option value="200000">200 µs/div</option><option value="500000">500 µs/div</option><option value="1000000">1 ms/div</option>
+      <option value="2000000">2 ms/div</option><option value="5000000">5 ms/div</option><option value="10000000">10 ms/div</option>
+      <option value="20000000">20 ms/div</option><option value="50000000">50 ms/div</option><option value="100000000">100 ms/div</option>
+      <option value="200000000">200 ms/div</option><option value="500000000">500 ms/div</option>
     </select></div>
     <h3 id="secTrig">Trigger</h3>
     <div class="row"><span>Source</span><select id="trigSource"><option value="1">C1</option><option value="2">C2</option><option value="3">C3</option><option value="4">C4</option></select></div>
@@ -202,7 +206,7 @@ const panesEl=document.getElementById('panes'),cardsEl=document.getElementById('
 const paneObjs=[],cardEls=[];
 
 function fmtV(mv){return Math.abs(mv)>=1000?(mv/1000).toFixed(mv%1000?2:0)+' V':mv+' mV';}
-function fmtT(ns){if(ns>=1e6)return(ns/1e6).toFixed(2)+' ms';if(ns>=1e3)return(ns/1e3).toFixed(ns%1e3?2:0)+' µs';return ns+' ns';}
+function fmtT(ns){if(ns>=1e9)return(ns/1e9).toFixed(2)+' s';if(ns>=1e6)return(ns/1e6).toFixed(2)+' ms';if(ns>=1e3)return(ns/1e3).toFixed(ns%1e3?2:0)+' µs';return ns+' ns';}
 function fmtF(hz){if(!hz)return'--';if(hz>=1e6)return(hz/1e6).toFixed(3)+' MHz';if(hz>=1e3)return(hz/1e3).toFixed(2)+' kHz';return hz.toFixed(0)+' Hz';}
 function cmd(s){if(ws&&ws.readyState===1)ws.send(s);}
 function setVal(el,val){if(el&&document.activeElement!==el)el.value=String(val);}

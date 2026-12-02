@@ -45,6 +45,43 @@ void ScopeView::diagramInput(lv_event_t* event)
             }
             view->refresh();
         }
+        else {
+            /* P1-6: PC keyboard shortcuts when virtual keyboard is closed. */
+            if(key == ' ') {
+                view->model_.dispatch(UiAction::RunStop);
+            }
+            else if(key == 'a' || key == 'A') {
+                view->model_.dispatch(UiAction::AutoSetup);
+            }
+            else if(key == 's' || key == 'S') {
+                view->model_.dispatch(UiAction::Single);
+            }
+            else if(key == 'm' || key == 'M') {
+                view->model_.dispatch(UiAction::ToggleMenu);
+            }
+            else if(key == 'z' || key == 'Z') {
+                view->model_.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::Zoom));
+            }
+            else if(key == 'c' || key == 'C') {
+                view->model_.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::AddCursor));
+            }
+            else if(key >= '1' && key <= '4') {
+                view->model_.dispatch(UiAction::SelectChannel, static_cast<int>(key - '1'));
+            }
+            else if(key == LV_KEY_LEFT) {
+                view->model_.stepTimebasePublic(-1);
+            }
+            else if(key == LV_KEY_RIGHT) {
+                view->model_.stepTimebasePublic(1);
+            }
+            else if(key == LV_KEY_UP) {
+                view->model_.stepChannelScale(-1);
+            }
+            else if(key == LV_KEY_DOWN) {
+                view->model_.stepChannelScale(1);
+            }
+            view->refresh();
+        }
     }
     else {
         view->onDiagramInput(code, pointerOf(event));
@@ -167,6 +204,19 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
                 refresh();
                 return;
             }
+            if(hit->kind == HitStatsPrev) {
+                if(statsPage_ > 0) --statsPage_;
+                lv_obj_invalidate(diagram_);
+                refresh();
+                return;
+            }
+            if(hit->kind == HitStatsNext) {
+                const int maxPage = std::max(0, static_cast<int>((model_.measurementResults().size() + 1U) / 2U) - 1);
+                if(statsPage_ < maxPage) ++statsPage_;
+                lv_obj_invalidate(diagram_);
+                refresh();
+                return;
+            }
             if(hit->kind == HitHostRecord) {
                 if(hostActionHandler_ != nullptr) {
                     hostActionHandler_(HostUiEvent::ToggleRecord, nullptr, hostActionContext_);
@@ -228,14 +278,52 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
                 (p.x < g.splitX || g.count >= 4)) {
             drag_ = DragSplitY;
         }
-        else if(model_.cursorsEnabled()) {
-            const int slot = std::max(0, paneAt(g, p));
-            const lv_area_t& a = g.areas[static_cast<std::size_t>(slot)];
-            const double x1 = a.x1 + model_.cursorOneFraction() * (a.x2 - a.x1);
-            const double x2 = a.x1 + model_.cursorTwoFraction() * (a.x2 - a.x1);
-            if(std::abs(p.x - x1) <= 16 || std::abs(p.x - x2) <= 16) {
-                drag_ = DragCursor;
-                dragChannel_ = std::abs(p.x - x1) <= std::abs(p.x - x2) ? 0 : 1;
+        else {
+            const int slot = paneAt(g, p);
+            if(slot >= 0) {
+                const lv_area_t& a = g.areas[static_cast<std::size_t>(slot)];
+                const std::uint32_t mask = g.masks[static_cast<std::size_t>(slot)];
+                const double paneH = std::max(1.0, static_cast<double>(a.y2 - a.y1));
+                const std::size_t trigCh = std::min(model_.triggerSource(), kChannelCount - 1);
+                /* P1-2: Direct drag of right-edge T flag (or trigger line near right edge). */
+                if((mask & (1U << trigCh)) != 0U) {
+                    const double trigDiv = model_.displayDivisions(trigCh, model_.triggerLevelVolts());
+                    const double trigY = std::clamp(
+                        (a.y1 + paneH * 0.5) - trigDiv * (paneH * 0.1),
+                        static_cast<double>(a.y1 + 14), static_cast<double>(a.y2 - 14));
+                    if(p.x >= a.x2 - 64 && std::abs(p.y - trigY) <= 22.0) {
+                        drag_ = DragTriggerLevel;
+                    }
+                }
+                /* P1-2: Direct drag of X1/X2 and Y1/Y2 cursors (only on the active cursor pane). */
+                int cursorPane = 0;
+                for(int s = 0; s < g.count; ++s) {
+                    if((g.masks[static_cast<std::size_t>(s)] & (1U << model_.selectedChannelIndex())) != 0U) {
+                        cursorPane = s;
+                        break;
+                    }
+                }
+                if(drag_ == DragPan && model_.cursorsEnabled() && slot == cursorPane) {
+                    const double x1 = a.x1 + model_.cursorOneFraction() * (a.x2 - a.x1);
+                    const double x2 = a.x1 + model_.cursorTwoFraction() * (a.x2 - a.x1);
+                    if(std::abs(p.x - x1) <= 16.0 || std::abs(p.x - x2) <= 16.0) {
+                        drag_ = DragCursor;
+                        dragChannel_ = std::abs(p.x - x1) <= std::abs(p.x - x2) ? 0 : 1;
+                    }
+                    else if(!model_.cursorTracksWaveform()) {
+                        const std::size_t refCh = model_.selectedChannelIndex();
+                        const double y1 = std::clamp(
+                            (a.y1 + paneH * 0.5) - model_.displayDivisions(refCh, model_.cursorYVolts(0)) * (paneH * 0.1),
+                            static_cast<double>(a.y1 + 14), static_cast<double>(a.y2 - 28));
+                        const double y2 = std::clamp(
+                            (a.y1 + paneH * 0.5) - model_.displayDivisions(refCh, model_.cursorYVolts(1)) * (paneH * 0.1),
+                            static_cast<double>(a.y1 + 14), static_cast<double>(a.y2 - 28));
+                        if(std::abs(p.y - y1) <= 16.0 || std::abs(p.y - y2) <= 16.0) {
+                            drag_ = DragCursorY;
+                            dragChannel_ = std::abs(p.y - y1) <= std::abs(p.y - y2) ? 0 : 1;
+                        }
+                    }
+                }
             }
         }
         dragOrigin_ = model_.horizontalPositionDivisions();
@@ -288,6 +376,24 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
             case DragCursor:
                 model_.setCursorFraction(dragChannel_, clampFraction((p.x - a.x1) / w, 0.02, 0.98));
                 break;
+            case DragCursorY: {
+                static constexpr double kProbeMult[4] = {1.0, 10.0, 100.0, 1000.0};
+                const auto& ch = model_.channels()[model_.selectedChannelIndex()];
+                const double probe = kProbeMult[std::clamp(ch.probeRatioIndex, 0, 3)];
+                const double sign = ch.invert ? -1.0 : 1.0;
+                const double div = ((a.y1 + h * 0.5) - p.y) / (h * 0.1);
+                model_.setCursorYVolts(dragChannel_, ((div - ch.offsetDivisions) * ch.voltsPerDivision * sign - ch.offsetVolts) * probe);
+                break;
+            }
+            case DragTriggerLevel: {
+                static constexpr double kProbeMult[4] = {1.0, 10.0, 100.0, 1000.0};
+                const auto& ch = model_.channels()[std::min(model_.triggerSource(), kChannelCount - 1)];
+                const double probe = kProbeMult[std::clamp(ch.probeRatioIndex, 0, 3)];
+                const double sign = ch.invert ? -1.0 : 1.0;
+                const double div = ((a.y1 + h * 0.5) - p.y) / (h * 0.1);
+                model_.setTriggerLevelVolts(((div - ch.offsetDivisions) * ch.voltsPerDivision * sign - ch.offsetVolts) * probe);
+                break;
+            }
             case DragPan:
                 if(!dragMoved_ && std::hypot(dx, dy) > kMoveThreshold) {
                     dragMoved_ = true;

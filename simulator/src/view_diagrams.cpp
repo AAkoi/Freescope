@@ -47,23 +47,33 @@ std::string_view shortMeasurementName(MeasurementType type)
 
 FixedString<63> formatResultMetric(MeasurementType type, double value)
 {
+    FixedString<63> out;
+    if(!std::isfinite(value)) return FixedString<63>("---");
+    const double av = std::abs(value);
     switch(type) {
         case MeasurementType::Frequency: return format::frequency(value);
         case MeasurementType::Period:
         case MeasurementType::RiseTime:
         case MeasurementType::FallTime:
-        case MeasurementType::PulseWidth: return format::time(value);
-        case MeasurementType::DutyCycle: {
-            FixedString<63> out;
+        case MeasurementType::PulseWidth:
+            if(av == 0.0 || av >= 1.0) out.format("%.4g s", value == 0.0 ? 0.0 : value);
+            else if(av >= 1e-3) out.format("%.4g ms", value * 1e3);
+            else if(av >= 1e-6) out.format("%.4g " u8"\u00B5s", value * 1e6);
+            else out.format("%.4g ns", value * 1e9);
+            return out;
+        case MeasurementType::DutyCycle:
             out.format("%.1f%%", value * 100.0);
             return out;
-        }
         case MeasurementType::PeakToPeak:
         case MeasurementType::Maximum:
         case MeasurementType::Minimum:
         case MeasurementType::Amplitude:
         case MeasurementType::Rms:
-        case MeasurementType::Mean: return format::voltage(value);
+        case MeasurementType::Mean:
+            if(av == 0.0 || av >= 1.0) out.format("%.4g V", value == 0.0 ? 0.0 : value);
+            else if(av >= 1e-3) out.format("%.4g mV", value * 1e3);
+            else out.format("%.4g " u8"\u00B5V", value * 1e6);
+            return out;
     }
     return {};
 }
@@ -538,6 +548,28 @@ void ScopeView::drawResultTable(lv_layer_t* layer)
                      16, bodyTop + 14, usableRight - 24, font(FontSize::Tiny), textSecondary());
             return;
         }
+        const std::size_t totalPages = (configured.size() + 1U) / 2U;
+        const std::size_t page = static_cast<std::size_t>(std::clamp<int>(
+            statsPage_, 0, std::max(0, static_cast<int>(totalPages) - 1)));
+        if(totalPages > 1U) {
+            const int ctrlRight = usableRight - 4;
+            const int nextX = ctrlRight - 34;
+            const int lblX = nextX - 54;
+            const int prevX = lblX - 34;
+            fillRect(layer, prevX, top + 2, prevX + 32, top + kStrip - 3,
+                     page > 0 ? slateSteel() : duskSlate());
+            fillRect(layer, nextX, top + 2, nextX + 32, top + kStrip - 3,
+                     page + 1U < totalPages ? slateSteel() : duskSlate());
+            drawText(layer, "<", prevX, top + 2, 33, font(FontSize::Tiny, true),
+                     page > 0 ? textPrimary() : textDisabled(), LV_TEXT_ALIGN_CENTER);
+            drawText(layer, ">", nextX, top + 2, 33, font(FontSize::Tiny, true),
+                     page + 1U < totalPages ? textPrimary() : textDisabled(), LV_TEXT_ALIGN_CENTER);
+            FixedString<16> pg;
+            pg.format("%u/%u", static_cast<unsigned>(page + 1U), static_cast<unsigned>(totalPages));
+            drawText(layer, pg, lblX, top + 3, 54, font(FontSize::Tiny), textSecondary(), LV_TEXT_ALIGN_CENTER);
+            diagramHits_.push_back({{prevX, top, prevX + 32, top + kStrip - 1}, HitStatsPrev, 0, 0});
+            diagramHits_.push_back({{nextX, top, nextX + 32, top + kStrip - 1}, HitStatsNext, 0, 0});
+        }
         /* Real tabular statistics view: Item | Curr | Mean | Min | Max | StdDev | N */
         const int colW = std::max(100, (usableRight - 24) / 7);
         const char* headers[7] = {"Item", "Current", "Mean", "Min", "Max", "StdDev", "Count"};
@@ -546,9 +578,10 @@ void ScopeView::drawResultTable(lv_layer_t* layer)
                      textSecondary(), c == 0 ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_RIGHT);
         }
         drawLine(layer, 12, bodyTop + 19, usableRight - 12, bodyTop + 19, deepSlate(), 1);
-        const std::size_t maxRows = std::min<std::size_t>(configured.size(), 2);
+        const std::size_t startIdx = page * 2U;
+        const std::size_t maxRows = std::min<std::size_t>(configured.size() - startIdx, 2U);
         for(std::size_t row = 0; row < maxRows; ++row) {
-            const auto& r = configured[row];
+            const auto& r = configured[startIdx + row];
             const int ry = bodyTop + 21 + static_cast<int>(row) * 20;
             FixedString<31> itemLabel;
             if(r.source < kChannelCount) {

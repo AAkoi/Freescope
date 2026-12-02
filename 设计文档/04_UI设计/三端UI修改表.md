@@ -1,6 +1,6 @@
 # Freescope 三端 UI 问题审查与修改表
 
-**维护时间**：2026-12-01  
+**维护时间**：2026-12-02  
 **覆盖三端**：
 - **PC 端**：桌面模拟器 / PC 上位机（`simulator/`，LVGL 9.3 + SDL2）
 - **Zynq 本机端**：Zynq-7020 本机屏（`zynq/c4/`、`zynq/amp/cpu0/`，复用 `simulator/src/` 共享 `ScopeModel`/`ScopeView` 核 + RGB565 直写）
@@ -62,11 +62,11 @@
 | 编号 | 模块 | 问题描述与源码定位 | PC 端 | Zynq 本机端 | Web 端 | 修复方案 | 验收标准 |
 | --- | --- | --- | :---: | :---: | :---: | --- | --- |
 | **UI-007** | 导航栏 `Math` 图标折行 | `ui_icons_nav.cpp` 绘制 `f(x)` 宽度不足导致渲染成两行 `f(x` / `)`（已在截图复现） | 已验收 | 已验收（共享核+实机） | N/A | 加宽 `f(x)` 绘制盒宽至 `44 px`，确保单行居中 | 导航栏 `Math` 图标单行清晰无折行 |
-| **UI-008** | 数值块虚拟键盘直输 | 屏上虚拟键盘目前仅支持 `TileKind::Text`，不支持 `TileKind::Value`（`view_keyboard.cpp:202-206`；`view_dialog.cpp:239-252`），无法直接键入电压/时间数值 | 待修（下期迭代） | 待修（共享核） | N/A（原生 input） | 点击 `TileKind::Value` 的数值区域弹出数字+单位小键盘（`mV/V`、`ns/µs/ms/s`），支持直输并按档位/范围校验提交 | 触发电平、偏移、脉宽、延迟、光标等数值项均可直接键盘输入 |
+| **UI-008** | 数值块虚拟键盘直输 | 屏上虚拟键盘目前仅支持 `TileKind::Text`，不支持 `TileKind::Value`（`view_keyboard.cpp:202-206`；`view_dialog.cpp:239-252`），无法直接键入电压/时间数值 | 已验收 | 已验收（共享核+实机） | N/A（原生 input） | 点击任意 `TileKind::Value` 弹出紧凑 MXO5 数字+SI 单位小键盘（`540×264`：`0–9/./+/-`、`Bksp/Clear/Cancel/Enter` 与动态单位键 `V/mV/µV`、`s/ms/µs/ns`、`MHz/kHz/Hz`、`div`、`%`、`Apply`），提交后自动同步 `scaleIndex` / `zoomSecondsPerDivision` / 历史环索引并按范围校验 | 触发电平、档位、时基、偏移、脉宽、延迟、光标、历史帧等所有数值项均可一键直输且与滚轮/步进状态一致 |
 | **UI-009** | 状态头快捷跳转 | 状态头仅 `Info` 可点，点击 `Trigger` / `Horizontal` / `Acquisition` 区域无响应（`view_status.cpp:49-58`） | 已验收 | 已验收（共享核+实机） | 已验收（点击跳转对应区） | 为状态头 3 个业务格添加点击热区，一键打开并切换至对应菜单页 | 点击状态头 `Trigger` / `Horizontal` / `Acquisition` 直达对应设置页 |
 | **UI-010** | 通道卡快捷关闭与 `Ref` 键 | 信号栏通道卡右上角 `-` 符号无独立热区；点击 `Ref` 激活键错跳到 `Vertical` 页且无参考波形功能（`view_signalbar.cpp:52,164-175`） | 部分验收（`-`/M1卡关闭已修，`Ref` 待修） | 已验收（`-`/M1卡已修） | 已验收（`Ref` 含 `refMask` 快照） | 1. 通道卡与 `M1` 卡右上角 `-` 均绑定快速关闭（且修正 `M1` 卡为青绿色/拖拽幽灵为 `"M1"`）；<br>2. Web 端实现真实 `refMask` 参考波形冻结叠加 | 点击通道卡/M1 `-` 可关闭对应通道；Web `Ref` 冻结显示无串槽 |
 | **UI-011** | 条件禁用控件状态 | `Acquisition -> Average count` 在非 Average 模式下仍可点；`Trigger -> Pulse condition / Pulse width` 在 Edge 模式下仍可点；`Settings` 同时存在 `Brightness` 和 `Backlight` 重复项（`scope_dialog.cpp:197-218,259-280`） | 部分验收（全条件禁用已修，Settings 精简待修） | 已验收（条件禁用已修） | N/A | 已动态置灰 `Average count`、`Pulse condition/width`、`Zoom window/timebase`、`Cursor Y1/Y2/Track source`、`Math Source B`；后续精简 `Settings` | 非对应模式下无关参数灰显不可误调 |
-| **UI-012** | 对话框/导航栏/工具栏假控件 | 对话框顶栏滑动条与 `?` Help（`view_dialog.cpp:63-65`）、导航栏 `Search` 与 `Power`（`view_nav.cpp:42,70`）、工具栏 `Annotate` 与齿轮下 `Chevron`（`view_toolbar.cpp:22,97`）均无交互 | 待修（下期迭代） | 待修（共享核） | 已清理 | 已规划项接入真实逻辑（对话框顶栏滑块调节对话框透明度、Help 弹简明说明、Search 过滤菜单项）；暂不实现项显式置灰或移除，消除“点不动”的假按钮 | 界面上不存在看似可点却毫无反馈的死控件 |
+| **UI-012** | 对话框/导航栏/工具栏假控件 | 对话框顶栏滑动条与 `?` Help（`view_dialog.cpp:63-65`）、导航栏 `Search` 与 `Power`（`view_nav.cpp:42,70`）、工具栏 `Annotate` 与齿轮下 `Chevron`（`view_toolbar.cpp:22,97`）均无交互 | 已验收 | 已验收（共享核+实机） | 已清理 | 1. 工具栏死 `Annotate` 替换为 **`AutoSet`**，齿轮下死 `Chevron` 替换为 **`Single`**（武装态蓝亮）；<br>2. 对话框顶栏滑块实时调节全浮层透明度（`65%–100%` 含标签条/侧栏/瓦片），`?` 弹出当前页上下文帮助 Toast；<br>3. 导航栏 `Search` 弹出菜单页跳转检索键盘，`Power` 绑定待机/恢复并提示 Toast | 界面所有可见控件均有真实操作与即时反馈，零死控件 |
 | **UI-013** | AMP CPU0 命令接线错误 | `zynq/amp/cpu0/amp_cpu0_main.cpp:93-96` 将 `TRIG:SOUR` 错映为 `SelectChannel`，且未处理 `UI:MEAS`/`UI:ZOOM`/`UI:CURSOR`/`UI:ARR` | N/A | 已验收（实机全项PASS） | 已验收（实机全项PASS） | 补齐 `setTriggerSource()`、`CHx:COUP/INV/PROBE`、探头倍率联动 `SCALE/OFFSET`、真实 Q16 时基切片、全套 `UI:*` 命令、`TRIG:EDGE BOTH`、`ACQ:MODE SINGLE→RUN` 恢复 Auto 模式及 `WAVES:BENCH` 实机基准 | Web/TCP 全套指令与状态回显 100% 一致，实机验证全 PASS |
 | **UI-014** | Web 端双版本割裂与 Bug | `zynq/net/web/index.html` 与 `zynq/amp/web/index.html` 样式、配色（`#F4D834` vs `#FFEB00`）、网格（8 格 vs 10 格）及功能分裂；`amp` 页 `applyState` 索引错位（`bottom.children[0]` 是 `.actions`）、波形硬编码缩放、Run/Stop 按钮不会切换 | N/A | N/A | 已验收（11.6 KiB gzip 实机浏览器 0 错） | 对齐两套 Web 端 MXO5 配色；`amp/web/index.html` 升级为完整 MXO5 操控台：每通道 V/div+Offset+Coupling+Probe+Inv（带 `activeElement` 焦点守卫）、真实 `trigSrc` `T` 标尺、精确游标热区、真实伏特/秒 CSV、Volts Math、Hann 256pt RMS FFT、Zoom 5× 放大窗与 STOP 暂停统计+Reset | 实机浏览器 `1440×900` 全功能零报错通过，gzip 体积 `11,677 B < 16 KiB` |
 
@@ -99,7 +99,10 @@
 | **ERG-001** | 通道卡选中 vs 弹窗冲突 | `view_signalbar.cpp:153-159` 单击未选中通道卡直接弹出右侧大菜单挡住半屏波形，违背示波器“单击切换活动通道、再点打开该通道菜单”的操作习惯 | 已验收 | 已验收（共享核+实机） | 已验收（amp 页一致） | 单击未选中通道卡仅切换选中通道（若 Vertical 菜单已开则切换该通道 Tab）；再次单击已选中通道卡才弹出 Vertical 菜单 | 切换 C1/C2/C3 焦点不再强弹大菜单遮挡波形 |
 | **ERG-002** | 旋钮/滚轮目标不可见 | 菜单打开时滚轮调节 `activeTile_`，但对话框未高亮标识当前激活 tile，用户盲滚易误改参数 | 已验收 | 已验收（共享核+实机） | N/A | 在 `view_dialog.cpp` 为 `model_.activeTile()` 绘制蓝色左边框焦点条 | 打开对话框后一眼可见当前旋钮/滚轮绑定参数 |
 | **ERG-003** | ESC 快捷关闭弹层 | 按 `ESC` 仅关闭虚拟键盘，无法依次关闭已展开的下拉框或设置菜单 | 已验收 | 已验收（共享核+实机） | 已验收（amp 页支持） | 在 `view_interact.cpp` 按 `ESC` 遵循“虚拟键盘 → 下拉框 → 通知浮层 → 菜单”层级关闭 | 键盘操作流自然顺手 |
-| **ERG-004** | 数值有效数字抖动 | `scope_format.cpp:10-29` 电压默认 6 位有效数字（如 `282.843 mV`）且缺 `µV` 档，实测噪声下末位剧烈跳动难以读数 | 待修（下期迭代） | 待修（共享核） | 已稳定（3 位小数） | 评估与现有单测兼容性后，在结果表/实时测量场景统一采用 3–4 位工程有效数字并补齐 `µV` 档 | 实测读数稳定易读（保留 `model_tests` 兼容） |
+| **ERG-004** | 数值有效数字抖动 | `scope_format.cpp:10-29` 电压默认 6 位有效数字（如 `282.843 mV`）且缺 `µV` 档，实测噪声下末位剧烈跳动难以读数 | 已验收 | 已验收（共享核+实机） | 已稳定（3 位小数） | 在 `view_diagrams.cpp` 的结果表测量渲染统一采用 4 位工程有效数字（`%.4g`）并自动切换 `µV/mV/V` 与 `ns/µs/ms/s` 档位（同时完整兼容现有 `model_tests` 格式化断言） | 实测读数稳定易读，无末位抖动 |
+| **ERG-005** | 屏幕直拖 `T` 触发标与 `Y1/Y2` 光标 | 仅支持 `X1/X2` 竖光标拖拽，无法直接拖右边缘 `T` 触发电平标或 `Y1/Y2` 水平光标 | 已验收 | 已验收（共享核+实机） | 已验收（amp 页支持） | 在 `view_interact.cpp` 支持直拖右边缘 `T` 标（拖拽期间在 `view_traces.cpp` 自动显示青色水平虚线参考）及活动游标窗格内 `Y1/Y2` 水平光标直拖（与探头倍率/反相一致） | 无需打开菜单即可直接在波形区拖拽触发电平与水平游标 |
+| **ERG-006** | `Statistics` 多于 2 行分页浏览 | 底部结果表仅能容纳 2 行统计项，添加 3–8 项测量时后续统计行不可见 | 已验收 | 已验收（共享核+实机） | N/A（滚动表格） | 在 `view_diagrams.cpp` 与 `view_interact.cpp` 的 `Statistics` 页签条新增 `< 1/N >` 分页按钮，自动按总条目计算页数并即时切换 | 3–8 项测量的完整统计信息均可翻页查看 |
+| **ERG-007** | 慢扫描时基扩展与 PC 快捷键 | 原 18 档时基最慢仅 `10 ms/div`（无法观测 50 Hz 交流/低速串口），PC 缺少常用单键热键 | 已验收 | 已验收（实机 50/500 ms/div PASS） | 已验收（23 档 + `s` 单位刻度） | 三端与设置序列化统一扩展至 **23 档**（`20 ns/div .. 500 ms/div`），Web `fmtT()` 补齐 `s` 级刻度；PC 新增 `Space`（Run/Stop）、`A`（AutoSet）、`S`（Single）、`M`（Measure）、`Z`（Zoom）、`C`（Cursor）、`1–4`（选通道）、`←/→`（时基）、`↑/↓`（垂直档位） | 三端 23 档时基同步一致，实机 `TIM:SCALE 500000000` PASS，桌面快捷键响应顺手 |
 
 ---
 
@@ -110,3 +113,5 @@
 | 2026-12-01 | UI-001 ~ UI-017 | 完成 PC 端、Zynq 本机端、Web 端三端源码审查与截图复现，建立三端 UI 修改基线表 | 已建档 |
 | 2026-12-01 | UI-001~005, UI-007, UI-009~011, UI-017, ALG-001~003, ERG-001~003 | 在 `simulator/` 共享核落地真下拉弹层、测量单条删除/一键清空、真实采样测量引擎与联机实时刷新、真 Measure/Statistics 分页结果表、Cursor 防重叠、Math 波形/Y 光标/FFT DC 与 Span 修正及多项操作习惯优化 | PC 端已验收 |
 | 2026-12-02 | UI-001~007, UI-009~011, UI-013~015, UI-017, ALG-001~003, ERG-001~003 | 引入**实际示波器用户审核智能体**完成 3 轮迭代复审（Round 1 发现 7 项 P0 → Round 2 检出 3 项残留 P0 → Round 3 正式签发 `READY FOR RELEASE`）：补全三端配色统一、10X 探头触发/对话框/M1 一致性、4096 点多边沿精密测量（32 ns PWM 误差 `0.004%`）、FFT Nyquist RMS、Zynq 原生 6 类浮层裁剪（`UI-006`）、`UI:MEAS OFF` 防误删游标、AMP Web 完整 MXO5 操控台（`11,677 B` gzip）及 Zynq-7020 Q16 + L1 列主序位平面 `waves/s` 优化（四窗格 `109 FPS` / 3窗格+菜单 `313 FPS` / 60 Hz 多波叠加 `97,380 waves/s`），并完成 Zynq-7020 实机、实机浏览器 `1440×900` 与物理 DDR 帧缓冲三端一致核验 | 三端 P0 全验收 |
+| 2026-12-02 | UI-016 | Phase A：完成工作区清理、PC 上位机联机框架（`Sim/Mock/TCP/USB3` + `.fsw` 录波 + MXO5 `Host Connection` 浮层）及 Zynq-7020 实机三端同步联调（CPU0 `144–150 FPS` + 60 FPS Web + 60 FPS PC TCP） | 三端联调已验收 |
+| 2026-12-02 | UI-008, UI-012, ERG-004~007 | Phase B（P1 人机工程专项）：落地 MXO5 数字+SI 单位小键盘、清除工具栏/对话框/导航栏全部死控件（`AutoSet`/`Single`/透明度滑块/`?` 帮助 Toast/`Search`/`Standby`）、屏上直拖 `T` 触发标（含青色虚线参考）与 `Y1/Y2` 游标、`Statistics < 1/N >` 分页、4 位工程有效数字（`µV/mV/V` & `ns/µs/ms/s`）、三端 23 档时基（`20 ns/div .. 500 ms/div`）及 PC 快捷键；经 2 轮实用户 UX 审核签发 `READY FOR RELEASE` 并完成 Zynq-7020 实机验证（四窗格 `102–105.5 FPS`、`500 ms/div` PASS、`0 allocs/0 hw_err`、Web gzip `11,742 B`） | Phase B 全验收 |

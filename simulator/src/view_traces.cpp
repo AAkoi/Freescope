@@ -173,7 +173,7 @@ void ScopeView::drawMarkers(lv_layer_t* layer, const lv_area_t& a, std::uint32_t
         const int y = std::clamp(
             divisionToY(a, model_.displayDivisions(source, model_.triggerLevelVolts())),
             static_cast<int>(a.y1 + 12), static_cast<int>(a.y2 - 12));
-        if(model_.menuOpen() && model_.page() == MenuPage::Trigger) {
+        if((model_.menuOpen() && model_.page() == MenuPage::Trigger) || drag_ == DragTriggerLevel) {
             drawLine(layer, a.x1, y, a.x2, y, triggerCyan(), 1, LV_OPA_COVER, 8, 6);
         }
         drawFlag(layer, a.x2 - 12, y, false, "T", triggerCyan());

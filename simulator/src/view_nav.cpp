@@ -40,8 +40,10 @@ void ScopeView::drawNav(lv_layer_t* layer)
     fillRect(layer, o.x1, o.y1, o.x1, o.y2, wellSlate());
 
     fillRect(layer, o.x1 + 14, o.y1 + 12, o.x2 - 14, o.y1 + 12 + kSearchH - 1, hex(0x212A31));
-    drawText(layer, "Search", o.x1 + 26, o.y1 + 18, 110, font(FontSize::Small), textDisabled());
-    drawIcon(layer, Icon::Search, o.x2 - 36, o.y1 + 12 + kSearchH / 2, textSecondary(), 0.6);
+    strokeRect(layer, o.x1 + 14, o.y1 + 12, o.x2 - 14, o.y1 + 12 + kSearchH - 1, seam(), 1);
+    drawText(layer, "Search", o.x1 + 26, o.y1 + 18, 110, font(FontSize::Small), textSecondary());
+    drawIcon(layer, Icon::Search, o.x2 - 36, o.y1 + 12 + kSearchH / 2, textPrimary(), 0.6);
+    navHits_.push_back({{o.x1 + 14, o.y1 + 12, o.x2 - 14, o.y1 + 12 + kSearchH - 1}, 3, -3, 0});
 
     const auto& items = model_.navItems();
     int y = o.y1 + 12 + kSearchH + 12;
@@ -67,21 +69,33 @@ void ScopeView::drawNav(lv_layer_t* layer)
     drawIcon(layer, Icon::Keyboard, o.x1 + half / 2, bottom + 28, keyboardInk, 0.7);
     drawText(layer, "Keyboard", o.x1, bottom + 50, half, font(FontSize::Tiny), textPrimary(), LV_TEXT_ALIGN_CENTER);
     navHits_.push_back({{o.x1, bottom + 6, o.x1 + half - 1, bottom + 76}, 2, -2, 0});
-    drawIcon(layer, Icon::Power, o.x1 + half + half / 2, bottom + 28, textSecondary(), 0.7);
-    drawText(layer, "Power", o.x1 + half, bottom + 50, half, font(FontSize::Tiny), textPrimary(), LV_TEXT_ALIGN_CENTER);
+    const bool standby = !model_.isRunning();
+    if(standby) fillRect(layer, o.x1 + half + 1, bottom + 6, o.x2 - 1, bottom + 76, slateSteel());
+    drawIcon(layer, Icon::Power, o.x1 + half + half / 2, bottom + 28, standby ? stopRed() : textSecondary(), 0.7);
+    drawText(layer, "Standby", o.x1 + half, bottom + 50, half, font(FontSize::Tiny), textPrimary(), LV_TEXT_ALIGN_CENTER);
+    navHits_.push_back({{o.x1 + half, bottom + 6, o.x2, bottom + 76}, 4, -4, 0});
 }
 
 void ScopeView::onNavInput(lv_event_code_t code, const lv_point_t& p)
 {
     HitRegion* hit = hitAt(navHits_, p);
     if(code == LV_EVENT_PRESSED) {
-        pressedNav_ = hit != nullptr ? (hit->kind == 2 ? -2 : hit->a) : -1;
+        pressedNav_ = hit != nullptr ? (hit->kind >= 2 ? hit->a : hit->a) : -1;
     }
     else if(code == LV_EVENT_RELEASED) {
         const int pressed = pressedNav_;
         pressedNav_ = -1;
         if(hit != nullptr && hit->kind == 2 && pressed == -2) {
             toggleKeyboard();
+        }
+        else if(hit != nullptr && hit->kind == 3 && pressed == -3) {
+            openNavSearchKeyboard();
+        }
+        else if(hit != nullptr && hit->kind == 4 && pressed == -4) {
+            const bool wasRunning = model_.isRunning();
+            model_.dispatch(UiAction::RunStop);
+            model_.showInfoToast(wasRunning ? "Standby: Acquisition paused" : "Acquisition resumed");
+            lv_obj_invalidate(diagram_);
         }
         else if(hit != nullptr && hit->kind == 1 && hit->a == pressed && hit->b >= 0) {
             model_.dispatch(UiAction::SelectPage, hit->b);

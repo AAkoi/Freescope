@@ -1185,6 +1185,40 @@ void testUiAuditRegressions()
     assert(live.ingestExternalCapture(ext));
     assert(live.revision() == revBefore);
     assert(live.dialog().tiles[4].value == "400 mV");
+
+    /* 7. Phase B ergonomics: extended timebase (up to 500 ms/div), Y-cursor setter, numeric keypad API. */
+    assert(live.setTimebaseSecondsPerDivision(500e-3));
+    assert(std::abs(live.secondsPerDivision() - 500e-3) < 1e-9);
+    assert(live.setTimebaseSecondsPerDivision(1e-6));
+    live.setCursorYVolts(0, 0.35);
+    assert(std::abs(live.cursorYVolts(0) - 0.35) < 1e-9);
+    open(live, MenuPage::Trigger);
+    const int lvlIdx = tileIndex(live, "Level");
+    assert(live.tileUnitKind(lvlIdx) == ValueUnitKind::Voltage);
+    assert(live.setTileNumericValue(lvlIdx, 0.42));
+    assert(std::abs(live.triggerLevelVolts() - 0.42) < 1e-9);
+    open(live, MenuPage::Horizontal);
+    const int tbIdx = tileIndex(live, "Timebase");
+    assert(live.tileUnitKind(tbIdx) == ValueUnitKind::Time);
+    assert(live.setTileNumericValue(tbIdx, 20e-3));
+    assert(std::abs(live.secondsPerDivision() - 20e-3) < 1e-9);
+    toolbar(live, ToolbarCommand::Zoom);
+    open(live, MenuPage::Horizontal);
+    const int zwIdx = tileIndex(live, "Zoom window");
+    assert(live.setTileNumericValue(zwIdx, 10.0)); /* 10% of 20 ms/div = 2 ms/div */
+    assert(std::abs(live.zoomSecondsPerDivision() - 2e-3) < 1e-9);
+    assert(live.setTileNumericValue(tbIdx, 100e-3)); /* 10% of 100 ms/div = 10 ms/div */
+    assert(std::abs(live.zoomSecondsPerDivision() - 10e-3) < 1e-9);
+    toolbar(live, ToolbarCommand::Zoom);
+    /* Keypad Scale must also update scaleIndex so subsequent stepChannelScale steps from new value. */
+    open(live, MenuPage::Vertical);
+    const int scaleIdx = tileIndex(live, "Vertical scale");
+    assert(live.setTileNumericValue(scaleIdx, 2.0));
+    assert(std::abs(live.selectedChannel().voltsPerDivision - 2.0) < 1e-9);
+    live.stepChannelScale(1);
+    assert(std::abs(live.selectedChannel().voltsPerDivision - 5.0) < 1e-9);
+    live.showInfoToast("Help toast test");
+    assert(live.toastState().visible);
 }
 
 } // namespace

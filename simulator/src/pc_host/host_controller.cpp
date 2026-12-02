@@ -7,9 +7,11 @@
 namespace freescope::pc_host {
 namespace {
 
-constexpr std::array<double, 12> kModelTimebases{
+constexpr std::array<double, kTimebaseCount> kModelTimebases{
     20e-9, 50e-9, 100e-9, 200e-9, 500e-9, 1e-6,
     2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 100e-6,
+    200e-6, 500e-6, 1e-3, 2e-3, 5e-3, 10e-3,
+    20e-3, 50e-3, 100e-3, 200e-3, 500e-3,
 };
 constexpr std::array<double, 9> kModelVoltsPerDiv{
     0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0,
@@ -345,7 +347,7 @@ void HostController::syncModelChangesToDevice(const ScopeModel& model)
 
     if(!nearlyEqual(cur.secondsPerDivision, lastSynced_.secondsPerDivision)) {
         const long nsDiv = std::clamp(
-            static_cast<long>(std::lround(cur.secondsPerDivision * 1e9)), 20L, 1000000L);
+            static_cast<long>(std::lround(cur.secondsPerDivision * 1e9)), 20L, 500000000L);
         transport_->enqueueCommand("TIM:SCALE " + std::to_string(nsDiv));
     }
 

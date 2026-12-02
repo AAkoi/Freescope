@@ -14,7 +14,9 @@ constexpr std::size_t kChannelCount = 4;
 constexpr std::size_t kTraceCount = kChannelCount + 1;
 constexpr std::size_t kFftSize = 1024;
 constexpr std::size_t kFftMagnitudeBinCount = kFftSize / 2 + 1;
-constexpr std::size_t kTimebaseCount = 12;
+constexpr std::size_t kTimebaseCount = 23;
+
+enum class ValueUnitKind { None, Voltage, Time, Divisions, Frequency, Percent, Integer };
 
 enum class CaptureMode { Auto, Normal, Single };
 enum class MenuPage { Vertical, Horizontal, Trigger, Acquisition, Measurement, Cursor,
@@ -218,11 +220,17 @@ public:
     void dropChannel(std::size_t ch, std::size_t targetDiagram, DropZone zone);
     void setChannelOffsetDivisions(std::size_t ch, double divisions);
     void setCursorFraction(int which, double fraction);
+    void setCursorYVolts(int which, double volts);
     void setZoomWindow(double centerFraction, double widthFraction);
     void knobTurn(int steps);
     void setTriggerLevelVolts(double volts);
     void setHorizontalPositionDivisions(double divisions);
     void setTileText(int index, std::string_view value);
+    ValueUnitKind tileUnitKind(int index) const;
+    bool setTileNumericValue(int index, double siValue);
+    void showInfoToast(std::string_view text);
+    void stepChannelScale(int steps);
+    void stepTimebasePublic(int steps);
     void setDisplayIntensity(bool grid, int percentage);
     void markNotificationsRead();
     void clearNotifications();

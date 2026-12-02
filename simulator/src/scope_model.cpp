@@ -22,9 +22,11 @@ double probeRatioScale(int index)
 constexpr std::array<double, 9> kVoltsPerDivision{
     0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0,
 };
-constexpr std::array<double, 12> kSecondsPerDivision{
+constexpr std::array<double, kTimebaseCount> kSecondsPerDivision{
     20e-9, 50e-9, 100e-9, 200e-9, 500e-9, 1e-6,
     2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 100e-6,
+    200e-6, 500e-6, 1e-3, 2e-3, 5e-3, 10e-3,
+    20e-3, 50e-3, 100e-3, 200e-3, 500e-3,
 };
 constexpr std::array<double, 7> kSimulationSpectrumSpansHz{
     100e3, 200e3, 500e3, 1e6, 2e6, 5e6, 10e6,
@@ -1677,6 +1679,43 @@ void ScopeModel::setCursorFraction(int which, double fraction)
         settings_.cursorX[which] = std::clamp(fraction, 0.02, 0.98);
         commit(std::move(previous));
     }
+}
+
+void ScopeModel::setCursorYVolts(int which, double volts)
+{
+    if((which == 0 || which == 1) && std::isfinite(volts)) {
+        auto previous = settings_;
+        const auto& ch = channels()[selectedChannel_];
+        const double probe = probeRatioScale(ch.probeRatioIndex);
+        const double limit = std::max(2.0 * probe, ch.voltsPerDivision * probe * 5.0);
+        settings_.cursorY[static_cast<std::size_t>(which)] = std::clamp(volts, -limit, limit);
+        commit(std::move(previous));
+    }
+}
+
+void ScopeModel::showInfoToast(std::string_view text)
+{
+    if(text.empty()) return;
+    toastState_.text = text;
+    toastState_.visible = true;
+    toastState_.remainingSeconds = 3.2;
+    markRevisionChanged();
+}
+
+void ScopeModel::stepChannelScale(int steps)
+{
+    if(steps == 0) return;
+    auto previous = settings_;
+    stepScale(steps);
+    commit(std::move(previous));
+}
+
+void ScopeModel::stepTimebasePublic(int steps)
+{
+    if(steps == 0) return;
+    auto previous = settings_;
+    stepTimebase(steps);
+    commit(std::move(previous));
 }
 
 void ScopeModel::setZoomWindow(double centerFraction, double widthFraction)

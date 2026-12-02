@@ -26,7 +26,8 @@ enum DiagramHitKind { HitDiagramSelect = 1, HitDiagramClose = 2, HitDiagramAdd =
                       HitHostToggle = 20, HitHostRecord = 21,
                       HitHostPanel = 22, HitHostPanelClose = 23, HitHostMode = 24,
                       HitHostIpEdit = 25, HitHostIpPreset = 26,
-                      HitHostReconnect = 27, HitHostFallbackSim = 28 };
+                      HitHostReconnect = 27, HitHostFallbackSim = 28,
+                      HitStatsPrev = 30, HitStatsNext = 31 };
 
 enum class HostUiEvent {
     ToggleLiveMode,
@@ -88,7 +89,8 @@ public:
 
 private:
     enum DragKind { DragNone, DragSplitX, DragSplitY, DragPan, DragChannelCard,
-                    DragZoomCenter, DragZoomLeft, DragZoomRight, DragZoomPane, DragCursor };
+                    DragZoomCenter, DragZoomLeft, DragZoomRight, DragZoomPane,
+                    DragCursor, DragCursorY, DragTriggerLevel };
 
     /* widgets, created in scope_view.cpp */
     lv_obj_t* createSurface(int x, int y, int w, int h, lv_event_cb_t draw, lv_event_cb_t input);
@@ -145,7 +147,9 @@ private:
     void onKeyboardInput(lv_event_code_t code, const lv_point_t& point, std::uint32_t key);
     void toggleKeyboard();
     void openKeyboard(int tileIndex);
+    void openNumericKeypad(int tileIndex);
     void openHostIpKeyboard();
+    void openNavSearchKeyboard();
     void closeKeyboard(bool commit);
     void appendKeyboardText(char value);
 
@@ -187,9 +191,14 @@ private:
     bool wasDragging_ = false;
     bool directWaveformMode_ = false;
     bool statisticsTab_ = false;
+    int statsPage_ = 0;
+    lv_opa_t dialogOpacity_ = LV_OPA_COVER;
+    bool dialogOpacityDrag_ = false;
     bool infoOpen_ = false;
     bool hostPanelOpen_ = false;
     bool keyboardOpen_ = false;
+    bool keyboardNumericMode_ = false;
+    ValueUnitKind keyboardUnitKind_ = ValueUnitKind::None;
     bool keyboardCaps_ = false;
     int keyboardTileIndex_ = -1;
     int lastTextTapTile_ = -1;
