@@ -36,21 +36,7 @@ WindowCoefficients coefficients(SpectrumWindow window)
     return {{{1.0}}, 1, 1};
 }
 
-double windowValue(const WindowCoefficients& c, double angle)
-{
-    if(c.count == 1) return c.a[0];
-    const double cosine = std::cos(angle);
-    double previous = 1.0;
-    double current = cosine;
-    double weight = c.a[0];
-    for(int k = 1; k < c.count; ++k) {
-        weight += c.a[static_cast<std::size_t>(k)] * current;
-        const double next = 2.0 * cosine * current - previous;
-        previous = current;
-        current = next;
-    }
-    return weight;
-}
+
 
 template<class T>
 bool transform(Span<T> re, Span<T> im)
@@ -102,29 +88,97 @@ SpectrumView compute(Span<const std::int16_t> samples, VoltScale scale, double r
 {
     const auto n = samples.size;
     if(!validSize(n) || !samples.data || !(rate > 0.0) || !std::isfinite(rate) ||
-       !std::isfinite(scale.voltsPerCode) || !std::isfinite(scale.offsetVolts) ||
+       !(scale.voltsPerCode > 0.0) || !std::isfinite(scale.voltsPerCode) || !std::isfinite(scale.offsetVolts) ||
        re.size < n || im.size < n || bins.size < n / 2 + 1 || !re.data || !im.data || !bins.data ||
        re.data == im.data) return {};
+    const double loV = scale.fromQ88(-32768.0);
+    const double hiV = scale.fromQ88(32767.0);
+    if(!std::isfinite(loV) || !std::isfinite(hiV) || !std::isfinite(hiV - loV) ||
+       !std::isfinite(loV * loV) || !std::isfinite(hiV * hiV)) return {};
     const double size = static_cast<double>(n);
     const auto c = coefficients(window);
     std::int32_t sum = 0;
     for(auto q : samples) sum += q;
     const double mean = static_cast<double>(sum) / size;
     const double voltsPerQ88 = scale.voltsPerCode / kQ88One;
-    for(std::size_t i = 0; i < n; ++i) {
-        const double weight = windowValue(c, kTwoPi * static_cast<double>(i) / size);
-        re[i] = static_cast<T>(weight * (samples[i] - mean) * voltsPerQ88);
-        im[i] = T{};
+
+    // Packed real-input FFT: pack even/odd samples into a length-N/2 complex sequence
+    // z[k] = x[2k] + j * x[2k + 1], run an N/2-point FFT (~2x faster), then unpack
+    // positive frequencies X[0..N/2].
+    const std::size_t half = n / 2;
+    const double angleStep = kTwoPi / size;
+    const double cosStep = std::cos(angleStep);
+    const double sinStep = std::sin(angleStep);
+    double cw = 1.0;
+    double sw = 0.0;
+    for(std::size_t k = 0; k < half; ++k) {
+        // Compute window at 2k using current cosine cw, then advance by 1 step for 2k+1.
+        auto evalWin = [&](double cosVal) {
+            if(c.count == 1) return c.a[0];
+            double prev = 1.0;
+            double curr = cosVal;
+            double w = c.a[0];
+            for(int t = 1; t < c.count; ++t) {
+                w += c.a[static_cast<std::size_t>(t)] * curr;
+                const double nxt = 2.0 * cosVal * curr - prev;
+                prev = curr;
+                curr = nxt;
+            }
+            return w;
+        };
+        const double wEven = evalWin(cw);
+        const double cw1 = cw * cosStep - sw * sinStep;
+        const double sw1 = sw * cosStep + cw * sinStep;
+        const double wOdd = evalWin(cw1);
+        cw = cw1 * cosStep - sw1 * sinStep;
+        sw = sw1 * cosStep + cw1 * sinStep;
+
+        re[k] = static_cast<T>(wEven * (static_cast<double>(samples[2 * k]) - mean) * voltsPerQ88);
+        im[k] = static_cast<T>(wOdd * (static_cast<double>(samples[2 * k + 1]) - mean) * voltsPerQ88);
     }
-    if(!transform<T>({re.data, n}, {im.data, n})) return {};
-    bins[0] = static_cast<float>(std::fabs(scale.fromQ88(mean)));
-    for(std::size_t i = 1; i <= n / 2; ++i) {
-        const double r = static_cast<double>(re[i]);
-        const double q = static_cast<double>(im[i]);
-        const double oneSided = i == n / 2 ? 1.0 : kSqrtTwo;
-        bins[i] = static_cast<float>(oneSided * std::sqrt(r * r + q * q) / (c.a[0] * size));
+    if(!transform<T>({re.data, half}, {im.data, half})) return {};
+
+    const double invNorm = 1.0 / (c.a[0] * size);
+    const double dcV = std::fabs(scale.fromQ88(mean));
+    bins[0] = static_cast<float>(dcV);
+    // Nyquist bin X[N/2] = Re(Z[0]) - Im(Z[0])
+    bins[half] = static_cast<float>(std::fabs(static_cast<double>(re[0]) - static_cast<double>(im[0])) * invNorm);
+
+    // Unpack X[k] and X[half - k] for k = 1 .. half/2 using W_N^k = cos(-2*pi*k/N) + j*sin(-2*pi*k/N)
+    const double twDc = std::cos(-angleStep);
+    const double twDs = std::sin(-angleStep);
+    double wr = twDc;
+    double wi = twDs;
+    const double acScale = kSqrtTwo * invNorm;
+    const std::size_t quarter = half / 2;
+    for(std::size_t k = 1; k <= quarter; ++k) {
+        const std::size_t m = half - k;
+        const double zkr = static_cast<double>(re[k]);
+        const double zki = static_cast<double>(im[k]);
+        const double zmr = static_cast<double>(re[m]);
+        const double zmi = static_cast<double>(im[m]);
+        const double er = 0.5 * (zkr + zmr);
+        const double ei = 0.5 * (zki - zmi);
+        const double orr = 0.5 * (zki + zmi);
+        const double ori = 0.5 * (zmr - zkr);
+        const double tr = wr * orr - wi * ori;
+        const double ti = wr * ori + wi * orr;
+        const double xkr = er + tr;
+        const double xki = ei + ti;
+        bins[k] = static_cast<float>(std::hypot(xkr, xki) * acScale);
+        if(m != k) {
+            const double xmr = er - tr;
+            const double xmi = ti - ei;
+            bins[m] = static_cast<float>(std::hypot(xmr, xmi) * acScale);
+        }
+        const double nextWr = twDc * wr - twDs * wi;
+        wi = twDs * wr + twDc * wi;
+        wr = nextWr;
     }
-    return {{bins.data, n / 2 + 1}, n, rate / size, describeWindow(window, n), window};
+    for(std::size_t i = 0; i <= half; ++i) {
+        if(!std::isfinite(bins[i])) return {};
+    }
+    return {{bins.data, half + 1}, n, rate / size, describeWindow(window, n), window};
 }
 
 bool validSpectrum(SpectrumView s)
@@ -249,11 +303,14 @@ SpectralMetrics spectralMetrics(SpectrumView s, unsigned highestHarmonic)
 {
     SpectralMetrics metrics;
     if(!validSpectrum(s)) return metrics;
-    // Ignore DC and its window lobe when selecting the fundamental.
+    // Check all AC bins first: if the dominant AC tone falls inside the DC window lobe
+    // (bin < mainLobeHalfWidth), report invalid instead of misidentifying a harmonic/noise bin.
     const auto width = static_cast<std::size_t>(s.window.mainLobeHalfWidth);
     if(width >= s.bins.size) return metrics;
-    const auto peak = static_cast<std::size_t>(
-        std::max_element(s.bins.begin() + width, s.bins.end()) - s.bins.begin());
+    const auto rawPeak = static_cast<std::size_t>(
+        std::max_element(s.bins.begin() + 1, s.bins.end()) - s.bins.begin());
+    if(rawPeak < width) return metrics;
+    const auto peak = rawPeak;
     metrics.fundamental = peakAt(s, peak);
     if(!metrics.fundamental.valid) return metrics;
     const auto fundamental = metrics.fundamental;

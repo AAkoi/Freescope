@@ -105,6 +105,13 @@ struct MeasurementValues {
     double meanVolts;
 };
 
+struct StateLevelsSummary {
+    double topVolts = 0.0;
+    double baseVolts = 0.0;
+    bool bimodal = false;
+    bool valid = false;
+};
+
 /* Borrowed full-rate capture data. The samples use the simulator's Q8.8 ADC-code
    format and remain owned by the acquisition ring until the next ingest call. */
 struct ExternalCaptureChannelView {
@@ -255,6 +262,8 @@ public:
     bool loadSettings(const std::uint8_t* buffer, std::size_t size);
     bool ingestExternalCapture(const ExternalCaptureView& capture);
     void clearExternalCapture();
+    MeasurementValues rawMeasurements(std::size_t ch) const;
+    StateLevelsSummary stateLevels(std::size_t ch) const;
 
 private:
     enum class AnalysisKind { Measurement, Cursors, Spectrum, DiagramSet, Math, ConfiguredMeasurement };
@@ -386,6 +395,7 @@ private:
     std::uint32_t fixedSecondsOfDay_ = 0;
     std::uint32_t persistenceGeneration_ = 0;
     ExternalCaptureView externalCapture_{};
+    std::array<double, kChannelCount> externalCaptureMeanVolts_{};
     bool externalCaptureActive_ = false;
     int section_ = 0;
     int activeTile_ = 0;

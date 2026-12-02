@@ -2,6 +2,7 @@
 build*/
 **/build*/
 tmp/
+dsp/tests/golden/golden_vectors.json
 tools/stitch-skills/
 G:/
 **/G:/

@@ -377,7 +377,9 @@ double ScopeModel::sampleAnalogVoltage(std::size_t ch, double t) const
         const double firstCode = capture.samples[first];
         const double nextCode = first + 1 < capture.sampleCount ? capture.samples[first + 1] : firstCode;
         const double code = firstCode + (nextCode - firstCode) * fraction;
-        return (code * (capture.voltsPerCode / 256.0) + capture.offsetVolts) * probe;
+        const double rawVolts = code * (capture.voltsPerCode / 256.0) + capture.offsetVolts;
+        const double acShift = channel.coupling == Coupling::AC ? externalCaptureMeanVolts_[ch] : 0.0;
+        return (rawVolts - acShift) * probe;
     }
     const auto& trace = currentTrace();
     const auto coupling = trace.coupling[ch];
@@ -651,177 +653,340 @@ void ScopeModel::toggleRunning()
 
 namespace {
 
+static_assert(sizeof(ScopeModel) < 64U * 1024U, "ScopeModel must remain under 64 KiB");
+
 struct ComputedWaveformMetrics {
     double frequencyHz = 0.0;
     double periodSeconds = 0.0;
     double peakToPeakVolts = 0.0;
     double maxVolts = 0.0;
     double minVolts = 0.0;
+    double vTopVolts = 0.0;
+    double vBaseVolts = 0.0;
+    bool bimodal = false;
+    bool valid = false;
     double amplitudeVolts = 0.0;
     double rmsVolts = 0.0;
     double meanVolts = 0.0;
+    double rawRmsVolts = 0.0;
+    double rawMeanVolts = 0.0;
     double riseTimeSeconds = std::numeric_limits<double>::quiet_NaN();
     double fallTimeSeconds = std::numeric_limits<double>::quiet_NaN();
     double dutyCycle = std::numeric_limits<double>::quiet_NaN();
     double pulseWidthSeconds = std::numeric_limits<double>::quiet_NaN();
 };
 
-template<typename SampleFn>
-ComputedWaveformMetrics analyzeSampledSeries(std::size_t count, double dt, SampleFn sampleAt)
+double crossingFrac(double a, double b, double level, double rightIdx, bool rising)
+{
+    const bool crossed = rising ? (a < level && b >= level) : (a > level && b <= level);
+    if(!crossed) {
+        return -1.0;
+    }
+    const double denom = b - a;
+    return std::abs(denom) > 1e-18 ? (rightIdx - (b - level) / denom) : rightIdx;
+}
+
+template<typename SampleFn, typename MaxSampleFn>
+ComputedWaveformMetrics analyzeSampledSeriesEx(std::size_t count, double dt, SampleFn sampleAt,
+                                               bool hasEnvelope, MaxSampleFn maxSampleAt)
 {
     ComputedWaveformMetrics m;
     if(count < 2 || !std::isfinite(dt) || dt <= 0.0) {
         return m;
     }
-    double minV = std::numeric_limits<double>::infinity();
-    double maxV = -std::numeric_limits<double>::infinity();
-    double sum = 0.0;
-    double sumSq = 0.0;
+    double repMin = std::numeric_limits<double>::infinity();
+    double repMax = -std::numeric_limits<double>::infinity();
+    double envMin = std::numeric_limits<double>::infinity();
+    double envMax = -std::numeric_limits<double>::infinity();
+    const double v0 = sampleAt(0);
+    if(!std::isfinite(v0)) {
+        return m;
+    }
+    double sumD = 0.0;
+    double sumD2 = 0.0;
     for(std::size_t i = 0; i < count; ++i) {
         const double v = sampleAt(i);
-        if(v < minV) minV = v;
-        if(v > maxV) maxV = v;
-        sum += v;
-        sumSq += v * v;
+        if(!std::isfinite(v)) {
+            return m;
+        }
+        if(v < repMin) repMin = v;
+        if(v > repMax) repMax = v;
+        if(v < envMin) envMin = v;
+        if(v > envMax) envMax = v;
+        if(hasEnvelope) {
+            const double vmax = maxSampleAt(i);
+            if(!std::isfinite(vmax)) {
+                return m;
+            }
+            if(vmax < envMin) envMin = vmax;
+            if(vmax > envMax) envMax = vmax;
+        }
+        const double d = v - v0;
+        sumD += d;
+        sumD2 += d * d;
     }
-    const double n = static_cast<double>(count);
-    m.minVolts = minV;
-    m.maxVolts = maxV;
-    m.peakToPeakVolts = maxV - minV;
-    m.amplitudeVolts = m.peakToPeakVolts;
-    m.meanVolts = sum / n;
-    m.rmsVolts = std::sqrt(sumSq / n);
-    if(m.peakToPeakVolts <= 1e-6) {
+    const double invN = 1.0 / static_cast<double>(count);
+    const double meanD = sumD * invN;
+    const double rawMean = v0 + meanD;
+    const double rawVar = std::max(0.0, sumD2 * invN - meanD * meanD);
+    const double rawRms = std::sqrt(std::max(0.0, rawMean * rawMean + rawVar));
+    if(!std::isfinite(rawMean) || !std::isfinite(rawRms) || !std::isfinite(envMax - envMin)) {
         return m;
     }
 
-    const double mid = 0.5 * (maxV + minV);
-    const double hyst = 0.08 * m.peakToPeakVolts;
-    const double low10 = minV + 0.1 * m.peakToPeakVolts;
-    const double high90 = minV + 0.9 * m.peakToPeakVolts;
+    m.minVolts = envMin;
+    m.maxVolts = envMax;
+    m.peakToPeakVolts = envMax - envMin;
+    m.rawMeanVolts = rawMean;
+    m.rawRmsVolts = rawRms;
+    m.meanVolts = rawMean;
+    m.rmsVolts = rawRms;
+    m.vTopVolts = repMax;
+    m.vBaseVolts = repMin;
+    m.amplitudeVolts = repMax - repMin;
+    m.valid = true;
 
-    auto interpolateCrossing = [&](std::size_t idx, double level, bool rising) -> double {
-        std::size_t k = idx;
-        const std::size_t maxBack = count / 2;
-        while(k > 0) {
-            const double prev = sampleAt(k - 1);
-            const double curr = sampleAt(k);
-            if(rising ? (prev <= level && curr >= level) : (prev >= level && curr <= level)) {
-                const double denom = curr - prev;
-                const double frac = std::abs(denom) > 1e-15 ? std::clamp((level - prev) / denom, 0.0, 1.0) : 0.0;
-                return (static_cast<double>(k - 1) + frac) * dt;
-            }
-            if(idx - k > maxBack) break;
-            --k;
+    const double repSpan = repMax - repMin;
+    if(repSpan <= 1e-6) {
+        return m;
+    }
+
+    /* IEEE 181 128-bin histogram mode estimator (matches dsp/src/measurements.cpp::stateLevels). */
+    if(count >= 16) {
+        constexpr std::size_t kBins = 128;
+        std::array<std::size_t, kBins> counts{};
+        std::array<double, kBins> sums{};
+        const double binScale = static_cast<double>(kBins - 1) / repSpan;
+        for(std::size_t i = 0; i < count; ++i) {
+            const double v = sampleAt(i);
+            const auto bin = std::min<std::size_t>(
+                kBins - 1, static_cast<std::size_t>(std::max(0.0, (v - repMin) * binScale + 0.5)));
+            ++counts[bin];
+            sums[bin] += v;
         }
-        return static_cast<double>(idx) * dt;
-    };
+        std::array<std::size_t, kBins> density{};
+        for(std::size_t i = 0; i < kBins; ++i) {
+            density[i] = counts[i] + (i > 0 ? counts[i - 1] : 0) + (i + 1 < kBins ? counts[i + 1] : 0);
+        }
+        const auto lead = static_cast<std::size_t>(std::max_element(density.begin(), density.end()) - density.begin());
+        std::size_t other = lead;
+        std::size_t best = 0;
+        for(std::size_t i = 0; i < kBins; ++i) {
+            const auto dist = i >= lead ? (i - lead) : (lead - i);
+            if(dist >= kBins / 5 && density[i] > best) {
+                best = density[i];
+                other = i;
+            }
+        }
+        if(best >= std::max<std::size_t>(3, count / 50) && density[lead] + best >= count / 2) {
+            const auto center = [&](std::size_t bin) {
+                double s = 0.0;
+                const std::size_t b0 = bin > 0 ? bin - 1 : 0;
+                const std::size_t b1 = std::min(bin + 1, kBins - 1);
+                for(std::size_t j = b0; j <= b1; ++j) {
+                    s += sums[j];
+                }
+                return s / static_cast<double>(density[bin]);
+            };
+            const double hiMode = center(std::max(lead, other));
+            const double loMode = center(std::min(lead, other));
+            if(hiMode > loMode) {
+                m.vTopVolts = hiMode;
+                m.vBaseVolts = loMode;
+                m.amplitudeVolts = hiMode - loMode;
+                m.bimodal = true;
+            }
+        }
+    }
 
-    bool high = sampleAt(0) >= mid;
-    double firstRise = -1.0;
-    double lastRise = -1.0;
-    std::size_t riseCount = 0;
-    double firstFall = -1.0;
-    double lastFall = -1.0;
-    std::size_t fallCount = 0;
-    double activeRiseTime = -1.0;
-    double highDurationSum = 0.0;
-    std::size_t highDurationCount = 0;
+    const double amp = m.amplitudeVolts;
+    if(amp <= 1e-6) {
+        return m;
+    }
+    const double mid = m.vBaseVolts + 0.5 * amp;
+    const double low10 = m.vBaseVolts + 0.1 * amp;
+    const double high90 = m.vBaseVolts + 0.9 * amp;
+    const double hyst = 0.06 * amp;
 
-    bool inRise = false;
-    double riseStart10 = -1.0;
-    double riseTimeSum = 0.0;
-    std::size_t riseTimeCount = 0;
-    bool inFall = false;
-    double fallStart90 = -1.0;
-    double fallTimeSum = 0.0;
-    std::size_t fallTimeCount = 0;
+    double beginRise = -1.0, beginFall = -1.0;
+    double pendingRise = -1.0, pendingFall = -1.0;
+    double firstRise = -1.0, lastRise = -1.0;
+    double firstFall = -1.0, lastFall = -1.0;
+    double riseSum = 0.0, fallSum = 0.0, posSum = 0.0, periodSum = 0.0, dutySum = 0.0;
+    std::size_t riseCnt = 0, fallCnt = 0, posCnt = 0, periodCnt = 0, dutyCnt = 0;
+    double posWidth = -1.0;
 
-    double prevV = sampleAt(0);
+    double a = sampleAt(0);
+    bool upArmed = a <= mid - hyst;
+    bool downArmed = a >= mid + hyst;
     for(std::size_t i = 1; i < count; ++i) {
-        const double v = sampleAt(i);
-        if(!high && v >= mid + hyst) {
-            high = true;
-            const double tCross = interpolateCrossing(i, mid, true);
-            if(riseCount == 0) {
-                firstRise = tCross;
-            }
-            lastRise = tCross;
-            ++riseCount;
-            activeRiseTime = tCross;
-        }
-        else if(high && v <= mid - hyst) {
-            high = false;
-            const double tCross = interpolateCrossing(i, mid, false);
-            if(fallCount == 0) {
-                firstFall = tCross;
-            }
-            lastFall = tCross;
-            ++fallCount;
-            if(activeRiseTime >= 0.0 && tCross > activeRiseTime) {
-                highDurationSum += (tCross - activeRiseTime);
-                ++highDurationCount;
-                activeRiseTime = -1.0;
-            }
-        }
+        const double b = sampleAt(i);
+        const double idx = static_cast<double>(i);
 
-        if(!inRise && prevV <= low10 && v > low10) {
-            inRise = true;
-            riseStart10 = interpolateCrossing(i, low10, true);
-        }
-        if(inRise && v >= high90) {
-            const double t90 = interpolateCrossing(i, high90, true);
-            if(t90 > riseStart10) {
-                riseTimeSum += (t90 - riseStart10);
-                ++riseTimeCount;
-            }
-            inRise = false;
-        }
-        else if(inRise && v < low10) {
-            inRise = false;
-        }
+        const double loUp = crossingFrac(a, b, low10, idx, true);
+        const double hiDown = crossingFrac(a, b, high90, idx, false);
+        if(loUp >= 0.0) beginRise = loUp;
+        if(hiDown >= 0.0) beginFall = hiDown;
 
-        if(!inFall && prevV >= high90 && v < high90) {
-            inFall = true;
-            fallStart90 = interpolateCrossing(i, high90, false);
+        const double hiUp = crossingFrac(a, b, high90, idx, true);
+        const double loDown = crossingFrac(a, b, low10, idx, false);
+        if(hiUp >= 0.0 && beginRise >= 0.0) {
+            riseSum += (hiUp - beginRise);
+            ++riseCnt;
+            beginRise = -1.0;
         }
-        if(inFall && v <= low10) {
-            const double t10 = interpolateCrossing(i, low10, false);
-            if(t10 > fallStart90) {
-                fallTimeSum += (t10 - fallStart90);
-                ++fallTimeCount;
+        if(loDown >= 0.0 && beginFall >= 0.0) {
+            fallSum += (loDown - beginFall);
+            ++fallCnt;
+            beginFall = -1.0;
+        }
+        if(b < low10) beginRise = -1.0;
+        if(b > high90) beginFall = -1.0;
+
+        const double up = crossingFrac(a, b, mid, idx, true);
+        const double down = crossingFrac(a, b, mid, idx, false);
+        if(up >= 0.0 && upArmed && pendingRise < 0.0) pendingRise = up;
+        if(down >= 0.0 && downArmed && pendingFall < 0.0) pendingFall = down;
+
+        if(b >= mid + hyst) {
+            downArmed = true;
+            pendingFall = -1.0;
+            if(pendingRise >= 0.0) {
+                const double t = pendingRise;
+                if(firstRise < 0.0) firstRise = t;
+                const double negWidth = lastFall > lastRise ? (t - lastFall) : -1.0;
+                if(lastRise >= 0.0) {
+                    const double per = t - lastRise;
+                    periodSum += per;
+                    ++periodCnt;
+                    if(posWidth >= 0.0 && negWidth >= 0.0 && per > 0.0) {
+                        dutySum += posWidth / per;
+                        ++dutyCnt;
+                    }
+                }
+                lastRise = t;
+                pendingRise = -1.0;
+                upArmed = false;
             }
-            inFall = false;
         }
-        else if(inFall && v > high90) {
-            inFall = false;
+        if(b <= mid - hyst) {
+            upArmed = true;
+            pendingRise = -1.0;
+            if(pendingFall >= 0.0) {
+                const double t = pendingFall;
+                if(firstFall < 0.0) firstFall = t;
+                posWidth = lastRise > lastFall ? (t - lastRise) : -1.0;
+                if(posWidth >= 0.0) {
+                    posSum += posWidth;
+                    ++posCnt;
+                }
+                lastFall = t;
+                pendingFall = -1.0;
+                downArmed = false;
+            }
         }
-        prevV = v;
-    }
-    if(riseTimeCount > 0) {
-        m.riseTimeSeconds = riseTimeSum / static_cast<double>(riseTimeCount);
-    }
-    if(fallTimeCount > 0) {
-        m.fallTimeSeconds = fallTimeSum / static_cast<double>(fallTimeCount);
+        a = b;
     }
 
-    if(riseCount >= 2 && lastRise > firstRise) {
-        m.periodSeconds = (lastRise - firstRise) / static_cast<double>(riseCount - 1);
-        m.frequencyHz = m.periodSeconds > 0.0 ? (1.0 / m.periodSeconds) : 0.0;
+    if(riseCnt > 0) m.riseTimeSeconds = (riseSum / static_cast<double>(riseCnt)) * dt;
+    if(fallCnt > 0) m.fallTimeSeconds = (fallSum / static_cast<double>(fallCnt)) * dt;
+
+    double cycleStart = firstRise;
+    double cycleEnd = lastRise;
+    if(periodCnt == 0 && lastFall > firstFall) {
+        periodSum = lastFall - firstFall;
+        periodCnt = 1;
+        cycleStart = firstFall;
+        cycleEnd = lastFall;
+        if(posCnt > 0 && periodSum > 0.0) {
+            dutySum = (posSum / static_cast<double>(posCnt)) / periodSum;
+            dutyCnt = 1;
+        }
     }
-    else if(fallCount >= 2 && lastFall > firstFall) {
-        m.periodSeconds = (lastFall - firstFall) / static_cast<double>(fallCount - 1);
-        m.frequencyHz = m.periodSeconds > 0.0 ? (1.0 / m.periodSeconds) : 0.0;
+
+    if(periodCnt > 0 && periodSum > 0.0) {
+        m.periodSeconds = (periodSum / static_cast<double>(periodCnt)) * dt;
+        m.frequencyHz = 1.0 / m.periodSeconds;
+        /* Exact fractional-cycle integration for cycleMean / cycleRms (IEEE 181). */
+        if(cycleStart >= 0.0 && cycleEnd > cycleStart) {
+            const auto startIdx = static_cast<std::size_t>(cycleStart);
+            double area = 0.0;
+            double sqArea = 0.0;
+            for(std::size_t i = startIdx; i + 1 < count && static_cast<double>(i) < cycleEnd; ++i) {
+                const double x = static_cast<double>(i);
+                const double sa = sampleAt(i);
+                const double sb = sampleAt(i + 1);
+                const double from = std::max(cycleStart - x, 0.0);
+                const double to = std::min(cycleEnd - x, 1.0);
+                const double u = sa + from * (sb - sa);
+                const double v = sa + to * (sb - sa);
+                const double seg = to - from;
+                area += seg * (u + v) * 0.5;
+                sqArea += seg * (u * u + u * v + v * v) / 3.0;
+            }
+            const double dur = cycleEnd - cycleStart;
+            if(dur > 0.0 && std::isfinite(area) && std::isfinite(sqArea)) {
+                m.meanVolts = area / dur;
+                m.rmsVolts = std::sqrt(std::max(0.0, sqArea / dur));
+            }
+        }
     }
-    else if(riseCount == 1 && fallCount == 1 && std::abs(firstFall - firstRise) > 1e-12) {
-        m.periodSeconds = 2.0 * std::abs(firstFall - firstRise);
+    else if(firstRise >= 0.0 && firstFall >= 0.0 && std::abs(firstFall - firstRise) > 1e-6) {
+        m.periodSeconds = 2.0 * std::abs(firstFall - firstRise) * dt;
         m.frequencyHz = 1.0 / m.periodSeconds;
     }
-    if(highDurationCount > 0) {
-        m.pulseWidthSeconds = highDurationSum / static_cast<double>(highDurationCount);
-        if(m.periodSeconds > 0.0) {
-            m.dutyCycle = std::clamp(m.pulseWidthSeconds / m.periodSeconds, 0.0, 1.0);
-        }
+    if(posCnt > 0) {
+        m.pulseWidthSeconds = (posSum / static_cast<double>(posCnt)) * dt;
+    }
+    if(dutyCnt > 0) {
+        m.dutyCycle = std::clamp(dutySum / static_cast<double>(dutyCnt), 0.0, 1.0);
+    }
+    else if(posCnt > 0 && m.periodSeconds > 0.0) {
+        m.dutyCycle = std::clamp(m.pulseWidthSeconds / m.periodSeconds, 0.0, 1.0);
+    }
+    return m;
+}
+
+template<typename SampleFn>
+ComputedWaveformMetrics analyzeSampledSeries(std::size_t count, double dt, SampleFn sampleAt)
+{
+    return analyzeSampledSeriesEx(count, dt, sampleAt, false, sampleAt);
+}
+
+void applyAcCoupling(ComputedWaveformMetrics& m)
+{
+    const double dc = m.meanVolts;
+    m.maxVolts -= dc;
+    m.minVolts -= dc;
+    m.vTopVolts -= dc;
+    m.vBaseVolts -= dc;
+    m.rmsVolts = std::sqrt(std::max(0.0, m.rmsVolts * m.rmsVolts - dc * dc));
+    m.meanVolts = 0.0;
+    const double rawDc = m.rawMeanVolts;
+    m.rawRmsVolts = std::sqrt(std::max(0.0, m.rawRmsVolts * m.rawRmsVolts - rawDc * rawDc));
+    m.rawMeanVolts = 0.0;
+}
+
+ComputedWaveformMetrics analyzeExternalChannel(const ExternalCaptureChannelView& capture,
+                                               const ChannelState& channel)
+{
+    const double probe = probeRatioScale(channel.probeRatioIndex);
+    const double sign = channel.invert ? -1.0 : 1.0;
+    const double dt = 1.0 / capture.sampleRateHz;
+    const double scale = (capture.voltsPerCode / 256.0) * sign * probe;
+    const double off = capture.offsetVolts * sign * probe;
+    const bool hasMax = capture.maximumSamples != nullptr;
+    auto m = analyzeSampledSeriesEx(
+        capture.sampleCount, dt,
+        [&](std::size_t i) { return static_cast<double>(capture.samples[i]) * scale + off; },
+        hasMax,
+        [&](std::size_t i) { return static_cast<double>(capture.maximumSamples[i]) * scale + off; });
+    if(channel.coupling == Coupling::AC) {
+        applyAcCoupling(m);
+    }
+    if(m.frequencyHz <= 0.0 && capture.measurements.frequencyHz > 0.0) {
+        m.frequencyHz = capture.measurements.frequencyHz;
+        m.periodSeconds = 1.0 / m.frequencyHz;
     }
     return m;
 }
@@ -853,27 +1018,18 @@ MeasurementValues ScopeModel::measurements(std::size_t ch) const
             return {};
         }
         const auto& capture = externalCapture_.channels[ch];
-        if(capture.samples != nullptr && capture.sampleCount >= 4 && capture.sampleRateHz > 0.0) {
-            const std::size_t stride = std::max<std::size_t>(1, capture.sampleCount / 4096);
-            const std::size_t count = capture.sampleCount / stride;
-            const double dt = static_cast<double>(stride) / capture.sampleRateHz;
-            const double scale = (capture.voltsPerCode / 256.0) * sign * probe;
-            const double off = capture.offsetVolts * sign * probe;
-            auto m = analyzeSampledSeries(count, dt, [&](std::size_t i) {
-                return static_cast<double>(capture.samples[i * stride]) * scale + off;
-            });
-            if(channel.coupling == Coupling::AC) {
-                const double acRmsSq = std::max(0.0, m.rmsVolts * m.rmsVolts - m.meanVolts * m.meanVolts);
-                m.rmsVolts = std::sqrt(acRmsSq);
-                m.meanVolts = 0.0;
-            }
-            const double freq = m.frequencyHz > 0.0 ? m.frequencyHz : capture.measurements.frequencyHz;
-            return {freq, m.peakToPeakVolts, m.rmsVolts, m.meanVolts};
+        if(capture.samples != nullptr && capture.sampleCount >= 2 && capture.sampleRateHz > 0.0) {
+            const auto m = analyzeExternalChannel(capture, channel);
+            return {m.frequencyHz, m.peakToPeakVolts, m.rmsVolts, m.meanVolts};
         }
         auto ext = capture.measurements;
         ext.peakToPeakVolts *= probe;
         ext.rmsVolts *= probe;
         ext.meanVolts *= sign * probe;
+        if(channel.coupling == Coupling::AC) {
+            ext.rmsVolts = std::sqrt(std::max(0.0, ext.rmsVolts * ext.rmsVolts - ext.meanVolts * ext.meanVolts));
+            ext.meanVolts = 0.0;
+        }
         return ext;
     }
     const auto coupling = currentTrace().coupling[ch];
@@ -902,23 +1058,67 @@ MeasurementValues ScopeModel::measurements(std::size_t ch) const
             mean * amplitude * sign};
 }
 
+MeasurementValues ScopeModel::rawMeasurements(std::size_t ch) const
+{
+    if(externalCaptureActive_ && ch < externalCapture_.channelCount) {
+        const auto& channel = channels()[ch];
+        if(channel.coupling == Coupling::GND) {
+            return {};
+        }
+        const auto& capture = externalCapture_.channels[ch];
+        if(capture.samples != nullptr && capture.sampleCount >= 2 && capture.sampleRateHz > 0.0) {
+            const auto m = analyzeExternalChannel(capture, channel);
+            return {m.frequencyHz, m.peakToPeakVolts, m.rawRmsVolts, m.rawMeanVolts};
+        }
+    }
+    return measurements(ch);
+}
+
+StateLevelsSummary ScopeModel::stateLevels(std::size_t ch) const
+{
+    if(externalCaptureActive_ && ch < externalCapture_.channelCount) {
+        const auto& channel = channels()[ch];
+        if(channel.coupling == Coupling::GND) {
+            return {0.0, 0.0, false, true};
+        }
+        const auto& capture = externalCapture_.channels[ch];
+        if(capture.samples != nullptr && capture.sampleCount >= 2 && capture.sampleRateHz > 0.0) {
+            const auto m = analyzeExternalChannel(capture, channel);
+            return {m.vTopVolts, m.vBaseVolts, m.bimodal, m.valid};
+        }
+    }
+    return {};
+}
+
 bool ScopeModel::ingestExternalCapture(const ExternalCaptureView& capture)
 {
     if(capture.channelCount == 0 || capture.channelCount > kChannelCount || capture.revision == 0 ||
        !std::isfinite(capture.triggerTimeSeconds)) {
         return false;
     }
+    std::array<double, kChannelCount> means{};
     for(std::size_t channel = 0; channel < capture.channelCount; ++channel) {
         const auto& view = capture.channels[channel];
         if(view.samples == nullptr || view.sampleCount == 0 || view.firstSample < 0 ||
            !std::isfinite(view.sampleRateHz) || view.sampleRateHz <= 0.0 ||
            !std::isfinite(view.voltsPerCode) || view.voltsPerCode <= 0.0 ||
-           !std::isfinite(view.offsetVolts) ||
-           (view.maximumSamples != nullptr && view.sampleCount == 0)) {
+           !std::isfinite(view.offsetVolts)) {
             return false;
         }
+        const double loV = -32768.0 * (view.voltsPerCode / 256.0) + view.offsetVolts;
+        const double hiV = 32767.0 * (view.voltsPerCode / 256.0) + view.offsetVolts;
+        if(!std::isfinite(loV) || !std::isfinite(hiV) || !std::isfinite(hiV - loV) ||
+           !std::isfinite(loV * loV) || !std::isfinite(hiV * hiV)) {
+            return false;
+        }
+        double sumQ = 0.0;
+        for(std::size_t i = 0; i < view.sampleCount; ++i) {
+            sumQ += static_cast<double>(view.samples[i]);
+        }
+        means[channel] = (sumQ / static_cast<double>(view.sampleCount)) * (view.voltsPerCode / 256.0) + view.offsetVolts;
     }
     externalCapture_ = capture;
+    externalCaptureMeanVolts_ = means;
     externalCaptureActive_ = true;
     ++waveformRevision_;
     updateMeasurementStatistics();
@@ -931,6 +1131,7 @@ void ScopeModel::clearExternalCapture()
         return;
     }
     externalCapture_ = {};
+    externalCaptureMeanVolts_ = {};
     externalCaptureActive_ = false;
     ++waveformRevision_;
 }
@@ -948,6 +1149,9 @@ double ScopeModel::measurementValue(std::size_t ch, MeasurementType type) const
     }
 
     const auto pickFromMetrics = [type](const ComputedWaveformMetrics& m) -> double {
+        if(!m.valid) {
+            return std::numeric_limits<double>::quiet_NaN();
+        }
         switch(type) {
             case MeasurementType::Frequency:
                 return m.frequencyHz > 0.0 ? m.frequencyHz : std::numeric_limits<double>::quiet_NaN();
@@ -979,33 +1183,24 @@ double ScopeModel::measurementValue(std::size_t ch, MeasurementType type) const
 
     const auto& channel = channels()[ch];
     const double probe = probeRatioScale(channel.probeRatioIndex);
-    const double sign = channel.invert ? -1.0 : 1.0;
 
     if(externalCaptureActive_ && ch < externalCapture_.channelCount) {
         const auto& capture = externalCapture_.channels[ch];
-        if(capture.samples != nullptr && capture.sampleCount >= 4 && capture.sampleRateHz > 0.0) {
-            const std::size_t stride = std::max<std::size_t>(1, capture.sampleCount / 4096);
-            const std::size_t count = capture.sampleCount / stride;
-            const double dt = static_cast<double>(stride) / capture.sampleRateHz;
-            const double scale = (capture.voltsPerCode / 256.0) * sign * probe;
-            const double off = capture.offsetVolts * sign * probe;
-            auto m = analyzeSampledSeries(count, dt, [&](std::size_t i) {
-                return static_cast<double>(capture.samples[i * stride]) * scale + off;
-            });
-            if(channel.coupling == Coupling::AC) {
-                const double dc = m.meanVolts;
-                m.maxVolts -= dc;
-                m.minVolts -= dc;
-                m.rmsVolts = std::sqrt(std::max(0.0, m.rmsVolts * m.rmsVolts - dc * dc));
-                m.meanVolts = 0.0;
-            }
-            if(m.frequencyHz <= 0.0 && capture.measurements.frequencyHz > 0.0) {
-                m.frequencyHz = capture.measurements.frequencyHz;
-                m.periodSeconds = 1.0 / m.frequencyHz;
-            }
-            return pickFromMetrics(m);
+        if(capture.samples != nullptr && capture.sampleCount >= 2 && capture.sampleRateHz > 0.0) {
+            return pickFromMetrics(analyzeExternalChannel(capture, channel));
         }
-        return std::numeric_limits<double>::quiet_NaN();
+        /* Short-capture (<2 samples) aggregate fallback consistent with measurements(). */
+        const auto agg = measurements(ch);
+        switch(type) {
+            case MeasurementType::Frequency:
+                return agg.frequencyHz > 0.0 ? agg.frequencyHz : std::numeric_limits<double>::quiet_NaN();
+            case MeasurementType::Period:
+                return agg.frequencyHz > 0.0 ? (1.0 / agg.frequencyHz) : std::numeric_limits<double>::quiet_NaN();
+            case MeasurementType::PeakToPeak: return agg.peakToPeakVolts;
+            case MeasurementType::Rms: return agg.rmsVolts;
+            case MeasurementType::Mean: return agg.meanVolts;
+            default: return std::numeric_limits<double>::quiet_NaN();
+        }
     }
 
     /* Simulated analog channel: exact analytical metrics matching rendered trace. */

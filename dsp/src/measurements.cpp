@@ -11,8 +11,61 @@ constexpr std::size_t kBins = 128;
 
 bool validInput(WaveformView w)
 {
-    return w.samples.data && w.samples.size > 0 && w.scale.voltsPerCode > 0.0 &&
-        std::isfinite(w.scale.voltsPerCode) && std::isfinite(w.scale.offsetVolts);
+    if(!w.samples.data || w.samples.size == 0 || !(w.scale.voltsPerCode > 0.0) ||
+       !std::isfinite(w.scale.voltsPerCode) || !std::isfinite(w.scale.offsetVolts)) {
+        return false;
+    }
+    const double loV = w.scale.fromQ88(-32768.0);
+    const double hiV = w.scale.fromQ88(32767.0);
+    return std::isfinite(loV) && std::isfinite(hiV) && std::isfinite(hiV - loV) &&
+        std::isfinite(loV * loV) && std::isfinite(hiV * hiV);
+}
+
+struct BlockSummary {
+    int lo = 0;
+    int hi = 0;
+    double meanQ88 = 0.0;
+    double varQ88 = 0.0;
+};
+
+// Single-pass shifted-integer (NEON-accelerated on ARMv7) min/max/mean/variance.
+// Eliminates per-sample double divides and avoids catastrophic cancellation on DC-biased waveforms.
+BlockSummary summarizeSamples(Span<const std::int16_t> samples)
+{
+    BlockSummary out;
+    const std::size_t n = samples.size;
+    const std::int16_t* data = samples.data;
+    const std::int16_t q0 = data[0];
+    int lo = q0;
+    int hi = q0;
+    std::size_t i = 0;
+    double sumD = 0.0;
+    double sumD2 = 0.0;
+
+    // Process in chunks of up to 4096 samples so int64_t accumulators never overflow
+    // (4096 * 65536^2 = 1.76e13 << INT64_MAX) and remain exact before double conversion.
+    while(i < n) {
+        const std::size_t chunkEnd = std::min(n, i + static_cast<std::size_t>(4096));
+        std::int64_t cSum = 0;
+        std::int64_t cSum2 = 0;
+        for(; i < chunkEnd; ++i) {
+            const int v = data[i];
+            if(v < lo) lo = v;
+            if(v > hi) hi = v;
+            const std::int64_t d = static_cast<std::int64_t>(v) - static_cast<std::int64_t>(q0);
+            cSum += d;
+            cSum2 += d * d;
+        }
+        sumD += static_cast<double>(cSum);
+        sumD2 += static_cast<double>(cSum2);
+    }
+    const double invN = 1.0 / static_cast<double>(n);
+    const double meanD = sumD * invN;
+    out.lo = lo;
+    out.hi = hi;
+    out.meanQ88 = static_cast<double>(q0) + meanD;
+    out.varQ88 = std::max(0.0, sumD2 * invN - meanD * meanD);
+    return out;
 }
 
 StateLevels stateLevels(WaveformView w, int lo, int hi)
@@ -108,8 +161,8 @@ Edges findEdges(WaveformView w, StateLevels levels, const MeasurementConfig& con
             e.fall.add(loDown - beginFall);
             beginFall = -1.0;
         }
-        if(b <= low) beginRise = -1.0;
-        if(b >= high) beginFall = -1.0;
+        if(b < low) beginRise = -1.0;
+        if(b > high) beginFall = -1.0;
 
         const double up = crossing(a, b, mid, index, true);
         const double down = crossing(a, b, mid, index, false);
@@ -227,26 +280,24 @@ Measurements measure(WaveformView w, const MeasurementConfig& c)
         m.flags = Diagnostic::InsufficientData;
         return m;
     }
-    const auto limits = std::minmax_element(w.samples.begin(), w.samples.end());
-    if(*limits.first <= kCodeMin * kQ88One) m.flags = m.flags | Diagnostic::ClippedLow;
-    if(*limits.second >= kCodeMax * kQ88One) m.flags = m.flags | Diagnostic::ClippedHigh;
-    m.levels = stateLevels(w, *limits.first, *limits.second);
-    m.vmin = {w.scale.fromQ88(*limits.first), true};
-    m.vmax = {w.scale.fromQ88(*limits.second), true};
+    const BlockSummary summary = summarizeSamples(w.samples);
+    if(summary.lo <= kCodeMin * kQ88One) m.flags = m.flags | Diagnostic::ClippedLow;
+    if(summary.hi >= kCodeMax * kQ88One) m.flags = m.flags | Diagnostic::ClippedHigh;
+    m.levels = stateLevels(w, summary.lo, summary.hi);
+    m.vmin = {w.scale.fromQ88(summary.lo), true};
+    m.vmax = {w.scale.fromQ88(summary.hi), true};
     m.vpp = {m.vmax.value - m.vmin.value, true};
     m.vbase = {m.levels.base, true};
     m.vtop = {m.levels.top, true};
     m.vamp = {m.vtop.value - m.vbase.value, true};
-    StatsAccumulator stats;
-    double squares = 0.0;
-    for(auto q : w.samples) {
-        const double value = w.scale.fromQ88(q);
-        stats.add(value);
-        squares += value * value;
-    }
-    m.mean = {stats.mean(), true};
-    m.rms = {std::sqrt(squares / static_cast<double>(w.samples.size)), true};
-    m.acRms = {stats.stddev(), true};
+    const double meanV = w.scale.fromQ88(summary.meanQ88);
+    const double voltsPerQ88 = w.scale.voltsPerCode / static_cast<double>(kQ88One);
+    const double acVarV = summary.varQ88 * voltsPerQ88 * voltsPerQ88;
+    const double rmsV = std::sqrt(std::max(0.0, meanV * meanV + acVarV));
+    const double acRmsV = std::sqrt(std::max(0.0, acVarV));
+    if(std::isfinite(meanV)) m.mean = {meanV, true};
+    if(std::isfinite(rmsV)) m.rms = {rmsV, true};
+    if(std::isfinite(acRmsV)) m.acRms = {acRmsV, true};
     const double dt = w.samplePeriodSeconds;
     const bool timeValid = std::isfinite(dt) && dt > 0.0;
     if(w.samples.size < 2 || !timeValid) {
