@@ -24,9 +24,9 @@ New-Item -ItemType Directory -Force -Path $build | Out-Null
 Push-Location $build
 try {
     if ($Target -in @('All', 'Host', 'Bench')) {
-        $programs = if ($Target -eq 'Host') { @('test_dsp') } elseif ($Target -eq 'Bench') {
+        $programs = if ($Target -eq 'Host') { @('test_dsp', 'test_protocol') } elseif ($Target -eq 'Bench') {
             @('bench_dsp')
-        } else { @('test_dsp', 'bench_dsp') }
+        } else { @('test_dsp', 'test_protocol', 'bench_dsp') }
         foreach ($program in $programs) {
             $output = Join-Path $build "$program$exeSuffix"
             $argsForCompiler = $flags + @('-I', (Join-Path $root 'src')) + $sources.FullName +
@@ -49,7 +49,8 @@ try {
         Invoke-Checked (Join-Path $armBin 'arm-none-eabi-size.exe') (@('-t') + $objects)
     }
     if ($Target -eq 'All') {
-        Invoke-Checked 'python' @((Join-Path $PSScriptRoot 'check_dsp_purity.py'), '--strict')
+        Invoke-Checked 'python' @('-I', (Join-Path $PSScriptRoot 'check_dsp_purity.py'), '--strict')
+        Invoke-Checked 'python' @('-I', (Join-Path $root 'tests/golden/verify_protocol_golden.py'))
     }
 } finally {
     Pop-Location
