@@ -222,7 +222,7 @@ let dg=null,dc=null,lsend=0,ttim=0,pdn=0,defUi=0,kTop='',kSig='',kMen='',kDb='',
 const pts=new Map(),WN=['Hann','Hamming','Rect','Blackman','BH4','FlatTop','Kaiser'],AN=['',' RMS',' Max',' Min'];
 const pe=$('panes'),po=[];
 const cmd=s=>{if(ws&&ws.readyState===1)ws.send(s);};
-const cmdT=s=>{const t=performance.now();if(t-lsend>42){lsend=t;cmd(s);}};
+const cmdT=s=>{const t=performance.now();if(t-lsend>42&&ws&&ws.readyState===1&&ws.bufferedAmount<=4096){lsend=t;ws.send(s);}};
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtM=(t,v)=>{
   if(!Number.isFinite(v))return'---';const a=Math.abs(v);
@@ -745,7 +745,7 @@ function saveCsv(){
 
 function conn(){
   ws=new WebSocket(`ws://${location.host}/ws`);ws.binaryType='arraybuffer';
-  ws.onopen=()=>{cmd('UI?');cmd('WS:FPS 60');cmd('WS:ZOOM ON');cmd('WS:SPEC ON');cmd('WS:STREAM ON');};
+  ws.onopen=()=>{lowBw=0;loSec=0;hiSec=0;cmd('UI?');cmd('WS:FPS 60');cmd('WS:FMT 16');cmd('WS:ZOOM ON');cmd('WS:SPEC ON');cmd('WS:STREAM ON');};
   ws.onclose=()=>setTimeout(conn,1000);
   ws.onmessage=e=>{
     if(typeof e.data==='string'){try{const j=JSON.parse(e.data);if(j&&j.ui===1)applyUi(j);}catch{}return;}
@@ -759,7 +759,16 @@ function conn(){
     lseq=s;seq=s;wcnt++;lf=f16?new Int16Array(e.data,96,sz>>1):new Int8Array(e.data,96,sz);lm={points:n,mask:a[16],tb:d.getUint32(48,true),fs:f16?25000:125};drawW();
   };
 }
-setInterval(()=>{wfps=wcnt;wcnt=0;const p=$('pp');if(p)p.textContent=`UI ${cfps} · WS ${wfps} FPS · Drops ${drp}`;},1000);
+let lowBw=0,loSec=0,hiSec=0;
+setInterval(()=>{
+  wfps=wcnt;wcnt=0;
+  if(ws&&ws.readyState===1&&ui&&ui.run){
+    if(wfps>0&&wfps<20){loSec++;hiSec=0;if(loSec>=3&&!lowBw){lowBw=1;cmd('WS:FMT 8');}}
+    else if(wfps>=42){hiSec++;loSec=0;if(hiSec>=3&&lowBw){lowBw=0;cmd('WS:FMT 16');}}
+    else{loSec=0;hiSec=0;}
+  }
+  const p=$('pp');if(p)p.textContent=`UI ${cfps} · WS ${wfps} FPS${lowBw?' (8b)':''} · Drops ${drp}`;
+},1000);
 setInterval(()=>fetch('/api/status').then(r=>r.json()).then(s=>{cfps=s.cpu0_ui_fps||0;}).catch(()=>{}),1500);
 layP();conn();
 </script>

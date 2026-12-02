@@ -342,23 +342,27 @@ int neonFindRisingTrigger(const std::int8_t* data, std::size_t n, std::int8_t lo
 }
 
 /* Real-hardware multi-wave accumulation (wfms/s) benchmark at 60 Hz display refresh.
- * Phase C optimizations:
- *  - Channel-batched L1 column-major bit-planes (1 channel = 32 KiB stays 100% L1 D-cache resident!)
- *  - Branchless int8 -> [0..255] mapping (zero clamp branches, zero dirty-table RMWs in hot loop)
- *  - 32x32 L1-tiled DDR composite (2 KiB tile stays L1-hot, eliminates 4.3 KiB stride thrash)
- *    + per-row exact dirty-range cache clean
- *  - True 4-level bit-sliced Digital Phosphor (DPO) accumulation (5 bitwise ops / 32 pixels)
- *    + 2-instruction 32-pixel parallel frame decay + 4-level hot-core RGB565 LUT. */
+ * Sprint 5 optimizations:
+ *  - NEON 16-sample vectorized signed->Y + adjacent [lo, hi] span extraction (5 NEON ops / 16 pts)
+ *  - L1-resident 256-column micro-tiling (8 KiB mono / 16 KiB 4-level / 24 KiB 8-level < 32 KiB L1D)
+ *  - Delta-only DDR pixel writes (cur & ~prev) for non-overlay panes + 32x32 L1-tiled composite
+ *  - True 4-level (2-bit) and 8-level (3-bit) bit-sliced Digital Phosphor (DPO) accumulation
+ *    (9 bitwise ops / 32 pixels saturating increment + 7 bitwise ops parallel frame decay). */
 void runWavesBench(char* response, std::size_t capacity)
 {
     static std::int8_t adc_buf[4][2048] __attribute__((aligned(32)));
     static std::uint32_t cur_plane[4][1024][8] __attribute__((aligned(32)));
     static std::uint32_t prev_plane[4][1024][8] __attribute__((aligned(32)));
     static std::uint32_t dpo_hi[4][1024][8] __attribute__((aligned(32)));
+    static std::uint32_t dpo_b2[4][1024][8] __attribute__((aligned(32)));
     static std::uint16_t trig_offs[512] __attribute__((aligned(32)));
     const auto& cap = captureSlot(capture_index);
     for (std::size_t ch = 0u; ch < 4u; ++ch) {
         const auto& src = cap.view.channels[ch];
+        if (src.samples == nullptr || src.sampleCount == 0u) {
+            std::memset(adc_buf[ch], 0, sizeof(adc_buf[ch]));
+            continue;
+        }
         for (std::size_t i = 0u; i < 2048u; ++i) {
             const std::size_t idx = i < src.sampleCount ? i : (i % src.sampleCount);
             adc_buf[ch][i] = static_cast<std::int8_t>(std::clamp<int>(src.samples[idx] >> 8, -128, 127));
@@ -389,8 +393,8 @@ void runWavesBench(char* response, std::size_t capacity)
         }
     };
 
-    auto plotDpoBitSpan = [](std::uint32_t loPlane[8], std::uint32_t hiPlane[8],
-                             unsigned lo, unsigned hi) __attribute__((always_inline)) {
+    auto plotDpo4BitSpan = [](std::uint32_t loPlane[8], std::uint32_t hiPlane[8],
+                              unsigned lo, unsigned hi) __attribute__((always_inline)) {
         auto addWord = [&](unsigned w, std::uint32_t hit) __attribute__((always_inline)) {
             const std::uint32_t oldLo = loPlane[w];
             const std::uint32_t oldHi = hiPlane[w];
@@ -412,59 +416,112 @@ void runWavesBench(char* response, std::size_t capacity)
         }
     };
 
+    auto plotDpo8BitSpan = [](std::uint32_t b0Plane[8], std::uint32_t b1Plane[8], std::uint32_t b2Plane[8],
+                              unsigned lo, unsigned hi) __attribute__((always_inline)) {
+        auto addWord = [&](unsigned w, std::uint32_t hit) __attribute__((always_inline)) {
+            const std::uint32_t b0 = b0Plane[w];
+            const std::uint32_t b1 = b1Plane[w];
+            const std::uint32_t b2 = b2Plane[w];
+            const std::uint32_t inc = hit & ~(b0 & b1 & b2);
+            const std::uint32_t c0 = b0 & inc;
+            const std::uint32_t c1 = b1 & c0;
+            b0Plane[w] = b0 ^ inc;
+            b1Plane[w] = b1 ^ c0;
+            b2Plane[w] = b2 ^ c1;
+        };
+        const unsigned w0 = lo >> 5u;
+        const unsigned w1 = hi >> 5u;
+        const unsigned b0 = lo & 31u;
+        const unsigned b1 = hi & 31u;
+        if (__builtin_expect(w0 == w1, 1)) {
+            addWord(w0, (~0u << b0) & (~0u >> (31u - b1)));
+        } else {
+            addWord(w0, ~0u << b0);
+            for (unsigned w = w0 + 1u; w < w1; ++w) addWord(w, 0xFFFFFFFFu);
+            addWord(w1, ~0u >> (31u - b1));
+        }
+    };
+
+    /* dpoLevels: 0 = monochrome, 4 = 2-bit 4-level DPO, 8 = 3-bit 8-level DPO. */
     auto benchAccum = [&](std::size_t numCh, std::size_t pts, int wavesPerFrame,
-                          bool dpoMode, bool overlayPane,
+                          unsigned dpoLevels, bool overlayPane,
                           std::uint32_t& outPerWaveNs, std::uint32_t& outWfms60Hz,
                           std::uint32_t& outOhUs) {
         constexpr int paneY0 = 120;
-        const std::uint16_t lut[4][4] = {
+        const std::uint16_t lut4[4][4] = {
             {0x0000u, 0x6300u, 0xFFE0u, 0xFFF2u},
             {0x0000u, 0x1321u, 0x3786u, 0xBFDAu},
             {0x0000u, 0x6180u, 0xFB40u, 0xFDB2u},
             {0x0000u, 0x3258u, 0x8CBFu, 0xDF1Fu},
+        };
+        const std::uint16_t lut8[4][8] = {
+            {0x0000u, 0x3180u, 0x6300u, 0x94A0u, 0xC620u, 0xFFE0u, 0xFFEAu, 0xFFF7u},
+            {0x0000u, 0x0980u, 0x1321u, 0x1CC2u, 0x2664u, 0x3786u, 0x7FB0u, 0xCFFBu},
+            {0x0000u, 0x30C0u, 0x6180u, 0x9240u, 0xC300u, 0xFB40u, 0xFC8Au, 0xFE76u},
+            {0x0000u, 0x192Cu, 0x3258u, 0x4B85u, 0x64B2u, 0x8CBFu, 0xB5DFu, 0xE79Fu},
         };
         const std::size_t xStep = pts <= 256u ? 4u : 1u;
         const std::size_t paneWidthPx = pts * xStep;
         for (std::size_t ch = 0u; ch < numCh; ++ch) {
             std::memset(cur_plane[ch], 0, pts * 32u);
             std::memset(prev_plane[ch], 0, pts * 32u);
-            if (dpoMode) std::memset(dpo_hi[ch], 0, pts * 32u);
+            if (dpoLevels >= 4u) std::memset(dpo_hi[ch], 0, pts * 32u);
+            if (dpoLevels >= 8u) std::memset(dpo_b2[ch], 0, pts * 32u);
         }
 
-        /* A) L1-tiled channel-batched accumulation:
-         *    Monochrome: 1024 cols x 32 B = 32 KiB (fits 100% in Cortex-A9 32 KiB L1 D-cache).
-         *    4-level DPO: split into 512-col halves so (lo + hi) = 512 x 64 B = 32 KiB stays 100% L1-hot! */
+        /* A) L1-resident 256-col micro-tiled NEON-fused accumulation:
+         *    256 cols x 32 B = 8 KiB (mono), 16 KiB (4-level), 24 KiB (8-level) — 100% L1D hot! */
         const std::uint64_t w0 = freescope_timer_cycles();
         for (int w = 0; w < wavesPerFrame; ++w) {
             const int off = neonFindRisingTrigger(adc_buf[0] + (w & 63), pts, -2, 2);
             trig_offs[w] = static_cast<std::uint16_t>(off > 0 ? (static_cast<unsigned>(off) & 255u) : 0u);
         }
-        const std::size_t chunkPts = dpoMode ? std::min<std::size_t>(pts, 512u) : pts;
+        const std::size_t chunkPts = std::min<std::size_t>(pts, 256u);
+        const uint8x16_t v127 = vdupq_n_u8(127u);
+        std::uint8_t loBuf[16] __attribute__((aligned(16)));
+        std::uint8_t hiBuf[16] __attribute__((aligned(16)));
         for (std::size_t ch = 0u; ch < numCh; ++ch) {
             std::uint32_t (*__restrict__ pl)[8] = cur_plane[ch];
             std::uint32_t (*__restrict__ hiPl)[8] = dpo_hi[ch];
+            std::uint32_t (*__restrict__ b2Pl)[8] = dpo_b2[ch];
             const std::int8_t* const chBuf = adc_buf[ch];
             for (std::size_t pStart = 0u; pStart < pts; pStart += chunkPts) {
                 const std::size_t pEnd = std::min<std::size_t>(pts, pStart + chunkPts);
                 for (int w = 0; w < wavesPerFrame; ++w) {
                     const std::int8_t* __restrict__ s = chBuf + trig_offs[w];
-                    unsigned prevY = static_cast<unsigned>(127 - static_cast<int>(s[pStart > 0u ? pStart - 1u : 0u]));
-                    if (!dpoMode) {
-                        for (std::size_t p = pStart; p < pEnd; ++p) {
-                            const unsigned y = static_cast<unsigned>(127 - static_cast<int>(s[p]));
-                            const unsigned lo = y < prevY ? y : prevY;
-                            const unsigned hi = y > prevY ? y : prevY;
-                            plotColumnBitSpan(pl[p], lo, hi);
-                            prevY = y;
+                    std::uint8_t seedY = static_cast<std::uint8_t>(127 - static_cast<int>(s[pStart > 0u ? pStart - 1u : 0u]));
+                    uint8x16_t vPrev = vdupq_n_u8(seedY);
+                    std::size_t p = pStart;
+                    for (; p + 16u <= pEnd; p += 16u) {
+                        const uint8x16_t vRaw = vreinterpretq_u8_s8(vld1q_s8(s + p));
+                        const uint8x16_t vY = vsubq_u8(v127, vRaw);
+                        const uint8x16_t vShift = vextq_u8(vPrev, vY, 15);
+                        vst1q_u8(loBuf, vminq_u8(vY, vShift));
+                        vst1q_u8(hiBuf, vmaxq_u8(vY, vShift));
+                        vPrev = vY;
+                        if (dpoLevels == 0u) {
+                            for (std::size_t k = 0u; k < 16u; ++k) {
+                                plotColumnBitSpan(pl[p + k], loBuf[k], hiBuf[k]);
+                            }
+                        } else if (dpoLevels == 4u) {
+                            for (std::size_t k = 0u; k < 16u; ++k) {
+                                plotDpo4BitSpan(pl[p + k], hiPl[p + k], loBuf[k], hiBuf[k]);
+                            }
+                        } else {
+                            for (std::size_t k = 0u; k < 16u; ++k) {
+                                plotDpo8BitSpan(pl[p + k], hiPl[p + k], b2Pl[p + k], loBuf[k], hiBuf[k]);
+                            }
                         }
-                    } else {
-                        for (std::size_t p = pStart; p < pEnd; ++p) {
-                            const unsigned y = static_cast<unsigned>(127 - static_cast<int>(s[p]));
-                            const unsigned lo = y < prevY ? y : prevY;
-                            const unsigned hi = y > prevY ? y : prevY;
-                            plotDpoBitSpan(pl[p], hiPl[p], lo, hi);
-                            prevY = y;
-                        }
+                    }
+                    unsigned prevY = p > pStart ? static_cast<unsigned>(127 - static_cast<int>(s[p - 1u])) : seedY;
+                    for (; p < pEnd; ++p) {
+                        const unsigned y = static_cast<unsigned>(127 - static_cast<int>(s[p]));
+                        const unsigned lo = y < prevY ? y : prevY;
+                        const unsigned hi = y > prevY ? y : prevY;
+                        if (dpoLevels == 0u) plotColumnBitSpan(pl[p], lo, hi);
+                        else if (dpoLevels == 4u) plotDpo4BitSpan(pl[p], hiPl[p], lo, hi);
+                        else plotDpo8BitSpan(pl[p], hiPl[p], b2Pl[p], lo, hi);
+                        prevY = y;
                     }
                 }
             }
@@ -473,23 +530,26 @@ void runWavesBench(char* response, std::size_t capacity)
         const std::uint64_t wave_total_ns = (w1 - w0) * 1000000000ULL / hz;
         outPerWaveNs = static_cast<std::uint32_t>(wave_total_ns / static_cast<std::uint64_t>(wavesPerFrame));
 
-        /* B) 32x32 L1-tiled 60 Hz DDR composite + coalesced exact dirty-row cache clean + decay/clear */
+        /* B) 32x32 L1-tiled 60 Hz DDR composite + delta writes + coalesced dirty-row cache clean + decay */
         const std::uint64_t oh0 = freescope_timer_cycles();
         std::uint32_t overlayDirtyBands[8]{};
+        const bool deltaDraw = (!overlayPane || numCh == 1u);
         for (std::size_t ch = 0u; ch < numCh; ++ch) {
             const int px0 = overlayPane ? 74 : ((ch & 1u) ? (74 + static_cast<int>(paneWidthPx)) : 74);
             const int py0 = overlayPane ? paneY0 : (paneY0 + ((ch >> 1u) ? 420 : 0));
-            const std::uint16_t color = lut[ch][2];
+            const std::uint16_t color = lut4[ch][2];
             std::uint32_t (*__restrict__ curPl)[8] = cur_plane[ch];
             std::uint32_t (*__restrict__ prevPl)[8] = prev_plane[ch];
             std::uint32_t (*__restrict__ hiPl)[8] = dpo_hi[ch];
+            std::uint32_t (*__restrict__ b2Pl)[8] = dpo_b2[ch];
             FreescopeCacheRange ranges[256];
             std::size_t rangeCount = 0u;
             for (unsigned word = 0u; word < 8u; ++word) {
                 std::uint32_t bandAny = 0u;
                 for (std::size_t p = 0u; p < pts; ++p) {
-                    bandAny |= dpoMode ? (curPl[p][word] | hiPl[p][word])
-                                       : (curPl[p][word] | prevPl[p][word]);
+                    if (dpoLevels == 8u) bandAny |= curPl[p][word] | hiPl[p][word] | b2Pl[p][word];
+                    else if (dpoLevels == 4u) bandAny |= curPl[p][word] | hiPl[p][word];
+                    else bandAny |= curPl[p][word] | prevPl[p][word];
                 }
                 if (bandAny == 0u) continue;
                 const int bandY = py0 + static_cast<int>(word * 32u);
@@ -497,7 +557,7 @@ void runWavesBench(char* response, std::size_t capacity)
                     const std::size_t tileEnd = std::min<std::size_t>(pts, tile + 32u);
                     for (std::size_t p = tile; p < tileEnd; ++p) {
                         const int x = px0 + static_cast<int>(p * xStep);
-                        if (!dpoMode) {
+                        if (dpoLevels == 0u) {
                             const std::uint32_t cur = curPl[p][word];
                             const std::uint32_t prev = prevPl[p][word];
                             if ((cur | prev) == 0u) continue;
@@ -508,7 +568,7 @@ void runWavesBench(char* response, std::size_t capacity)
                                 const std::size_t idx = static_cast<std::size_t>(bandY + static_cast<int>(bit)) * kWidth + static_cast<std::size_t>(x);
                                 framebuffer[idx] = background[idx];
                             }
-                            std::uint32_t draw = cur;
+                            std::uint32_t draw = deltaDraw ? (cur & ~prev) : cur;
                             while (draw != 0u) {
                                 const unsigned bit = static_cast<unsigned>(__builtin_ctz(draw));
                                 draw &= (draw - 1u);
@@ -517,7 +577,7 @@ void runWavesBench(char* response, std::size_t capacity)
                             }
                             prevPl[p][word] = cur;
                             curPl[p][word] = 0u;
-                        } else {
+                        } else if (dpoLevels == 4u) {
                             const std::uint32_t loW = curPl[p][word];
                             const std::uint32_t hiW = hiPl[p][word];
                             std::uint32_t any = loW | hiW;
@@ -527,10 +587,31 @@ void runWavesBench(char* response, std::size_t capacity)
                                 any &= (any - 1u);
                                 const unsigned lvl = ((hiW >> bit) & 1u) * 2u + ((loW >> bit) & 1u);
                                 const std::size_t idx = static_cast<std::size_t>(bandY + static_cast<int>(bit)) * kWidth + static_cast<std::size_t>(x);
-                                framebuffer[idx] = lut[ch][lvl];
+                                framebuffer[idx] = lut4[ch][lvl];
                             }
                             hiPl[p][word] = hiW & loW;
                             curPl[p][word] = hiW ^ loW;
+                        } else {
+                            const std::uint32_t b0W = curPl[p][word];
+                            const std::uint32_t b1W = hiPl[p][word];
+                            const std::uint32_t b2W = b2Pl[p][word];
+                            const std::uint32_t nz = b0W | b1W | b2W;
+                            if (nz == 0u) continue;
+                            std::uint32_t any = nz;
+                            while (any != 0u) {
+                                const unsigned bit = static_cast<unsigned>(__builtin_ctz(any));
+                                any &= (any - 1u);
+                                const unsigned lvl = (((b2W >> bit) & 1u) << 2u) |
+                                                     (((b1W >> bit) & 1u) << 1u) |
+                                                     ((b0W >> bit) & 1u);
+                                const std::size_t idx = static_cast<std::size_t>(bandY + static_cast<int>(bit)) * kWidth + static_cast<std::size_t>(x);
+                                framebuffer[idx] = lut8[ch][lvl];
+                            }
+                            const std::uint32_t br0 = ~b0W & nz;
+                            const std::uint32_t br1 = ~b1W & br0;
+                            curPl[p][word] = b0W ^ nz;
+                            hiPl[p][word] = b1W ^ br0;
+                            b2Pl[p][word] = b2W ^ br1;
                         }
                     }
                 }
@@ -580,27 +661,31 @@ void runWavesBench(char* response, std::size_t capacity)
     std::uint32_t ns1_1024 = 0u, wfms1_1024 = 0u, oh1_1024 = 0u;
     std::uint32_t ns4_512 = 0u, wfms4_512 = 0u, oh4_512 = 0u;
     std::uint32_t ns4_1024 = 0u, wfms4_1024 = 0u, oh4_1024 = 0u;
-    std::uint32_t ns4_dpo = 0u, wfms4_dpo = 0u, oh4_dpo = 0u;
-    benchAccum(1u, 256u, 512, false, true, ns1_256, wfms1_256, oh1_256);
-    benchAccum(1u, 1024u, 256, false, true, ns1_1024, wfms1_1024, oh1_1024);
-    benchAccum(4u, 512u, 128, false, false, ns4_512, wfms4_512, oh4_512);
-    benchAccum(4u, 1024u, 128, false, true, ns4_1024, wfms4_1024, oh4_1024);
-    benchAccum(4u, 1024u, 128, true, true, ns4_dpo, wfms4_dpo, oh4_dpo);
+    std::uint32_t ns4_dpo4 = 0u, wfms4_dpo4 = 0u, oh4_dpo4 = 0u;
+    std::uint32_t ns4_dpo8 = 0u, wfms4_dpo8 = 0u, oh4_dpo8 = 0u;
+    benchAccum(1u, 256u, 512, 0u, true, ns1_256, wfms1_256, oh1_256);
+    benchAccum(1u, 1024u, 256, 0u, true, ns1_1024, wfms1_1024, oh1_1024);
+    benchAccum(4u, 512u, 128, 0u, false, ns4_512, wfms4_512, oh4_512);
+    benchAccum(4u, 1024u, 128, 0u, true, ns4_1024, wfms4_1024, oh4_1024);
+    benchAccum(4u, 1024u, 128, 4u, true, ns4_dpo4, wfms4_dpo4, oh4_dpo4);
+    benchAccum(4u, 1024u, 128, 8u, true, ns4_dpo8, wfms4_dpo8, oh4_dpo8);
 
     /* Restore clean UI framebuffer */
     last_ui_revision = ~std::uint64_t{0};
     refreshFrame();
     std::snprintf(response, capacity,
-        "OK t=%lu w1_256=%lu w1k=%lu w4_512=%lu w4k=%lu dpo4=%lu oh=%lu/%lu/%lu\n",
+        "OK t=%lu w1_256=%lu w1k=%lu w4_512=%lu w4k=%lu dpo4=%lu dpo8=%lu oh=%lu/%lu/%lu/%lu\n",
         static_cast<unsigned long>(trig_ns),
         static_cast<unsigned long>(wfms1_256),
         static_cast<unsigned long>(wfms1_1024),
         static_cast<unsigned long>(wfms4_512),
         static_cast<unsigned long>(wfms4_1024),
-        static_cast<unsigned long>(wfms4_dpo),
+        static_cast<unsigned long>(wfms4_dpo4),
+        static_cast<unsigned long>(wfms4_dpo8),
         static_cast<unsigned long>(oh4_512),
         static_cast<unsigned long>(oh4_1024),
-        static_cast<unsigned long>(oh4_dpo));
+        static_cast<unsigned long>(oh4_dpo4),
+        static_cast<unsigned long>(oh4_dpo8));
 }
 
 bool setVerticalDropdown(std::size_t ch, int section, const char* tileTitle, int optionIndex)
@@ -1101,9 +1186,23 @@ bool applyCommand(const char* command, char* response, std::size_t capacity)
 void publishUi()
 {
     static char ui_buf[FREESCOPE_AMP_UI_JSON_BYTES];
+    static char last_ui_buf[FREESCOPE_AMP_UI_JSON_BYTES];
+    static std::size_t last_ui_len = 0u;
+    static std::uint64_t last_ui_hash = 0u;
     const std::size_t len = freescope::amp::buildUiJson(model, ui_buf, sizeof(ui_buf));
-    if (len > 0u) {
-        (void)freescope_amp_ui_publish(ipc, ui_buf, len);
+    if (len == 0u) return;
+    std::uint64_t h = 1469598103934665603ULL;
+    for (std::size_t i = 0u; i < len; ++i) {
+        h ^= static_cast<std::uint8_t>(ui_buf[i]);
+        h *= 1099511628211ULL;
+    }
+    if (len == last_ui_len && h == last_ui_hash && std::memcmp(ui_buf, last_ui_buf, len) == 0) {
+        return; /* Byte-identical UI snapshot: skip IPC publish & CPU1 WebSocket broadcast! */
+    }
+    if (freescope_amp_ui_publish(ipc, ui_buf, len)) {
+        std::memcpy(last_ui_buf, ui_buf, len);
+        last_ui_len = len;
+        last_ui_hash = h;
     }
 }
 
