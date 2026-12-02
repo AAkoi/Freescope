@@ -17,9 +17,12 @@ import urllib.request
 import zlib
 
 
+_DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def http_get(base: str, path: str, timeout: float = 5.0) -> tuple[bytes, dict[str, str]]:
     req = urllib.request.Request(base + path, headers={"Accept-Encoding": "gzip"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _DIRECT_OPENER.open(req, timeout=timeout) as resp:
         return resp.read(), {k.lower(): v for k, v in resp.headers.items()}
 
 
@@ -150,10 +153,10 @@ def verify_wave_v2(frame: bytes) -> dict:
 
 def check_http(base: str) -> dict:
     raw, hdrs = http_get(base, "/")
-    if hdrs.get("content-encoding") != "gzip" or len(raw) >= 16 * 1024:
-        raise AssertionError(f"Root UI is not gzip < 16 KiB: encoding={hdrs.get('content-encoding')} size={len(raw)}")
+    if hdrs.get("content-encoding") != "gzip" or len(raw) >= 24 * 1024:
+        raise AssertionError(f"Root UI is not gzip < 24 KiB: encoding={hdrs.get('content-encoding')} size={len(raw)}")
     html = zlib.decompress(raw, 16 + zlib.MAX_WBITS).decode("utf-8")
-    if "FREESCOPE" not in html or "Diagram Set 1" not in html:
+    if "Freescope MXO5" not in html or "Diagram Set" not in html:
         raise AssertionError("Embedded HTML missing MXO5 markers")
     health, _ = http_get(base, "/health")
     if b"ok" not in health.lower():

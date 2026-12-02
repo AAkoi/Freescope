@@ -127,7 +127,17 @@ int main(int argc, char** argv)
         previous = now;
         const int steps = platform::takeEncoderSteps();
         if(steps != 0) {
-            view.knobTurn(steps);
+            if(model.menuOpen()) {
+                view.knobTurn(steps);
+            }
+            else if(platform::takeEncoderShiftHeld()) {
+                model.stepChannelScale(-steps);
+                view.refresh();
+            }
+            else {
+                model.stepTimebasePublic(-steps);
+                view.refresh();
+            }
         }
         lv_timer_handler();
         platform::sleepMs(5);

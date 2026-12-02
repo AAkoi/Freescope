@@ -8,7 +8,7 @@ using namespace ui;
 
 namespace {
 
-constexpr int kSeamGrab = 12;
+constexpr int kSeamGrab = 22;
 constexpr int kMoveThreshold = 12;
 
 double clampFraction(double value, double low, double high)
@@ -64,6 +64,26 @@ void ScopeView::diagramInput(lv_event_t* event)
             }
             else if(key == 'c' || key == 'C') {
                 view->model_.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::AddCursor));
+            }
+            else if(key == 'f' || key == 'F') {
+                view->model_.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::AddSpectrum));
+            }
+            else if(key == 0x1A) { /* Ctrl+Z */
+                view->model_.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::Undo));
+            }
+            else if(key == 0x19) { /* Ctrl+Y */
+                view->model_.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::Redo));
+            }
+            else if(key == LV_KEY_DEL) {
+                view->model_.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::Delete));
+            }
+            else if(key == '0') {
+                view->model_.setChannelOffsetDivisions(view->model_.selectedChannelIndex(), 0.0);
+                view->model_.setHorizontalPositionDivisions(0.0);
+                view->model_.showInfoToast("Offset & H-Pos centered");
+            }
+            else if(key == '?') {
+                view->model_.showInfoToast("Keys: Space=Run A=Auto S=Single M=Menu Z=Zoom C=Cur F=FFT 0=Zero Ctrl+Z/Y");
             }
             else if(key >= '1' && key <= '4') {
                 view->model_.dispatch(UiAction::SelectChannel, static_cast<int>(key - '1'));
@@ -252,7 +272,26 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
             const int paneHeight = (primary.y2 - primary.y1) * 30 / 100;
             zoomPaneTop = primary.y2 - paneHeight;
             if(p.y >= zoomPaneTop) {
-                drag_ = DragZoomPane;
+                /* Allow dragging X1/X2 cursors inside the zoomed inset before panning the zoom window. */
+                bool grabbedZoomCursor = false;
+                if(model_.cursorsEnabled()) {
+                    const ZoomState& zoom = model_.zoomState();
+                    const double z0 = clampFraction(zoom.centerFraction - zoom.widthFraction * 0.5, 0.0, 1.0);
+                    const double z1 = clampFraction(zoom.centerFraction + zoom.widthFraction * 0.5, 0.0, 1.0);
+                    const double w = static_cast<double>(primary.x2 - primary.x1);
+                    if(z1 > z0) {
+                        const double zx1 = primary.x1 + ((model_.cursorOneFraction() - z0) / (z1 - z0)) * w;
+                        const double zx2 = primary.x1 + ((model_.cursorTwoFraction() - z0) / (z1 - z0)) * w;
+                        if(std::abs(p.x - zx1) <= 22.0 || std::abs(p.x - zx2) <= 22.0) {
+                            drag_ = DragCursor;
+                            dragChannel_ = std::abs(p.x - zx1) <= std::abs(p.x - zx2) ? 0 : 1;
+                            grabbedZoomCursor = true;
+                        }
+                    }
+                }
+                if(!grabbedZoomCursor) {
+                    drag_ = DragZoomPane;
+                }
             }
             else {
                 const ZoomState& zoom = model_.zoomState();
@@ -261,8 +300,8 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
                 const double halfWidth = zoom.widthFraction * width * 0.5;
                 const double leftEdge = centerX - halfWidth;
                 const double rightEdge = centerX + halfWidth;
-                if(std::abs(p.x - leftEdge) <= 18) drag_ = DragZoomLeft;
-                else if(std::abs(p.x - rightEdge) <= 18) drag_ = DragZoomRight;
+                if(std::abs(p.x - leftEdge) <= 22) drag_ = DragZoomLeft;
+                else if(std::abs(p.x - rightEdge) <= 22) drag_ = DragZoomRight;
                 else if(p.x >= leftEdge && p.x <= rightEdge) drag_ = DragZoomCenter;
             }
         }
@@ -306,7 +345,7 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
                 if(drag_ == DragPan && model_.cursorsEnabled() && slot == cursorPane) {
                     const double x1 = a.x1 + model_.cursorOneFraction() * (a.x2 - a.x1);
                     const double x2 = a.x1 + model_.cursorTwoFraction() * (a.x2 - a.x1);
-                    if(std::abs(p.x - x1) <= 16.0 || std::abs(p.x - x2) <= 16.0) {
+                    if(std::abs(p.x - x1) <= 22.0 || std::abs(p.x - x2) <= 22.0) {
                         drag_ = DragCursor;
                         dragChannel_ = std::abs(p.x - x1) <= std::abs(p.x - x2) ? 0 : 1;
                     }
@@ -318,7 +357,7 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
                         const double y2 = std::clamp(
                             (a.y1 + paneH * 0.5) - model_.displayDivisions(refCh, model_.cursorYVolts(1)) * (paneH * 0.1),
                             static_cast<double>(a.y1 + 14), static_cast<double>(a.y2 - 28));
-                        if(std::abs(p.y - y1) <= 16.0 || std::abs(p.y - y2) <= 16.0) {
+                        if(std::abs(p.y - y1) <= 22.0 || std::abs(p.y - y2) <= 22.0) {
                             drag_ = DragCursorY;
                             dragChannel_ = std::abs(p.y - y1) <= std::abs(p.y - y2) ? 0 : 1;
                         }
@@ -373,9 +412,18 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
                 }
                 break;
             }
-            case DragCursor:
-                model_.setCursorFraction(dragChannel_, clampFraction((p.x - a.x1) / w, 0.02, 0.98));
+            case DragCursor: {
+                double frac = clampFraction((p.x - a.x1) / w, 0.0, 1.0);
+                const int zTop = a.y2 - (a.y2 - a.y1) * 30 / 100;
+                if(slot == 0 && model_.zoomState().active && dragStart_.y >= zTop) {
+                    const ZoomState& z = model_.zoomState();
+                    const double z0 = clampFraction(z.centerFraction - z.widthFraction * 0.5, 0.0, 1.0);
+                    const double z1 = clampFraction(z.centerFraction + z.widthFraction * 0.5, 0.0, 1.0);
+                    frac = z0 + frac * (z1 - z0);
+                }
+                model_.setCursorFraction(dragChannel_, clampFraction(frac, 0.02, 0.98));
                 break;
+            }
             case DragCursorY: {
                 static constexpr double kProbeMult[4] = {1.0, 10.0, 100.0, 1000.0};
                 const auto& ch = model_.channels()[model_.selectedChannelIndex()];

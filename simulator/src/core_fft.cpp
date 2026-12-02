@@ -21,6 +21,12 @@ double windowWeight(SpectrumWindow window, std::size_t index)
         case SpectrumWindow::Rectangular: return 1.0;
         case SpectrumWindow::Blackman:
             return 0.42 - 0.5 * std::cos(phase) + 0.08 * std::cos(2.0 * phase);
+        case SpectrumWindow::BlackmanHarris:
+            return 0.35875 - 0.48829 * std::cos(phase) + 0.14128 * std::cos(2.0 * phase) -
+                0.01168 * std::cos(3.0 * phase);
+        case SpectrumWindow::FlatTop:
+            return 0.21557895 - 0.41663158 * std::cos(phase) + 0.277263158 * std::cos(2.0 * phase) -
+                0.083578947 * std::cos(3.0 * phase) + 0.006947368 * std::cos(4.0 * phase);
     }
     return 1.0;
 }

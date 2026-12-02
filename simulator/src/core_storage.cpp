@@ -279,7 +279,7 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
        !reader.value(snapshot.horizontalPosition) || !reader.value(snapshot.horizontalReference) ||
        !reader.bytes(snapshot.cursorX.data(), sizeof(snapshot.cursorX)) ||
        !reader.bytes(snapshot.cursorY.data(), sizeof(snapshot.cursorY)) ||
-       !reader.value(snapshot.spectrumSpanIndex) || !readEnum(snapshot.spectrumWindow, 3) ||
+       !reader.value(snapshot.spectrumSpanIndex) || !readEnum(snapshot.spectrumWindow, 5) ||
        !reader.bytes(snapshot.measurementEnabled.data(), sizeof(snapshot.measurementEnabled)) ||
        !readBool(snapshot.zoom.active) || !reader.value(snapshot.zoom.centerFraction) ||
        !reader.value(snapshot.zoom.widthFraction) || !reader.value(snapshot.zoomTimebaseIndex) ||
@@ -573,7 +573,7 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
        !reader.value(restored.horizontalPosition) || !reader.value(restored.horizontalReference) ||
        !reader.bytes(restored.cursorX.data(), sizeof(restored.cursorX)) ||
        !reader.bytes(restored.cursorY.data(), sizeof(restored.cursorY)) ||
-       !reader.value(restored.spectrumSpanIndex) || !readEnum(restored.spectrumWindow, 3) ||
+       !reader.value(restored.spectrumSpanIndex) || !readEnum(restored.spectrumWindow, 5) ||
        !reader.bytes(restored.measurementEnabled.data(), sizeof(restored.measurementEnabled)) ||
        !readBool(restored.zoom.active) || !reader.value(restored.zoom.centerFraction) ||
        !reader.value(restored.zoom.widthFraction) || !reader.value(restored.zoomTimebaseIndex)) {

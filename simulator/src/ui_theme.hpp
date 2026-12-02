@@ -34,7 +34,7 @@ inline lv_area_t pixelArea(int x1, int y1, int x2, int y2)
 /* Canvas bands (2160 x 1080). */
 constexpr int kScreenW = 2160;
 constexpr int kScreenH = 1080;
-constexpr int kToolbarH = 84;
+constexpr int kToolbarH = 88;
 constexpr int kSignalBarH = 96;
 constexpr int kDiagramY = kToolbarH;
 constexpr int kDiagramH = kScreenH - kToolbarH - kSignalBarH;
@@ -45,9 +45,9 @@ constexpr int kToolButtonW = 92;
 constexpr int kStatusHeaderH = 22;
 constexpr int kStatusX = 1020;
 
-/* Result table strip under the diagrams (DESIGN §7 item 8: 24 px tab strip). */
-constexpr int kResultTableH = 92;
-constexpr int kResultTabH = 24;
+/* Result table strip under the diagrams (44 px touch-friendly tab strip). */
+constexpr int kResultTableH = 114;
+constexpr int kResultTabH = 44;
 constexpr int kResultTab1W = 240;
 constexpr int kResultTab2W = 200;
 
@@ -70,7 +70,7 @@ constexpr lv_area_t kDialogArea{kScreenW - kNavW - kDialogW, kMenuTop,
 /* Diagram internals. */
 constexpr int kGapSeam = 4;
 constexpr int kAxisGutter = 74;
-constexpr int kTabH = 30;
+constexpr int kTabH = 40;
 
 inline lv_color_t hex(unsigned v) { return lv_color_hex(v); }
 
@@ -84,7 +84,7 @@ inline lv_color_t seam() { return hex(0x485861); }
 inline lv_color_t accent() { return hex(0x008FF5); }
 inline lv_color_t textPrimary() { return hex(0xF2F5F7); }
 inline lv_color_t textSecondary() { return hex(0xA8B6BF); }
-inline lv_color_t textDisabled() { return hex(0x6B7A84); }
+inline lv_color_t textDisabled() { return hex(0x899AA5); }
 inline lv_color_t gridDot() { return hex(0x4A555C); }
 inline lv_color_t gridAxis() { return hex(0x7C8890); }
 inline lv_color_t triggerCyan() { return hex(0x14C8F0); }

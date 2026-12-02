@@ -206,9 +206,9 @@ void testVertical()
     assert(dialog.channelTabEnabled[0] && dialog.channelTabEnabled[1] && dialog.channelTabEnabled[2] &&
            !dialog.channelTabEnabled[3]);
     assert(dialog.activeChannelTab == 0);
-    assert(dialog.tiles.size() == 9);
-    const std::array<std::pair<int, int>, 9> expectedPositions{{
-        {0, 0}, {0, 1}, {1, 1}, {0, 2}, {0, 3}, {1, 3}, {0, 4}, {0, 5}, {0, 6},
+    assert(dialog.tiles.size() == 10);
+    const std::array<std::pair<int, int>, 10> expectedPositions{{
+        {0, 0}, {0, 1}, {1, 1}, {0, 2}, {1, 2}, {0, 3}, {1, 3}, {0, 4}, {0, 5}, {0, 6},
     }};
     for(std::size_t i = 0; i < dialog.tiles.size(); ++i) {
         assert(dialog.tiles[i].enabled);
@@ -219,6 +219,7 @@ void testVertical()
     assert(tile(model, "Vertical scale").value == "100 mV/div");
     assert(tile(model, "Offset").value == "0 V");
     assert(tile(model, "Position").value == "0 div");
+    assert(tile(model, "Bandwidth").value == "Full");
     assert(tile(model, "Coupling").value == "DC");
     assert(tile(model, "Termination").value == u8"50 \u03A9");
     assert(!tile(model, "Invert channel").on);
@@ -263,8 +264,10 @@ void testVertical()
     model.dispatch(UiAction::SelectSection, 1);
     assert(model.dialog().tiles.size() == 2);
     edit(model, "Bandwidth");
-    assert(tile(model, "Bandwidth").value == "20 MHz" && model.signalCards()[0].bandwidth == "Full");
+    assert(tile(model, "Bandwidth").value == "20 MHz" && model.signalCards()[0].bandwidth == "20 MHz");
     edit(model, "Limit bandwidth");
+    assert(model.signalCards()[0].bandwidth == "Full");
+    edit(model, "Bandwidth");
     assert(model.signalCards()[0].bandwidth == "20 MHz");
     edit(model, "Bandwidth");
     assert(model.signalCards()[0].bandwidth == "200 MHz");
@@ -412,9 +415,12 @@ void testAxisAndOtherPages()
     assert(nav.size() == 10 && !nav[7].enabled && nav[1].selected);
 
     toolbar(model, ToolbarCommand::Settings);
-    model.setTileText(tileIndex(model, "Language"), "French");
-    edit(model, "Brightness", -20);
-    assert(tile(model, "Brightness").value == "80%");
+    assert(model.dialog().tiles.size() == 5);
+    model.setDisplayIntensity(false, 90);
+    model.setDisplayIntensity(false, 80);
+    assert(tile(model, "Waveform intensity").value == "80%");
+    toolbar(model, ToolbarCommand::Undo);
+    assert(tile(model, "Waveform intensity").value == "100%");
     open(model, MenuPage::Spectrum);
     edit(model, "Span", 1);
     edit(model, "Window");
@@ -714,12 +720,10 @@ void testSettingsSerializationAndCsv()
     edit(model, "Persistence");
     edit(model, "Grid intensity", 10);
     edit(model, "Trace style");
-    edit(model, "Backlight", -20);
     assert(model.displaySettings().intensity == 90);
     assert(model.displaySettings().persistence == PersistenceMode::Short);
     assert(model.displaySettings().gridIntensity == 60);
     assert(model.displaySettings().traceStyle == TraceStyle::Dots);
-    assert(model.displaySettings().backlight == 80);
 
     model.dispatch(UiAction::Force);
     model.dispatch(UiAction::Force);
@@ -1184,7 +1188,9 @@ void testUiAuditRegressions()
     const auto revBefore = live.revision();
     assert(live.ingestExternalCapture(ext));
     assert(live.revision() == revBefore);
-    assert(live.dialog().tiles[4].value == "400 mV");
+    assert(live.dialog().tiles[4].title == "+ Vpp & RMS");
+    assert(live.dialog().tiles[5].title == "+ Freq / Rise / Duty");
+    assert(live.dialog().tiles[6].value == "400 mV");
 
     /* 7. Phase B ergonomics: extended timebase (up to 500 ms/div), Y-cursor setter, numeric keypad API. */
     assert(live.setTimebaseSecondsPerDivision(500e-3));

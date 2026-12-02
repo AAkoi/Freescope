@@ -79,9 +79,9 @@ void ScopeView::drawDialog(lv_layer_t* layer)
     /* header */
     fillRect(layer, o.x1, o.y1, o.x2, o.y1 + kDialogHeaderH - 1, duskSlate(), dialogOpacity_);
     drawText(layer, d.title, o.x1 + 22, o.y1 + 12, 220, font(FontSize::Body), textPrimary());
-    /* Header dialog opacity slider (UI-012: live 65%-100% transparency control). */
+    /* Header dialog opacity slider (UI-012: live 65%-100% transparency control + % readout). */
     const int opLeft = o.x1 + 250;
-    const int opRight = o.x2 - 170;
+    const int opRight = o.x2 - 216;
     const int opSpan = std::max(1, opRight - opLeft - 14);
     const int opNorm = std::clamp<int>(dialogOpacity_, 165, 255) - 165;
     const int opThumbX = opLeft + (opNorm * opSpan) / 90;
@@ -89,6 +89,9 @@ void ScopeView::drawDialog(lv_layer_t* layer)
     fillRect(layer, opLeft, o.y1 + 27, opThumbX + 7, o.y1 + 29, accent());
     fillRect(layer, opThumbX, o.y1 + 15, opThumbX + 14, o.y1 + 41, slateSteel());
     strokeRect(layer, opThumbX, o.y1 + 15, opThumbX + 14, o.y1 + 41, accent(), 1);
+    FixedString<12> opPct;
+    opPct.format("%d%%", (std::clamp<int>(dialogOpacity_, 165, 255) * 100 + 127) / 255);
+    drawText(layer, opPct, opRight + 8, o.y1 + 18, 46, font(FontSize::Tiny), textSecondary());
     drawIcon(layer, Icon::Help, o.x2 - 110, o.y1 + 28, textPrimary(), 0.7);
     drawIcon(layer, Icon::Close, o.x2 - 34, o.y1 + 28, textPrimary(), 0.9);
     dialogHits_.push_back({{opLeft - 6, o.y1 + 8, opRight + 6, o.y1 + kDialogHeaderH - 8}, HitOpacitySlider, 0, 0});
@@ -179,17 +182,17 @@ void ScopeView::drawDialog(lv_layer_t* layer)
                 drawToggle(layer, x + w - 14, cy, t.on, t.enabled);
                 break;
             case TileKind::Value:
-                drawText(layer, t.value, x + 90, cy - 14, w - 104, font(FontSize::Body, true), ink,
+                drawText(layer, t.value, x + 98, cy - 14, w - 110, font(FontSize::Body, true), ink,
                          LV_TEXT_ALIGN_RIGHT);
                 for(int s = 0; s < 2 && t.enabled; ++s) {
-                    const int sx = x + 6 + s * 40;
+                    const int sx = x + 4 + s * 46;
                     const bool sp = pressedTile_ == tileToken(idx, s == 0 ? -1 : 1);
-                    fillRect(layer, sx, y + 34, sx + 34, y + kTileH - 5, sp ? accent() : slateSteel());
-                    drawLine(layer, sx + 10, cy, sx + 24, cy, textPrimary(), 2);
+                    fillRect(layer, sx, y + 32, sx + 43, y + 75, sp ? accent() : slateSteel());
+                    drawLine(layer, sx + 15, cy, sx + 29, cy, textPrimary(), 2);
                     if(s == 1) {
-                        drawLine(layer, sx + 17, cy - 7, sx + 17, cy + 7, textPrimary(), 2);
+                        drawLine(layer, sx + 22, cy - 7, sx + 22, cy + 7, textPrimary(), 2);
                     }
-                    dialogHits_.push_back({{sx, y + 34, sx + 34, y + kTileH - 5}, HitStep, idx,
+                    dialogHits_.push_back({{sx, y + 32, sx + 43, y + 75}, HitStep, idx,
                                            s == 0 ? -1 : 1});
                 }
                 break;
@@ -244,21 +247,21 @@ void ScopeView::drawDialog(lv_layer_t* layer)
                 break;
             }
             case TileKind::Slot: {
-                const int buttonY = y + 37;
+                const int buttonY = y + 32;
                 const int saveX = x + w - 214;
                 const int recallX = x + w - 108;
                 drawText(layer, t.value, x + 12, y + 43, w - 238, font(FontSize::Small),
                          t.on ? textPrimary() : textSecondary());
-                fillRect(layer, saveX, buttonY, saveX + 96, buttonY + 32,
+                fillRect(layer, saveX, buttonY, saveX + 95, buttonY + 43,
                          pressedTile_ == tileToken(idx, -1) ? accent() : slateSteel());
-                fillRect(layer, recallX, buttonY, recallX + 96, buttonY + 32,
+                fillRect(layer, recallX, buttonY, recallX + 95, buttonY + 43,
                          pressedTile_ == tileToken(idx, 1) ? accent() : (t.on ? slateSteel() : deepSlate()));
-                drawText(layer, "Save", saveX, buttonY + 8, 97, font(FontSize::Small),
+                drawText(layer, "Save", saveX, buttonY + 12, 96, font(FontSize::Small),
                          textPrimary(), LV_TEXT_ALIGN_CENTER);
-                drawText(layer, "Recall", recallX, buttonY + 8, 97, font(FontSize::Small),
+                drawText(layer, "Recall", recallX, buttonY + 12, 96, font(FontSize::Small),
                          t.on ? textPrimary() : textDisabled(), LV_TEXT_ALIGN_CENTER);
-                dialogHits_.push_back({{saveX, buttonY, saveX + 96, buttonY + 32}, HitSlotSave, idx, -1});
-                dialogHits_.push_back({{recallX, buttonY, recallX + 96, buttonY + 32}, HitSlotRecall, idx, 1});
+                dialogHits_.push_back({{saveX, buttonY, saveX + 95, buttonY + 43}, HitSlotSave, idx, -1});
+                dialogHits_.push_back({{recallX, buttonY, recallX + 95, buttonY + 43}, HitSlotRecall, idx, 1});
                 break;
             }
         }
@@ -268,7 +271,7 @@ void ScopeView::drawDialog(lv_layer_t* layer)
     if(openDropdownTile_ >= 0) {
         const DropdownOptionList opts = model_.dropdownOptions(openDropdownTile_);
         if(opts.count > 0) {
-            constexpr int kOptH = 42;
+            constexpr int kOptH = 46;
             const int cols = opts.count > 6 ? 2 : 1;
             const int rows = static_cast<int>((opts.count + static_cast<std::size_t>(cols) - 1U) /
                                               static_cast<std::size_t>(cols));
@@ -323,7 +326,7 @@ void ScopeView::onDialogInput(lv_event_code_t code, const lv_point_t& p)
         if(hit != nullptr && hit->kind == HitOpacitySlider) {
             dialogOpacityDrag_ = true;
             const int opLeft = kDialogArea.x1 + 250;
-            const int opRight = kDialogArea.x2 - 170;
+            const int opRight = kDialogArea.x2 - 216;
             const int clamped = std::clamp<int>(p.x, opLeft, opRight);
             dialogOpacity_ = static_cast<lv_opa_t>(165 + ((clamped - opLeft) * 90) / std::max(1, opRight - opLeft));
             lv_obj_invalidate(dialog_);
@@ -339,7 +342,7 @@ void ScopeView::onDialogInput(lv_event_code_t code, const lv_point_t& p)
     }
     else if(code == LV_EVENT_PRESSING && dialogOpacityDrag_) {
         const int opLeft = kDialogArea.x1 + 250;
-        const int opRight = kDialogArea.x2 - 170;
+        const int opRight = kDialogArea.x2 - 216;
         const int clamped = std::clamp<int>(p.x, opLeft, opRight);
         dialogOpacity_ = static_cast<lv_opa_t>(165 + ((clamped - opLeft) * 90) / std::max(1, opRight - opLeft));
         lv_obj_invalidate(dialog_);

@@ -23,11 +23,13 @@ namespace freescope::platform {
 namespace {
 
 int g_wheelSteps = 0;
+bool g_wheelShift = false;
 
 int wheelWatcher(void*, SDL_Event* event)
 {
     if(event->type == SDL_MOUSEWHEEL) {
         g_wheelSteps += event->wheel.y;
+        g_wheelShift = (SDL_GetModState() & KMOD_SHIFT) != 0;
     }
     return 0;
 }
@@ -54,6 +56,11 @@ void placeDesktopWindow()
 constexpr char settingsFile[] = "freescope-settings.bin";
 
 } // namespace
+
+bool takeEncoderShiftHeld()
+{
+    return g_wheelShift;
+}
 
 bool initialize(bool softwareRenderer)
 {

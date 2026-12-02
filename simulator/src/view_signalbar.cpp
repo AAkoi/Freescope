@@ -60,7 +60,7 @@ void ScopeView::drawSignalBar(lv_layer_t* layer)
             strokeRect(layer, x, kSignalBarY, x + kCardW - 2, kScreenH - 1, color, 2);
         }
         signalHits_.push_back({{x, kSignalBarY, x + kCardW - 2, kScreenH - 1}, HitCard, static_cast<int>(i), 0});
-        signalHits_.push_back({{x + kCardW - 42, kSignalBarY, x + kCardW - 2, kSignalBarY + kCardHeaderH + 4},
+        signalHits_.push_back({{x + kCardW - 46, kSignalBarY, x + kCardW - 2, kSignalBarY + 43},
                                HitCardClose, static_cast<int>(i), 0});
         x += kCardW;
     }
@@ -177,13 +177,16 @@ void ScopeView::onSignalInput(lv_event_code_t code, const lv_point_t& p)
                 model_.dispatch(UiAction::SelectChannel, hit->a);
             }
             else if(hit->kind == HitActivator) {
-                /* Math and Ref open their menu page; Spec toggles the spectrum. */
+                /* Math opens Math; Ref opens Save/Recall setups; Spec toggles the spectrum. */
                 if(hit->a == 2) {
                     model_.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::AddSpectrum));
                 }
+                else if(hit->a == 1) {
+                    model_.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::SaveRecall));
+                    model_.showInfoToast("Reference / Saved Setups");
+                }
                 else {
-                    model_.dispatch(UiAction::SelectPage,
-                                    static_cast<int>(hit->a == 0 ? MenuPage::Math : MenuPage::Vertical));
+                    model_.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::Math));
                     if(!model_.menuOpen()) {
                         model_.dispatch(UiAction::ToggleMenu);
                     }

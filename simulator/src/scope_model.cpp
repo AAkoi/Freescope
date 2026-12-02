@@ -1770,8 +1770,8 @@ ToolbarItemState ScopeModel::toolbarState(ToolbarCommand command) const
             return {!settings_.analysis.empty() || !settings_.measurementResults.empty(), false};
         case ToolbarCommand::AddCursor: return {true, cursorsEnabled()};
         case ToolbarCommand::RunStop: return {true, isRunning()};
-        case ToolbarCommand::Preset:
-        case ToolbarCommand::Settings: return {true, false};
+        case ToolbarCommand::Preset: return {true, false};
+        case ToolbarCommand::Settings: return {true, menuOpen_ && page_ == MenuPage::Settings};
     }
     return {false, false};
 }
@@ -1795,12 +1795,36 @@ void ScopeModel::commit(Settings previous)
     if(previous == settings_) {
         return;
     }
+    lastEditGroup_ = EditGroup::None;
+    lastEditTarget_ = -1;
     refreshTriggerState(previous);
     if(undo_.full()) {
         undo_.erase(std::size_t{0});
     }
     undo_.push_back(std::move(previous));
     redo_.clear();
+    markRevisionChanged();
+}
+
+void ScopeModel::commitContinuous(EditGroup group, int target, Settings previous)
+{
+    if(previous == settings_) {
+        return;
+    }
+    if(group != EditGroup::None && lastEditGroup_ == group && lastEditTarget_ == target && !undo_.empty()) {
+        refreshTriggerState(previous);
+        redo_.clear();
+        markRevisionChanged();
+        return;
+    }
+    refreshTriggerState(previous);
+    if(undo_.full()) {
+        undo_.erase(std::size_t{0});
+    }
+    undo_.push_back(std::move(previous));
+    redo_.clear();
+    lastEditGroup_ = group;
+    lastEditTarget_ = target;
     markRevisionChanged();
 }
 
@@ -1815,6 +1839,8 @@ void ScopeModel::restore(StaticVector<Settings, kUndoCapacity>& from,
     if(from.empty()) {
         return;
     }
+    lastEditGroup_ = EditGroup::None;
+    lastEditTarget_ = -1;
     if(to.full()) {
         to.erase(std::size_t{0});
     }
@@ -1833,7 +1859,7 @@ void ScopeModel::setTriggerLevelVolts(double volts)
         const double probe = probeRatioScale(src.probeRatioIndex);
         const double limit = std::max(2.0 * probe, src.voltsPerDivision * probe * 5.0);
         settings_.triggerLevel = std::clamp(volts, -limit, limit);
-        commit(std::move(previous));
+        commitContinuous(EditGroup::TriggerLevel, static_cast<int>(triggerSource()), std::move(previous));
     }
 }
 
@@ -1851,7 +1877,7 @@ void ScopeModel::setHorizontalPositionDivisions(double divisions)
     if(std::isfinite(divisions)) {
         auto previous = settings_;
         settings_.horizontalPosition = std::clamp(divisions, -5.0, 5.0);
-        commit(std::move(previous));
+        commitContinuous(EditGroup::HorizontalPos, 0, std::move(previous));
     }
 }
 
@@ -1860,7 +1886,7 @@ void ScopeModel::setChannelOffsetDivisions(std::size_t ch, double divisions)
     if(ch < kChannelCount && std::isfinite(divisions)) {
         auto previous = settings_;
         settings_.channels[ch].offsetDivisions = std::clamp(divisions, -3.5, 3.5);
-        commit(std::move(previous));
+        commitContinuous(EditGroup::ChannelOffset, static_cast<int>(ch), std::move(previous));
     }
 }
 
@@ -1869,7 +1895,7 @@ void ScopeModel::setDisplayIntensity(bool grid, int percentage)
     auto previous = settings_;
     int& value = grid ? settings_.display.gridIntensity : settings_.display.intensity;
     value = std::clamp(percentage, 0, 100);
-    commit(std::move(previous));
+    commitContinuous(EditGroup::DisplayIntensity, grid ? 1 : 0, std::move(previous));
 }
 
 void ScopeModel::setPersistenceMode(PersistenceMode mode)
@@ -1900,7 +1926,7 @@ void ScopeModel::setCursorFraction(int which, double fraction)
     if((which == 0 || which == 1) && std::isfinite(fraction)) {
         auto previous = settings_;
         settings_.cursorX[which] = std::clamp(fraction, 0.02, 0.98);
-        commit(std::move(previous));
+        commitContinuous(EditGroup::CursorX, which, std::move(previous));
     }
 }
 
@@ -1912,7 +1938,7 @@ void ScopeModel::setCursorYVolts(int which, double volts)
         const double probe = probeRatioScale(ch.probeRatioIndex);
         const double limit = std::max(2.0 * probe, ch.voltsPerDivision * probe * 5.0);
         settings_.cursorY[static_cast<std::size_t>(which)] = std::clamp(volts, -limit, limit);
-        commit(std::move(previous));
+        commitContinuous(EditGroup::CursorY, which, std::move(previous));
     }
 }
 
@@ -1951,7 +1977,7 @@ void ScopeModel::setZoomWindow(double centerFraction, double widthFraction)
         zoom.centerFraction = std::clamp(centerFraction, halfWidth, 1.0 - halfWidth);
         settings_.zoom.secondsPerDivision = zoom.widthFraction * secondsPerDivision();
         settings_.zoomTimebaseIndex = nearestTimebaseIndex(settings_.zoom.secondsPerDivision);
-        commit(std::move(previous));
+        commitContinuous(EditGroup::ZoomWindow, 0, std::move(previous));
     }
 }
 
@@ -2297,6 +2323,7 @@ void ScopeModel::useToolbar(ToolbarCommand command)
     auto previous = settings_;
     switch(command) {
         case ToolbarCommand::Measure:
+            settings_.measurementSource = selectedChannel_;
             selectPage(MenuPage::Measurement);
             addMeasurement();
             break;
@@ -2305,7 +2332,9 @@ void ScopeModel::useToolbar(ToolbarCommand command)
         case ToolbarCommand::Delete: deleteAnalysis(); break;
         case ToolbarCommand::AddCursor:
             toggleAnalysis(AnalysisKind::Cursors);
-            selectPage(MenuPage::Cursor);
+            page_ = MenuPage::Cursor;
+            section_ = 0;
+            activeTile_ = 0;
             break;
         case ToolbarCommand::RunStop: toggleRunning(); break;
         case ToolbarCommand::Preset:

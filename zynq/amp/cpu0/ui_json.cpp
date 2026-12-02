@@ -234,6 +234,8 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
         o.key("tbns"); o.num(static_cast<long long>(std::llround(m.secondsPerDivision() * 1e9)));
         o.key("hpos"); o.num(static_cast<long long>(std::llround(m.horizontalPositionDivisions() * 1000.0)));
         o.key("spec"); o.boolean(m.spectrumEnabled());
+        o.key("spw"); o.num(static_cast<int>(m.spectrumWindow()));
+        o.key("sps"); o.num(static_cast<long long>(std::llround(m.spectrumSpanHz())));
         o.key("math"); o.boolean(m.mathEnabled());
         o.key("mop"); o.num(static_cast<int>(m.mathOperation()));
 

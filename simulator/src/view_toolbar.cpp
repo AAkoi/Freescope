@@ -103,7 +103,7 @@ void ScopeView::drawToolbar(lv_layer_t* layer)
     fillRect(layer, x, kToolbarH / 2 - 1, x + kGearW - 1, kToolbarH / 2 - 1, deepSlate());
     drawIcon(layer, Icon::Gear, x + kGearW / 2, 20, textPrimary(), 0.8);
     drawText(layer, "Single", x, kToolbarH / 2 + 12, kGearW, caption,
-             singleArmed ? textPrimary() : textPrimary(), LV_TEXT_ALIGN_CENTER);
+             singleArmed ? textPrimary() : textSecondary(), LV_TEXT_ALIGN_CENTER);
     toolbarHits_.push_back({{x, 0, x + kGearW - 1, kToolbarH / 2 - 1},
                             static_cast<int>(ToolbarCommand::Settings), 1, 0});
     toolbarHits_.push_back({{x, kToolbarH / 2, x + kGearW - 1, kToolbarH - 1},

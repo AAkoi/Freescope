@@ -148,7 +148,8 @@ void ScopeView::drawToast(lv_layer_t* layer)
     constexpr int width = 560;
     constexpr int height = 48;
     const int x = (kScreenW - width) / 2;
-    const int y = kDiagramY + 14;
+    const int bottomLimit = model_.resultTable().visible ? (kSignalBarY - kResultTableH) : kSignalBarY;
+    const int y = bottomLimit - height - 14;
     fillRect(layer, x, y, x + width - 1, y + height - 1, deepSlate());
     fillRect(layer, x, y, x + 5, y + height - 1, accent());
     drawText(layer, toast.text, x + 20, y + 13, width - 40, font(FontSize::Small), textPrimary());
@@ -535,9 +536,9 @@ void ScopeView::drawResultTable(lv_layer_t* layer)
     fillRect(layer, statisticsTab_ ? firstTabW : 0, top + kStrip - 2,
              (statisticsTab_ ? firstTabW : 0) + (statisticsTab_ ? secondTabW : firstTabW) - 1,
              top + kStrip - 1, accent());
-    drawText(layer, "Measure", 0, top + 3, firstTabW, font(FontSize::Small),
+    drawText(layer, "Measure", 0, top + (kStrip - 20) / 2, firstTabW, font(FontSize::Small),
              statisticsTab_ ? textSecondary() : textPrimary(), LV_TEXT_ALIGN_CENTER);
-    drawText(layer, "Statistics", firstTabW, top + 3, secondTabW, font(FontSize::Small),
+    drawText(layer, "Statistics", firstTabW, top + (kStrip - 20) / 2, secondTabW, font(FontSize::Small),
              statisticsTab_ ? textPrimary() : textSecondary(), LV_TEXT_ALIGN_CENTER);
 
     const auto& configured = model_.measurementResults();
@@ -552,23 +553,24 @@ void ScopeView::drawResultTable(lv_layer_t* layer)
         const std::size_t page = static_cast<std::size_t>(std::clamp<int>(
             statsPage_, 0, std::max(0, static_cast<int>(totalPages) - 1)));
         if(totalPages > 1U) {
+            constexpr int btnW = 44;
             const int ctrlRight = usableRight - 4;
-            const int nextX = ctrlRight - 34;
-            const int lblX = nextX - 54;
-            const int prevX = lblX - 34;
-            fillRect(layer, prevX, top + 2, prevX + 32, top + kStrip - 3,
+            const int nextX = ctrlRight - btnW;
+            const int lblX = nextX - 56;
+            const int prevX = lblX - btnW;
+            fillRect(layer, prevX, top, prevX + btnW - 1, top + kStrip - 1,
                      page > 0 ? slateSteel() : duskSlate());
-            fillRect(layer, nextX, top + 2, nextX + 32, top + kStrip - 3,
+            fillRect(layer, nextX, top, nextX + btnW - 1, top + kStrip - 1,
                      page + 1U < totalPages ? slateSteel() : duskSlate());
-            drawText(layer, "<", prevX, top + 2, 33, font(FontSize::Tiny, true),
+            drawText(layer, "<", prevX, top + (kStrip - 20) / 2, btnW, font(FontSize::Small, true),
                      page > 0 ? textPrimary() : textDisabled(), LV_TEXT_ALIGN_CENTER);
-            drawText(layer, ">", nextX, top + 2, 33, font(FontSize::Tiny, true),
+            drawText(layer, ">", nextX, top + (kStrip - 20) / 2, btnW, font(FontSize::Small, true),
                      page + 1U < totalPages ? textPrimary() : textDisabled(), LV_TEXT_ALIGN_CENTER);
             FixedString<16> pg;
             pg.format("%u/%u", static_cast<unsigned>(page + 1U), static_cast<unsigned>(totalPages));
-            drawText(layer, pg, lblX, top + 3, 54, font(FontSize::Tiny), textSecondary(), LV_TEXT_ALIGN_CENTER);
-            diagramHits_.push_back({{prevX, top, prevX + 32, top + kStrip - 1}, HitStatsPrev, 0, 0});
-            diagramHits_.push_back({{nextX, top, nextX + 32, top + kStrip - 1}, HitStatsNext, 0, 0});
+            drawText(layer, pg, lblX, top + (kStrip - 18) / 2, 56, font(FontSize::Tiny), textSecondary(), LV_TEXT_ALIGN_CENTER);
+            diagramHits_.push_back({{prevX, top, prevX + btnW - 1, top + kStrip - 1}, HitStatsPrev, 0, 0});
+            diagramHits_.push_back({{nextX, top, nextX + btnW - 1, top + kStrip - 1}, HitStatsNext, 0, 0});
         }
         /* Real tabular statistics view: Item | Curr | Mean | Min | Max | StdDev | N */
         const int colW = std::max(100, (usableRight - 24) / 7);

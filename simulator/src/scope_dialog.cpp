@@ -12,7 +12,9 @@ namespace {
 
 constexpr std::array<std::string_view, 4> kProbeRatios{"1X", "10X", "100X", "1000X"};
 constexpr std::array<std::string_view, 3> kReferences{"Left", "Center", "Right"};
-constexpr std::array<std::string_view, 4> kWindows{"Hann", "Hamming", "Rectangular", "Blackman"};
+constexpr std::array<std::string_view, 6> kWindows{
+    "Hann", "Hamming", "Rectangular", "Blackman", "Blackman-Harris", "FlatTop"
+};
 constexpr std::array<std::string_view, 4> kMeasurementNames{"Frequency", "Peak-to-peak", "RMS", "Mean"};
 constexpr std::array<std::string_view, 4> kAcquisitionModeNames{"Sample", "Peak Detect", "High Res", "Average"};
 constexpr std::array<std::string_view, 5> kMathOperationNames{"Add", "Subtract", "Multiply", "Invert", "FFT"};
@@ -90,7 +92,7 @@ enum class ScopeModel::TileControl {
     MeasurementSource, MeasurementType, CursorTrack, CursorTrackSource,
     MathEnable, MathOperation, MathSourceA, MathSourceB, ZoomTimebase,
     DisplayIntensity, Persistence, GridIntensity, TraceStyle, Backlight, ClearPersistence,
-    ZoomEnable, ZoomWindow,
+    ZoomEnable, ZoomWindow, QuickAddRipple, QuickAddPwm,
 };
 
 DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacity>* controls) const
@@ -158,6 +160,7 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
                     add(Control::Scale, "Vertical scale", scale, Kind::Value, 0, 1);
                     add(Control::Offset, "Offset", format::voltage(channel.offsetVolts * probe), Kind::Value, 1, 1);
                     add(Control::Position, "Position", format::divisions(channel.offsetDivisions), Kind::Value, 0, 2);
+                    add(Control::Bandwidth, "Bandwidth", bandwidthLabel(channel.bandwidth), Kind::Dropdown, 1, 2);
                     add(Control::Coupling, "Coupling", couplingLabel(channel.coupling), Kind::Dropdown, 0, 3);
                     add(Control::Termination, "Termination",
                         channel.terminatedAtFiftyOhms ? u8"50 \u03A9" : u8"1 M\u03A9", Kind::Dropdown, 1, 3);
@@ -237,6 +240,10 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
             action(Control::AddMeasurement, "Add measurement", 0, 1, !settings_.measurementResults.full());
             action(Control::ClearMeasurements, "Clear all", 1, 1,
                    !settings_.measurementResults.empty() || hasAnalysis(AnalysisKind::Measurement));
+            action(Control::QuickAddRipple, "+ Vpp & RMS", 0, 2,
+                   settings_.measurementResults.size() + 2 <= kMeasurementCapacity);
+            action(Control::QuickAddPwm, "+ Freq / Rise / Duty", 1, 2,
+                   settings_.measurementResults.size() + 3 <= kMeasurementCapacity);
             for(std::size_t i = 0; i < settings_.measurementResults.size() && i < kMeasurementCapacity; ++i) {
                 const auto& result = settings_.measurementResults[i];
                 Text32 itemTitle(traceLabel(result.source).view());
@@ -244,7 +251,7 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
                 itemTitle.append(measurementTypeName(result.type));
                 const auto value = result.valid ? formatMeasurementValue(result.type, result.current) : FixedString<63>("---");
                 add(itemControls[i], itemTitle, value, Kind::MeasurementItem,
-                    static_cast<int>(i % 2), 2 + static_cast<int>(i / 2), 1, false, true);
+                    static_cast<int>(i % 2), 3 + static_cast<int>(i / 2), 1, false, true);
             }
             break;
         }
@@ -284,27 +291,19 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
             break;
         }
         case MenuPage::Settings: {
-            info("Display mode", "Waveform", 0);
-            add(Control::Language, "Language", settings_.language, Kind::Text, 0, 1);
-            FixedString<63> brightness;
-            brightness.format("%d%%", settings_.brightness);
-            add(Control::Brightness, "Brightness", brightness, Kind::Value, 1, 1);
             FixedString<63> intensity;
             intensity.format("%d%%", displaySettings().intensity);
             FixedString<63> grid;
             grid.format("%d%%", displaySettings().gridIntensity);
-            FixedString<63> backlight;
-            backlight.format("%d%%", displaySettings().backlight);
-            add(Control::DisplayIntensity, "Waveform intensity", intensity, Kind::Slider, 0, 2);
+            add(Control::DisplayIntensity, "Waveform intensity", intensity, Kind::Slider, 0, 0);
             state.tiles.back().valuePercent = displaySettings().intensity;
             add(Control::Persistence, "Persistence", kPersistenceNames[static_cast<std::size_t>(displaySettings().persistence)],
-                Kind::Dropdown, 1, 2);
-            add(Control::GridIntensity, "Grid intensity", grid, Kind::Slider, 0, 3);
+                Kind::Dropdown, 1, 0);
+            add(Control::GridIntensity, "Grid intensity", grid, Kind::Slider, 0, 1);
             state.tiles.back().valuePercent = displaySettings().gridIntensity;
             add(Control::TraceStyle, "Trace style", displaySettings().traceStyle == TraceStyle::Dots ? "Dots" : "Vectors",
-                Kind::Dropdown, 1, 3);
-            add(Control::Backlight, "Backlight", backlight, Kind::Value, 0, 4);
-            action(Control::ClearPersistence, "Clear persistence", 1, 4,
+                Kind::Dropdown, 1, 1);
+            action(Control::ClearPersistence, "Clear persistence", 0, 2,
                    displaySettings().persistence != PersistenceMode::Off);
             break;
         }
@@ -428,8 +427,17 @@ void ScopeModel::editTile(int index, int steps)
         case Control::Skew: channel.skewSeconds += delayStep * steps; break;
         case Control::Bandwidth:
             channel.bandwidth = static_cast<Bandwidth>(cycleIndex(static_cast<int>(channel.bandwidth), steps, 3));
+            channel.bandwidthLimit = (channel.bandwidth != Bandwidth::Full);
             break;
-        case Control::BandwidthLimit: channel.bandwidthLimit = !channel.bandwidthLimit; break;
+        case Control::BandwidthLimit:
+            channel.bandwidthLimit = !channel.bandwidthLimit;
+            if(!channel.bandwidthLimit) {
+                channel.bandwidth = Bandwidth::Full;
+            }
+            else if(channel.bandwidth == Bandwidth::Full) {
+                channel.bandwidth = Bandwidth::Limit20MHz;
+            }
+            break;
         case Control::ProbeRatio:
             channel.probeRatioIndex = cycleIndex(channel.probeRatioIndex, steps, static_cast<int>(kProbeRatios.size()));
             break;
@@ -490,6 +498,15 @@ void ScopeModel::editTile(int index, int steps)
             break;
         case Control::ClearMeasurements:
             clearMeasurementItems();
+            break;
+        case Control::QuickAddRipple:
+            addMeasurementItem(settings_.measurementSource, MeasurementType::PeakToPeak);
+            addMeasurementItem(settings_.measurementSource, MeasurementType::Rms);
+            break;
+        case Control::QuickAddPwm:
+            addMeasurementItem(settings_.measurementSource, MeasurementType::Frequency);
+            addMeasurementItem(settings_.measurementSource, MeasurementType::RiseTime);
+            addMeasurementItem(settings_.measurementSource, MeasurementType::DutyCycle);
             break;
         case Control::MeasurementItem0:
         case Control::MeasurementItem1:

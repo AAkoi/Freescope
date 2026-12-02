@@ -30,7 +30,7 @@ enum class TriggerSlope { Rising, Falling, Both };
 enum class PulseCondition { Less, Greater, Equal };
 enum class MeasurementType { Frequency, Period, PeakToPeak, Maximum, Minimum, Amplitude, Rms, Mean,
                              RiseTime, FallTime, DutyCycle, PulseWidth };
-enum class SpectrumWindow { Hann, Hamming, Rectangular, Blackman };
+enum class SpectrumWindow { Hann, Hamming, Rectangular, Blackman, BlackmanHarris, FlatTop };
 enum class MathOperation { Add, Subtract, Multiply, Invert, Fft };
 enum class PersistenceMode { Off, Short, Infinite };
 enum class TraceStyle { Dots, Vectors };
@@ -269,6 +269,9 @@ private:
     enum class AnalysisKind { Measurement, Cursors, Spectrum, DiagramSet, Math, ConfiguredMeasurement };
     enum class DiagramArrangement { Auto, Overlay, Manual };
     enum class TriggerState { Stop, Triggered, Ready, Auto };
+    enum class EditGroup : std::uint8_t {
+        None, ChannelOffset, HorizontalPos, TriggerLevel, CursorX, CursorY, ZoomWindow, DisplayIntensity
+    };
 
     struct AnalysisObject {
         AnalysisKind kind;
@@ -354,6 +357,7 @@ private:
     void forceTrigger();
     void refreshTriggerState(const Settings& previous);
     void commit(Settings previous);
+    void commitContinuous(EditGroup group, int target, Settings previous);
     void restore(StaticVector<Settings, kUndoCapacity>& from, StaticVector<Settings, kUndoCapacity>& to);
     void toggleChannel(std::size_t ch);
     void reflowDiagrams(std::size_t changedChannel);
@@ -394,6 +398,8 @@ private:
     int fixedDay_ = 1;
     std::uint32_t fixedSecondsOfDay_ = 0;
     std::uint32_t persistenceGeneration_ = 0;
+    EditGroup lastEditGroup_ = EditGroup::None;
+    int lastEditTarget_ = -1;
     ExternalCaptureView externalCapture_{};
     std::array<double, kChannelCount> externalCaptureMeanVolts_{};
     bool externalCaptureActive_ = false;
