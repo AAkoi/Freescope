@@ -1,0 +1,11 @@
+# HW 锁（单块 Zynq-7020 验证板 & JTAG 独占锁）
+status: FREE
+holder: none
+task_id: none
+acquired_at: none
+estimated_release: none
+redlines:
+  - volatile_ram_only: true
+  - qspi_write_forbidden: true
+  - pl_bitstream_forbidden: true
+  - require_boot_mode_jtag: true

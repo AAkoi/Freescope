@@ -1,0 +1,16 @@
+# CORE 锁（共享核心串行修改锁）
+status: FREE
+holder: none
+task_id: none
+acquired_at: none
+estimated_release: none
+files:
+  - simulator/src/scope_model.*
+  - simulator/src/scope_dialog.cpp
+  - simulator/src/core_storage.cpp
+  - simulator/src/view_*.cpp
+  - dsp/src/* (existing files)
+  - zynq/amp/cpu0/amp_cpu0_main.cpp
+  - zynq/amp/cpu0/ui_json.cpp
+  - zynq/amp/web/index.html
+  - zynq/net/web_server.c
