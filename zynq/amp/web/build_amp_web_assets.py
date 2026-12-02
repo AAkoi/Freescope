@@ -14,8 +14,8 @@ def main() -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
     data = source.read_bytes()
     compressed = gzip.compress(data, compresslevel=9, mtime=0)
-    if len(compressed) >= 14 * 1024:
-        raise SystemExit(f"AMP gzip asset exceeds 14 KiB: {len(compressed)} bytes")
+    if len(compressed) >= 16 * 1024:
+        raise SystemExit(f"AMP gzip asset exceeds 16 KiB: {len(compressed)} bytes")
     escaped = ",\n".join(
         ", ".join(f"0x{byte:02x}u" for byte in compressed[index:index + 12])
         for index in range(0, len(compressed), 12)

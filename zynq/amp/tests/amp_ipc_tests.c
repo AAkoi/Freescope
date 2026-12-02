@@ -66,6 +66,16 @@ static void test_response_and_wave_handoff(void)
           "model JSON snapshot accompanies waveform");
     CHECK(copy.seq == source.seq && copy.model_revision == source.model_revision,
           "copied triple-buffer snapshot preserves revisions");
+
+    const char *ui_sample = "{\"ui\":1,\"menu\":1,\"page\":2}";
+    char ui_copy[64];
+    uint32_t ui_gen = 0u;
+    CHECK(freescope_amp_ui_publish(&ipc, ui_sample, strlen(ui_sample)),
+          "ui JSON publishes cleanly");
+    CHECK(freescope_amp_ui_copy(&ipc, ui_copy, sizeof(ui_copy), &ui_gen) == strlen(ui_sample),
+          "ui JSON seqlock copies exact length");
+    CHECK(strcmp(ui_copy, ui_sample) == 0 && ui_gen != 0u && (ui_gen & 1u) == 0u,
+          "ui JSON contents and even generation match");
 }
 
 static void test_http_and_websocket_validation(void)

@@ -4,6 +4,7 @@
 #include "rgb565_waveform.hpp"
 #include "scope_model.hpp"
 #include "scope_view.hpp"
+#include "ui_json.hpp"
 #include "ui_theme.hpp"
 
 extern "C" {
@@ -651,6 +652,125 @@ bool applyCommand(const char* command, char* response, std::size_t capacity)
         model.dispatch(UiAction::SelectChannel, static_cast<int>(channel - 1u));
         return true;
     }
+    int ia = 0, ib = 0, ic = 0;
+    if (std::sscanf(command, "UI:TB %d%n", &ia, &consumed) == 1 &&
+        command[consumed] == '\0' && ia >= 0 && ia <= static_cast<int>(ToolbarCommand::Settings)) {
+        model.dispatch(UiAction::Toolbar, ia);
+        return true;
+    }
+    if (std::sscanf(command, "UI:TILE %d %d%n", &ia, &ib, &consumed) == 2 && command[consumed] == '\0') {
+        model.dispatch(UiAction::TileActivate, ia, ib);
+        return true;
+    }
+    if (std::sscanf(command, "UI:DROPOPT %d %d%n", &ia, &ib, &consumed) == 2 && command[consumed] == '\0') {
+        return model.selectDropdownOption(ia, ib);
+    }
+    if (std::sscanf(command, "UI:TVAL %d %lf%n", &ia, &value, &consumed) == 2 &&
+        command[consumed] == '\0' && std::isfinite(value)) {
+        return model.setTileNumericValue(ia, value);
+    }
+    if (std::strncmp(command, "UI:TTEXT ", 9u) == 0) {
+        int off = 0;
+        if (std::sscanf(command + 9, "%d%n", &ia, &off) == 1) {
+            const char* txt = command + 9 + off;
+            if (*txt == ' ') ++txt;
+            model.setTileText(ia, txt);
+            return true;
+        }
+    }
+    if (std::sscanf(command, "UI:SLIDER %d %d%n", &ia, &ib, &consumed) == 2 && command[consumed] == '\0') {
+        model.setDisplayIntensity(ia != 0, ib);
+        return true;
+    }
+    if (std::sscanf(command, "UI:SEC %d%n", &ia, &consumed) == 1 &&
+        command[consumed] == '\0' && ia >= 0 && ia < 5) {
+        model.dispatch(UiAction::SelectSection, ia);
+        return true;
+    }
+    if (std::sscanf(command, "UI:KNOB %d%n", &ia, &consumed) == 1 && command[consumed] == '\0') {
+        model.knobTurn(ia);
+        return true;
+    }
+    if (std::sscanf(command, "UI:DROP %d %d %d%n", &ia, &ib, &ic, &consumed) == 3 &&
+        command[consumed] == '\0' && ia >= 0 && ia <= 4 && ib >= 0 && ib < 4 && ic >= 0 && ic <= 4) {
+        model.dropChannel(static_cast<std::size_t>(ia), static_cast<std::size_t>(ib), static_cast<DropZone>(ic));
+        return true;
+    }
+    if (std::sscanf(command, "UI:HPOS %d%n", &ia, &consumed) == 1 && command[consumed] == '\0') {
+        model.setHorizontalPositionDivisions(static_cast<double>(ia) / 1000.0);
+        return true;
+    }
+    if (std::sscanf(command, "UI:VOFF %u %d%n", &channel, &ia, &consumed) == 2 &&
+        command[consumed] == '\0' && channel >= 1u && channel <= 4u) {
+        model.setChannelOffsetDivisions(static_cast<std::size_t>(channel - 1u), static_cast<double>(ia) / 1000.0);
+        return true;
+    }
+    if (std::sscanf(command, "UI:STEP_TB %d%n", &ia, &consumed) == 1 && command[consumed] == '\0') {
+        model.stepTimebasePublic(ia);
+        return true;
+    }
+    if (std::sscanf(command, "UI:STEP_SC %u %d%n", &channel, &ia, &consumed) == 2 &&
+        command[consumed] == '\0' && channel >= 1u && channel <= 4u) {
+        model.dispatch(UiAction::SelectChannel, static_cast<int>(channel - 1u));
+        model.stepChannelScale(ia);
+        return true;
+    }
+    if (std::sscanf(command, "UI:CURY %u %lf%n", &channel, &value, &consumed) == 2 &&
+        command[consumed] == '\0' && channel >= 1u && channel <= 2u && std::isfinite(value)) {
+        model.setCursorYVolts(static_cast<int>(channel - 1u), value / 1000.0);
+        return true;
+    }
+    if (std::sscanf(command, "UI:ZOOMWIN %d %d%n", &ia, &ib, &consumed) == 2 && command[consumed] == '\0') {
+        model.setZoomWindow(static_cast<double>(ia) / 1000.0, static_cast<double>(ib) / 1000.0);
+        return true;
+    }
+    if (std::strcmp(command, "UI:DSET ADD") == 0) {
+        model.dispatch(UiAction::AddDiagramSet);
+        return true;
+    }
+    if (std::sscanf(command, "UI:DSET SEL %d%n", &ia, &consumed) == 1 && command[consumed] == '\0' && ia >= 0) {
+        model.dispatch(UiAction::SelectDiagramSet, ia);
+        return true;
+    }
+    if (std::sscanf(command, "UI:DSET CLOSE %d%n", &ia, &consumed) == 1 && command[consumed] == '\0' && ia > 0) {
+        model.dispatch(UiAction::CloseDiagramSet, ia);
+        return true;
+    }
+    if (std::strcmp(command, "UI:INFO READ") == 0) {
+        model.markNotificationsRead();
+        return true;
+    }
+    if (std::strcmp(command, "UI:INFO CLEAR") == 0) {
+        model.clearNotifications();
+        return true;
+    }
+    if (std::strcmp(command, "UI:MATH OFF") == 0) {
+        model.configureMath(false, model.mathOperation(), model.mathSourceA(), model.mathSourceB());
+        return true;
+    }
+    if (std::strcmp(command, "UI:HELP") == 0) {
+        static constexpr const char* kHelp[10] = {
+            "Vertical: tap values for keypad, drag C1-C4 cards to split/overlay panes",
+            "Horizontal: wheel/drag pane for timebase & position, drag Zoom handles",
+            "Trigger: drag right-edge T badge directly or tap Level for keypad",
+            "Acquisition: Sample / PeakDetect / HighRes / Average + History frame",
+            "Measurement: Add up to 8 live metrics, tap x to delete or Clear all",
+            "Cursor: drag X1/X2 and Y1/Y2 directly on the active cursor pane",
+            "Spectrum: live 1024-pt dBV FFT on selected channel with adjustable Span",
+            "Save/Recall: store and recall up to 3 complete oscilloscope setups",
+            "Settings: Waveform/Grid intensity, Digital Phosphor Persistence & Dots",
+            "Math: real-time Add/Sub/Mul/Invert/FFT trace M1 on selected sources",
+        };
+        const int pIdx = std::clamp(static_cast<int>(model.page()), 0, 9);
+        model.showInfoToast(kHelp[pIdx]);
+        return true;
+    }
+    if (std::strcmp(command, "UI:STANDBY") == 0) {
+        const bool wasRunning = model.isRunning();
+        model.dispatch(UiAction::RunStop);
+        model.showInfoToast(wasRunning ? "Standby: Acquisition paused" : "Acquisition resumed");
+        return true;
+    }
     if (std::strcmp(command, "DISP:PERS OFF") == 0) {
         model.setPersistenceMode(PersistenceMode::Off);
         return true;
@@ -683,6 +803,15 @@ bool applyCommand(const char* command, char* response, std::size_t capacity)
     }
     std::snprintf(response, capacity, "ERR unsupported command\n");
     return false;
+}
+
+void publishUi()
+{
+    static char ui_buf[FREESCOPE_AMP_UI_JSON_BYTES];
+    const std::size_t len = freescope::amp::buildUiJson(model, ui_buf, sizeof(ui_buf));
+    if (len > 0u) {
+        (void)freescope_amp_ui_publish(ipc, ui_buf, len);
+    }
 }
 
 void publishWave(std::uint32_t timestampUs)
@@ -871,8 +1000,10 @@ void scopeUiTask(void*)
     __asm__ volatile("dsb sy" ::: "memory");
     std::uint32_t clock_frames = 0u;
     std::uint64_t last_publish_cycles = 0u;
+    std::uint64_t last_ui_cycles = 0u;
     std::uint64_t last_published_rev = ~std::uint64_t{0};
     const std::uint64_t publish_interval_cycles = freescope_timer_hz() / 100u; /* 100 Hz max IPC wave push (>60 Hz WS) */
+    const std::uint64_t ui_refresh_cycles = freescope_timer_hz() / 3u;         /* 3 Hz live measurement/clock UI sync */
     for (;;) {
         FreescopeAmpCommand command{};
         while (freescope_amp_command_pop(ipc, &command)) {
@@ -880,10 +1011,12 @@ void scopeUiTask(void*)
             if (applyCommand(command.cmd, response, sizeof(response))) {
                 if (std::strncmp(response, "OK", 2u) != 0) std::snprintf(response, sizeof(response), "OK\n");
             }
-            /* Publish updated ScopeModel state before acknowledging so CPU1 never serves stale JSON. */
+            /* Publish updated ScopeModel state + full UI view-model before acknowledging. */
             const std::uint64_t now_cmd = freescope_timer_cycles();
             publishWave(static_cast<std::uint32_t>(now_cmd * 1000000u / freescope_timer_hz()));
+            publishUi();
             last_publish_cycles = now_cmd;
+            last_ui_cycles = now_cmd;
             last_published_rev = model.revision();
             freescope_amp_set_response(ipc, command.seq, response);
         }
@@ -901,9 +1034,17 @@ void scopeUiTask(void*)
         refreshFrame();
         endAllocationTracking();
         const std::uint64_t mid = freescope_timer_cycles();
-        if (model.revision() != last_published_rev || (mid - last_publish_cycles) >= publish_interval_cycles) {
+        const bool revChanged = model.revision() != last_published_rev;
+        if (revChanged || (mid - last_publish_cycles) >= publish_interval_cycles) {
             publishWave(static_cast<std::uint32_t>(mid * 1000000u / freescope_timer_hz()));
             last_publish_cycles = mid;
+        }
+        if (revChanged || ((model.resultTable().visible || (model.menuOpen() && model.page() == MenuPage::Measurement)) &&
+                           (mid - last_ui_cycles) >= ui_refresh_cycles)) {
+            publishUi();
+            last_ui_cycles = mid;
+            last_published_rev = model.revision();
+        } else if (revChanged) {
             last_published_rev = model.revision();
         }
         const std::uint64_t end = freescope_timer_cycles();
@@ -1057,6 +1198,7 @@ extern "C" int main(void)
     ipc->magic = FREESCOPE_AMP_MAGIC;
     ipc->version = FREESCOPE_AMP_VERSION;
     publishWave(0u);
+    publishUi();
     if (xTaskCreate(scopeUiTask, "ScopeUI", 32768u, nullptr, tskIDLE_PRIORITY + 2u, nullptr) != pdPASS)
         for (;;) __asm__ volatile("wfi");
     vPortInstallFreeRTOSVectorTable();

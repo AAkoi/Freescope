@@ -65,7 +65,7 @@ if(AMP_BUILD_ARM)
     file(GLOB AMP_DSP_SOURCES CONFIGURE_DEPENDS "${FREESCOPE_ROOT}/dsp/src/*.cpp")
 
     set(AMP_CPU0_SOURCES
-        cpu0/amp_cpu0_main.cpp amp_ipc.c
+        cpu0/amp_cpu0_main.cpp cpu0/ui_json.cpp amp_ipc.c
         "${FREESCOPE_ROOT}/zynq/c4/capture_pipeline.cpp"
         "${FREESCOPE_ROOT}/zynq/c4/c4_port.cpp"
         "${FREESCOPE_ROOT}/zynq/c4/rgb565_waveform.cpp"

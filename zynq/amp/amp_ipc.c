@@ -112,3 +112,39 @@ const volatile FreescopeAmpWaveSlot *freescope_amp_latest_wave(const volatile Fr
     if (index >= FREESCOPE_AMP_WAVE_SLOTS) return NULL;
     return &ipc->waves[index];
 }
+
+int freescope_amp_ui_publish(volatile FreescopeAmpIpc *ipc, const char *json, size_t len)
+{
+    if (ipc == NULL || json == NULL || len == 0u || len >= FREESCOPE_AMP_UI_JSON_BYTES) return 0;
+    uint32_t generation = ipc->ui_gen;
+    generation = (generation + 1u) | 1u;          /* odd: writer active */
+    ipc->ui_gen = generation;
+    freescope_amp_dmb();
+    for (size_t i = 0u; i < len; ++i) ipc->ui_json[i] = json[i];
+    ipc->ui_json[len] = '\0';
+    ipc->ui_len = (uint32_t)len;
+    freescope_amp_dmb();
+    ipc->ui_gen = generation + 1u;                /* even: stable */
+    freescope_amp_dmb();
+    return 1;
+}
+
+size_t freescope_amp_ui_copy(const volatile FreescopeAmpIpc *ipc, char *out, size_t capacity, uint32_t *generation)
+{
+    if (ipc == NULL || out == NULL || capacity == 0u) return 0u;
+    for (uint32_t attempt = 0u; attempt < 4u; ++attempt) {
+        uint32_t before = ipc->ui_gen;
+        if (before == 0u || (before & 1u) != 0u) continue;
+        freescope_amp_dmb();
+        size_t len = ipc->ui_len;
+        if (len == 0u || len + 1u > capacity || len >= FREESCOPE_AMP_UI_JSON_BYTES) return 0u;
+        for (size_t i = 0u; i < len; ++i) out[i] = ipc->ui_json[i];
+        out[len] = '\0';
+        freescope_amp_dmb();
+        if (ipc->ui_gen == before) {
+            if (generation != NULL) *generation = before;
+            return len;
+        }
+    }
+    return 0u;
+}

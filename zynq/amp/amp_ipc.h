@@ -17,6 +17,7 @@ extern "C" {
 #define FREESCOPE_AMP_WAVE_SLOTS 3u
 #define FREESCOPE_AMP_POINTS 1024u
 #define FREESCOPE_AMP_STATE_JSON_BYTES 1024u
+#define FREESCOPE_AMP_UI_JSON_BYTES 12288u
 
 typedef struct {
     uint32_t seq;
@@ -89,6 +90,11 @@ typedef struct {
     volatile uint32_t wave_seq;
     volatile uint32_t wave_generation[FREESCOPE_AMP_WAVE_SLOTS];
     FreescopeAmpWaveSlot waves[FREESCOPE_AMP_WAVE_SLOTS];
+    /* Model-driven UI view-model (JSON) published by CPU0 for the Web client.  ui_gen is a seqlock:
+       odd while CPU0 is writing, even and non-zero when ui_json[0..ui_len) is stable. */
+    volatile uint32_t ui_gen;
+    volatile uint32_t ui_len;
+    char ui_json[FREESCOPE_AMP_UI_JSON_BYTES];
 } FreescopeAmpIpc;
 
 typedef struct {
@@ -142,6 +148,8 @@ void freescope_amp_set_response(volatile FreescopeAmpIpc *ipc, uint32_t seq, con
 int freescope_amp_publish_wave(volatile FreescopeAmpIpc *ipc, const FreescopeAmpWaveSlot *wave);
 const volatile FreescopeAmpWaveSlot *freescope_amp_latest_wave(const volatile FreescopeAmpIpc *ipc);
 int freescope_amp_copy_latest_wave(const volatile FreescopeAmpIpc *ipc, FreescopeAmpWaveSlot *out);
+int freescope_amp_ui_publish(volatile FreescopeAmpIpc *ipc, const char *json, size_t len);
+size_t freescope_amp_ui_copy(const volatile FreescopeAmpIpc *ipc, char *out, size_t capacity, uint32_t *generation);
 
 #ifdef __cplusplus
 }

@@ -19,7 +19,7 @@
 #define WEB_WS_IDLE_TIMEOUT_US 30000000ULL
 #define WEB_FRAME_MAX (4u + FREESCOPE_WAVE_V2_HDR_BYTES + 4u * 2048u)
 #define WEB_CONTROL_QUEUE_SLOTS 8u
-#define WEB_CONTROL_SLOT_BYTES 768u
+#define WEB_CONTROL_SLOT_BYTES 800u
 
 typedef struct WebClient WebClient;
 struct WebClient {
@@ -54,6 +54,10 @@ struct WebClient {
     uint8_t control_head;
     uint8_t control_tail;
     uint8_t control_count;
+#if defined(FREESCOPE_AMP_BUILD)
+    uint32_t last_ui_gen;
+    uint8_t ui_tx[FREESCOPE_AMP_UI_JSON_BYTES + 16u] __attribute__((aligned(64)));
+#endif
     uint8_t frame[WEB_FRAME_MAX] __attribute__((aligned(64)));
 };
 
@@ -181,6 +185,9 @@ static err_t http_route(WebClient *client)
         client->websocket = 1u; client->streaming = 1u; client->crc_enabled = 1u;
         client->ws_fps = 60u; client->ws_depth = 1024u;
         freescope_ws_decoder_init(&client->ws); client->pending_state = 1u;
+#if defined(FREESCOPE_AMP_BUILD)
+        client->last_ui_gen = 0u;
+#endif
         client->activity = now_cycles(); return ERR_OK;
     }
     if (client->http.route == WEB_ROUTE_HEALTH) {
@@ -271,6 +278,11 @@ static void ws_message(uint8_t opcode, const uint8_t *payload, size_t len, void 
     if (text_starts(command, "STREAM:CRC ")) {
         client->crc_enabled = text_equal(command + 11, "OFF") ? 0u : 1u; client->pending_state = 1u; return;
     }
+#if defined(FREESCOPE_AMP_BUILD)
+    if (text_equal(command, "UI?")) {
+        client->last_ui_gen = 0u; return;
+    }
+#endif
     size_t n = freescope_scope_server_handle_command(command, response, sizeof(response));
     if (n > 0u) {
         send_ws_payload(client, 0x1u, (const uint8_t *)response, n);
@@ -414,6 +426,26 @@ uint32_t freescope_web_server_poll(void)
             if (n > 0u) { send_ws_payload(c, 0x1u, (const uint8_t *)state, n); c->pending_state = 0u; ++work; }
         }
         pump_control_tx(c);
+#if defined(FREESCOPE_AMP_BUILD)
+        if (c->tx_busy == 0u && c->control_count == 0u && c->pcb != NULL &&
+            g_amp_ipc->ui_gen != 0u && (g_amp_ipc->ui_gen & 1u) == 0u &&
+            g_amp_ipc->ui_gen != c->last_ui_gen) {
+            static char raw_ui[FREESCOPE_AMP_UI_JSON_BYTES];
+            uint32_t gen = 0u;
+            size_t ulen = freescope_amp_ui_copy(g_amp_ipc, raw_ui, sizeof(raw_ui), &gen);
+            if (ulen > 0u) {
+                size_t h = freescope_ws_encode_header(0x1u, 1u, ulen, c->ui_tx, sizeof(c->ui_tx));
+                if (h > 0u && h + ulen <= sizeof(c->ui_tx) && (h + ulen) <= tcp_sndbuf(c->pcb)) {
+                    memcpy(c->ui_tx + h, raw_ui, ulen);
+                    if (tcp_write(c->pcb, c->ui_tx, (u16_t)(h + ulen), 0u) == ERR_OK) {
+                        c->tx_busy = 1u; c->tx_is_control = 0u; c->tx_len = h + ulen; c->tx_acked = 0u;
+                        c->last_ui_gen = gen;
+                        tcp_output(c->pcb); ++work;
+                    }
+                }
+            }
+        }
+#endif
         if (c->streaming != 0u && c->pcb != NULL && now >= c->next_frame) {
             if (c->control_count != 0u || (c->tx_busy != 0u && c->tx_is_control != 0u)) {
                 uint32_t fps = c->ws_fps;
