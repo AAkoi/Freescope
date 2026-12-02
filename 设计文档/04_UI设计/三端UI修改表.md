@@ -77,7 +77,7 @@
 | 编号 | 模块 | 问题描述与源码定位 | PC 端 | Zynq 本机端 | Web 端 | 修复方案 | 验收标准 |
 | --- | --- | --- | :---: | :---: | :---: | --- | --- |
 | **UI-015** | 通道配色三端统一 | `scope_model.cpp:186-193` 中 CH4 颜色为 `{57,195,225}`（青色），但 `ui_theme.hpp` 渲染用 `#8A94FF`（淡紫）；`net/web` 用 `#F4D834/#3FDA71/#FF8B34/#39C3E1`，`amp/web` 用 `#FFEB00/#30F030/#FF6A00/#8A94FF` | 已验收 | 已验收（实机DDR复核） | 已验收（双Web对齐） | 以 `simulator/DESIGN.md` 与 `ui_theme.hpp` 为唯一配色基准，统一 `scope_model.cpp`（CH1–CH4）与 `amp/web` / `net/web` CSS 变量 | 三端 C1–C4 颜色 `#FFEB00/#30F030/#FF6A00/#8A94FF` 完全一致 |
-| **UI-016** | PC 上位机联机控制面板 | 当前 PC 端仅在标签条右上角提供 SIM/Live 切换与 REC 按钮，缺少在 UI 内修改目标 IP/端口/FPS/深度及切换 `Sim / Mock / Tcp / Usb3` 的弹窗 | 待修（下期迭代） | N/A | N/A | 点击状态胶囊提供轻量连接设置浮层（选择传输模式、输入 IP、重连、启停 `.fsw` 录波与回放），同时保留一键断开回退 Sim | 无需命令行参数即可在 PC 界面完成板卡 IP 配置与模式切换 |
+| **UI-016** | PC 上位机联机控制面板 | 当前 PC 端仅在标签条右上角提供 SIM/Live 切换与 REC 按钮，缺少在 UI 内修改目标 IP/端口/FPS/深度及切换 `Sim / Mock / Tcp / Usb3` 的弹窗 | 已验收（`Host Connection` 浮层 + 实机三端联调） | N/A | N/A | 点击右上角状态胶囊弹出 MXO5 风格 `Host Connection` 连接浮层（一键切 `Sim / Mock / TCP / USB3`、虚拟键盘直改目标 IP + 快捷预设 `192.168.2.1/127.0.0.1`、实时 `*IDN?`/FPS/吞吐/丢帧遥测、`Reconnect` / `Fallback Sim` / `Record .fsw`，支持 ESC 与外侧点击关闭） | 无需命令行参数即可在 PC 界面完成板卡 IP 配置、模式切换、重连与 `.fsw` 录波 |
 | **UI-017** | 菜单页自动几何体检单测 | 缺乏自动化回归检测对话框 tile 重叠、出界、Dropdown 选项完整性与结果表刷新 | 已验收 | 已验收（共享核） | 已验收（实机自动断言） | 已在 `model_tests.cpp` 新增 `testUiAuditRegressions()` 并补建 40+ 项多波形算法精度审计脚本与 Zynq 实机 SCPI/浏览器验证套件 | CI / 本地单测与实机脚本自动拦截重叠、截断与算错 |
 
 ---
