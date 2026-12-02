@@ -87,11 +87,14 @@ void ScopeView::drawStatus(lv_layer_t* layer)
     drawText(layer, std::string_view(channel_label,
              static_cast<std::size_t>(channel_text.ptr - channel_label)), x + 10, kRow1 + 2,
              29, tiny, hex(0x000000), LV_TEXT_ALIGN_CENTER);
-    drawText(layer, s.triggerType, x + 52, kRow1, 70, value, ink);
-    drawText(layer, s.triggerLevel, x + 130, kRow1, 90, value, ink, LV_TEXT_ALIGN_RIGHT);
+    drawText(layer, s.triggerType, x + 44, kRow1, 104, value, ink);
+    drawText(layer, s.triggerLevel, x + 148, kRow1, 86, value, ink, LV_TEXT_ALIGN_RIGHT);
     drawText(layer, s.triggerMode, x + 236, kRow1, 84, value, ink, LV_TEXT_ALIGN_RIGHT);
     drawSlope(layer, x + 14, kRow2 + 2, s.triggerRising, textSecondary());
-    drawText(layer, s.triggerState, x + 236, kRow2, 84, value, ink, LV_TEXT_ALIGN_RIGHT);
+    const lv_color_t stCol = s.triggerState == "Roll" ? triggerCyan()
+        : (s.triggerState == "Trig'd" ? runGreen()
+        : (s.triggerState == "Stop" ? stopRed() : ink));
+    drawText(layer, s.triggerState, x + 236, kRow2, 84, value, stCol, LV_TEXT_ALIGN_RIGHT);
     x += 330;
 
     /* Horizontal */

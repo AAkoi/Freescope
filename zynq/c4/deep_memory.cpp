@@ -315,10 +315,8 @@ bool DeepMemoryPool::loadRawAndBuild(std::size_t sampleCount, double sampleRateH
 }
 
 bool DeepMemoryPool::beginChunkedCapture(std::size_t sampleCount, double secondsPerDivision,
-                                         std::uint64_t revision, double triggerLevelVolts,
-                                         bool triggerRising, std::size_t triggerSource,
-                                         double acquisitionClockSeconds,
-                                         CaptureMode captureMode)
+                                         std::uint64_t revision, const DeepTriggerConfig& trigger,
+                                         double acquisitionClockSeconds)
 {
     if(banks_[0] == nullptr || sampleCount < 2u || sampleCount > kDeepMaxSamples ||
        !std::isfinite(secondsPerDivision) || secondsPerDivision <= 0.0) {
@@ -338,17 +336,161 @@ bool DeepMemoryPool::beginChunkedCapture(std::size_t sampleCount, double seconds
     constexpr double kSlowCycles[kDeepChannels] = {5.0, 8.0, 12.5, 20.0};
     constexpr double kPhaseInit[kDeepChannels] = {0.0, 0.13, 0.26, 0.39};
 
-    const std::size_t trigCh = triggerSource < kDeepChannels ? triggerSource : 0u;
+    const std::size_t trigCh = trigger.source < kDeepChannels ? trigger.source : 0u;
     const bool hasC3Glitch = (sampleCount >= 65536u);
     const double sigMinV = -kActualSinePeakV;
     const double sigMaxV = (trigCh == 2u && hasC3Glitch) ? kActualGlitchV : kActualSinePeakV;
-    /* In Normal / Single capture modes, gate capture strictly on the exact quantized signal swing. */
-    if(captureMode != CaptureMode::Auto &&
-       (!std::isfinite(triggerLevelVolts) || triggerLevelVolts < sigMinV || triggerLevelVolts > sigMaxV)) {
-        return false;
+
+    /* Precompute exact Q32.32 quantized channel frequencies so trigger qualification uses exact rates. */
+    std::uint64_t step64s[kDeepChannels]{};
+    double exactFreqHz[kDeepChannels]{};
+    for(std::size_t ch = 0; ch < kDeepChannels; ++ch) {
+        double freqHz = kBaseRates[ch];
+        if(freqHz > fs * 0.125 || screenSpan > 20.0e-6) {
+            freqHz = kSlowCycles[ch] / screenSpan;
+            if(freqHz > fs * 0.20) {
+                freqHz = fs * 0.20;
+            }
+        }
+        const double cyclesPerSample = freqHz / fs;
+        const double stepHi = std::floor(cyclesPerSample * kTwoPow32);
+        const double stepLo = std::floor((cyclesPerSample * kTwoPow32 - stepHi) * kTwoPow32);
+        step64s[ch] = (static_cast<std::uint64_t>(stepHi) << 32) | static_cast<std::uint64_t>(stepLo);
+        exactFreqHz[ch] = (static_cast<double>(step64s[ch]) / kTwoPow64) * fs;
     }
 
-    const bool trigOnGlitch = (trigCh == 2u && hasC3Glitch && triggerLevelVolts > kActualSinePeakV);
+    const double trigFreqHz = std::max(1e-6, exactFreqHz[trigCh]);
+    const double trigPeriodSec = 1.0 / trigFreqHz;
+    const double lo = std::min(trigger.lowerVolts, trigger.upperVolts);
+    const double hi = std::max(trigger.lowerVolts, trigger.upperVolts);
+    auto matchesDuration = [&](double duration) -> bool {
+        if(!std::isfinite(duration) || !std::isfinite(trigger.pulseWidthSeconds) ||
+           trigger.pulseWidthSeconds <= 0.0) {
+            return false;
+        }
+        switch(trigger.pulseCondition) {
+            case PulseCondition::Greater: return duration > trigger.pulseWidthSeconds;
+            case PulseCondition::Less: return duration < trigger.pulseWidthSeconds;
+            case PulseCondition::Equal:
+                return std::fabs(duration - trigger.pulseWidthSeconds) <=
+                       std::max(trigger.pulseWidthSeconds * 0.05, 1.0 / fs);
+        }
+        return false;
+    };
+
+    bool qualified = false;
+    bool trigOnGlitch = false;
+    bool glitchTrailingEdge = false;
+    double trigRad = 0.0;
+
+    switch(trigger.type) {
+        case TriggerType::Edge: {
+            if(std::isfinite(trigger.levelVolts) &&
+               trigger.levelVolts >= sigMinV && trigger.levelVolts <= sigMaxV) {
+                qualified = true;
+                if(trigCh == 2u && hasC3Glitch && trigger.levelVolts > kActualSinePeakV) {
+                    trigOnGlitch = true;
+                    glitchTrailingEdge = (trigger.slope == TriggerSlope::Falling);
+                } else {
+                    const double norm = std::clamp(trigger.levelVolts / kActualSinePeakV, -1.0, 1.0);
+                    const bool rising = (trigger.slope != TriggerSlope::Falling);
+                    trigRad = rising ? std::asin(norm) : (kPi - std::asin(norm));
+                }
+            }
+            break;
+        }
+        case TriggerType::PulseWidth: {
+            if(std::isfinite(trigger.levelVolts) &&
+               trigger.levelVolts >= sigMinV && trigger.levelVolts <= sigMaxV) {
+                if(trigCh == 2u && hasC3Glitch && trigger.levelVolts > kActualSinePeakV) {
+                    const double glitchWidth = 2.0 / fs;
+                    if(trigger.slope != TriggerSlope::Falling && matchesDuration(glitchWidth)) {
+                        qualified = true;
+                        trigOnGlitch = true;
+                        glitchTrailingEdge = true; /* Pulse width confirms on trailing edge at gPos + 2. */
+                    }
+                } else {
+                    const double norm = std::clamp(trigger.levelVolts / kActualSinePeakV, -1.0, 1.0);
+                    const double a = std::asin(norm);
+                    const double wPos = (kPi - 2.0 * a) / (2.0 * kPi * trigFreqHz);
+                    const double wNeg = std::max(0.0, trigPeriodSec - wPos);
+                    if(trigger.slope == TriggerSlope::Rising) {
+                        if(matchesDuration(wPos)) {
+                            qualified = true;
+                            trigRad = kPi - a;
+                        }
+                    } else if(trigger.slope == TriggerSlope::Falling) {
+                        if(matchesDuration(wNeg)) {
+                            qualified = true;
+                            trigRad = 2.0 * kPi + a;
+                        }
+                    } else {
+                        if(matchesDuration(wPos)) {
+                            qualified = true;
+                            trigRad = kPi - a;
+                        } else if(matchesDuration(wNeg)) {
+                            qualified = true;
+                            trigRad = 2.0 * kPi + a;
+                        }
+                    }
+                }
+            }
+            break;
+        }
+        case TriggerType::Runt: {
+            if(std::isfinite(lo) && std::isfinite(hi) && hi > lo) {
+                const bool posRunt = (-kActualSinePeakV < lo && kActualSinePeakV >= lo && kActualSinePeakV < hi);
+                const bool negRunt = (kActualSinePeakV > hi && -kActualSinePeakV <= hi && -kActualSinePeakV > lo);
+                if((trigger.slope == TriggerSlope::Rising || trigger.slope == TriggerSlope::Both) && posRunt) {
+                    qualified = true;
+                    trigRad = kPi - std::asin(std::clamp(lo / kActualSinePeakV, -1.0, 1.0));
+                } else if((trigger.slope == TriggerSlope::Falling || trigger.slope == TriggerSlope::Both) && negRunt) {
+                    qualified = true;
+                    trigRad = 2.0 * kPi + std::asin(std::clamp(hi / kActualSinePeakV, -1.0, 1.0));
+                }
+            }
+            break;
+        }
+        case TriggerType::Window: {
+            if(std::isfinite(lo) && std::isfinite(hi) && hi > lo) {
+                const bool riseEnter = (-kActualSinePeakV < lo && kActualSinePeakV >= lo);
+                const bool fallEnter = (kActualSinePeakV > hi && -kActualSinePeakV <= hi);
+                const bool glitchEnter = (trigCh == 2u && hasC3Glitch &&
+                                          lo > kActualSinePeakV &&
+                                          kActualGlitchV >= lo && kActualGlitchV <= hi);
+                if((trigger.slope == TriggerSlope::Rising || trigger.slope == TriggerSlope::Both) && riseEnter) {
+                    qualified = true;
+                    trigRad = std::asin(std::clamp(lo / kActualSinePeakV, -1.0, 1.0));
+                } else if((trigger.slope == TriggerSlope::Rising || trigger.slope == TriggerSlope::Both) && glitchEnter) {
+                    qualified = true;
+                    trigOnGlitch = true;
+                    glitchTrailingEdge = false;
+                } else if((trigger.slope == TriggerSlope::Falling || trigger.slope == TriggerSlope::Both) && fallEnter) {
+                    qualified = true;
+                    trigRad = kPi - std::asin(std::clamp(hi / kActualSinePeakV, -1.0, 1.0));
+                }
+            }
+            break;
+        }
+        case TriggerType::SlewRate: {
+            if(std::isfinite(lo) && std::isfinite(hi) && hi > lo &&
+               lo >= -kActualSinePeakV && hi <= kActualSinePeakV) {
+                const double aLo = std::asin(std::clamp(lo / kActualSinePeakV, -1.0, 1.0));
+                const double aHi = std::asin(std::clamp(hi / kActualSinePeakV, -1.0, 1.0));
+                const double dt = (aHi - aLo) / (2.0 * kPi * trigFreqHz);
+                if(matchesDuration(dt)) {
+                    qualified = true;
+                    trigRad = (trigger.slope == TriggerSlope::Falling) ? (kPi - aLo) : aHi;
+                }
+            }
+            break;
+        }
+    }
+
+    /* In Normal / Single capture modes, reject strictly when the configured trigger does not qualify. */
+    if(!qualified && trigger.captureMode != CaptureMode::Auto) {
+        return false;
+    }
 
     staging_ = {};
     staging_.active = true;
@@ -359,37 +501,26 @@ bool DeepMemoryPool::beginChunkedCapture(std::size_t sampleCount, double seconds
     staging_.voltsPerCode = kVoltsPerCode;
     staging_.revision = revision;
     staging_.injectGlitch = hasC3Glitch;
-    /* Place C3 glitch directly at midpoint when triggering on the glitch so triggerTimeSeconds matches! */
-    staging_.glitchPos = trigOnGlitch ? (sampleCount / 2u) : ((sampleCount / 2u) + (sampleCount / 8u));
+    /* Place C3 glitch at exact trigger midpoint: rising/window entry at mid, falling/pulse-close at mid-2
+       so the 2-sample glitch [gPos, gPos+1] returns to baseline right at sample `mid`! */
+    const std::size_t midIdx = sampleCount / 2u;
+    if(trigOnGlitch) {
+        staging_.glitchPos = (glitchTrailingEdge && midIdx >= 2u) ? (midIdx - 2u) : midIdx;
+    } else {
+        staging_.glitchPos = midIdx + (sampleCount / 8u);
+    }
 
-    /* Align the trigger source channel to cross triggerLevelVolts at midpoint (`mid`) with the
-       requested slope (rising or falling), using exact 64-bit Q32.32 phase increments so
-       frequency and midpoint phase stay exact even at 1 Hz / 2 MSa/s. */
-    const double normTrig = std::clamp(triggerLevelVolts / kActualSinePeakV, -0.95, 0.95);
-    const double trigRad = triggerRising ? std::asin(normTrig) : (kPi - std::asin(normTrig));
     const double trigCyclesAtMid = trigRad / (2.0 * kPi);
     const std::uint64_t mid = static_cast<std::uint64_t>(sampleCount / 2u);
 
     for(std::size_t ch = 0; ch < kDeepChannels; ++ch) {
-        double freqHz = kBaseRates[ch];
-        if(freqHz > fs * 0.125 || screenSpan > 20.0e-6) {
-            freqHz = kSlowCycles[ch] / screenSpan;
-            if(freqHz > fs * 0.20) {
-                freqHz = fs * 0.20;
-            }
-        }
-        const double cyclesPerSample = freqHz / fs;
-        /* Exact 64-bit Q32.32 fixed-point step (frequency resolution < 10^-9 Hz at 2 MS/s). */
-        const double stepHi = std::floor(cyclesPerSample * kTwoPow32);
-        const double stepLo = std::floor((cyclesPerSample * kTwoPow32 - stepHi) * kTwoPow32);
-        const std::uint64_t step64 =
-            (static_cast<std::uint64_t>(stepHi) << 32) | static_cast<std::uint64_t>(stepLo);
+        const std::uint64_t step64 = step64s[ch];
         staging_.phaseStep[ch] = step64;
-        staging_.freqHz[ch] = (static_cast<double>(step64) / kTwoPow64) * fs;
+        staging_.freqHz[ch] = exactFreqHz[ch];
 
-        /* Derive midpoint phase from either trigger crossing (for trigger channel) or persistent
-           acquisition clock (for non-trigger channels), then rewind exactly `mid * step64`. */
-        double midCycles = (ch == trigCh)
+        /* Derive midpoint phase from either qualified trigger crossing (for trigger channel) or
+           persistent acquisition clock (for non-trigger channels or Auto free-run), then rewind `mid * step64`. */
+        double midCycles = (ch == trigCh && qualified)
             ? trigCyclesAtMid
             : std::fmod(kPhaseInit[ch] + staging_.freqHz[ch] * acquisitionClockSeconds, 1.0);
         midCycles = std::fmod(midCycles, 1.0);
@@ -410,6 +541,21 @@ bool DeepMemoryPool::beginChunkedCapture(std::size_t sampleCount, double seconds
         staging_.l3Hi[ch] = -32768;
     }
     return true;
+}
+
+bool DeepMemoryPool::beginChunkedCapture(std::size_t sampleCount, double secondsPerDivision,
+                                         std::uint64_t revision, double triggerLevelVolts,
+                                         bool triggerRising, std::size_t triggerSource,
+                                         double acquisitionClockSeconds,
+                                         CaptureMode captureMode)
+{
+    DeepTriggerConfig cfg{};
+    cfg.type = TriggerType::Edge;
+    cfg.slope = triggerRising ? TriggerSlope::Rising : TriggerSlope::Falling;
+    cfg.levelVolts = triggerLevelVolts;
+    cfg.source = triggerSource;
+    cfg.captureMode = captureMode;
+    return beginChunkedCapture(sampleCount, secondsPerDivision, revision, cfg, acquisitionClockSeconds);
 }
 
 bool DeepMemoryPool::stepChunkedCapture(std::size_t maxSamplesPerChannel)
@@ -528,6 +674,16 @@ bool DeepMemoryPool::stepChunkedCapture(std::size_t maxSamplesPerChannel)
     staging_.active = false;
     commitBank(bankToCommit, total, fs, vpc, rev, staging_.agg);
     return true;
+}
+
+bool DeepMemoryPool::captureSimulated(std::size_t sampleCount, double secondsPerDivision,
+                                      std::uint64_t revision, const DeepTriggerConfig& trigger,
+                                      double acquisitionClockSeconds)
+{
+    if(!beginChunkedCapture(sampleCount, secondsPerDivision, revision, trigger, acquisitionClockSeconds)) {
+        return false;
+    }
+    return stepChunkedCapture(sampleCount);
 }
 
 bool DeepMemoryPool::captureSimulated(std::size_t sampleCount, double secondsPerDivision,

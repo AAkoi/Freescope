@@ -9,7 +9,7 @@
 namespace freescope {
 namespace {
 
-constexpr std::uint8_t kSettingsVersion = 3;
+constexpr std::uint8_t kSettingsVersion = 4;
 constexpr std::uint32_t kCrcPolynomial = 0xEDB88320U;
 constexpr std::array<double, kTimebaseCount> kSerializedTimebases{
     20e-9, 50e-9, 100e-9, 200e-9, 500e-9, 1e-6, 2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 100e-6,
@@ -217,6 +217,8 @@ std::size_t ScopeModel::encodeSettingsSnapshot(const Settings& snapshot, std::ui
        !writer.value(snapshot.display.gridIntensity) || !writeEnum(snapshot.display.traceStyle) ||
        !writer.value(snapshot.display.backlight) || !writeEnum(snapshot.memoryDepth) ||
        !writeEnum(snapshot.spectrumFftSize) || !writeEnum(snapshot.spectrumAvgMode) ||
+       !writer.value(snapshot.triggerUpperLevel) || !writer.value(snapshot.triggerLowerLevel) ||
+       !writeBool(snapshot.xyMode) || !writeBool(snapshot.refEnabled) ||
        !writeSizeValue(snapshot.analysis.size())) {
         return 0;
     }
@@ -324,8 +326,8 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
     std::size_t measurementCount = 0;
     if(!readSizeValue(snapshot.activeDiagramSet) || !readSizeValue(snapshot.nextDiagramSetNumber) ||
        !readString(reader, snapshot.language) || !reader.value(snapshot.brightness) ||
-       !reader.value(snapshot.presetSlot) || !readEnum(snapshot.acquisitionMode, 3) ||
-       !readSizeValue(snapshot.averageCount) || !readEnum(snapshot.triggerType, 1) ||
+       !reader.value(snapshot.presetSlot) || !readEnum(snapshot.acquisitionMode, 4) ||
+       !readSizeValue(snapshot.averageCount) || !readEnum(snapshot.triggerType, 4) ||
        !readEnum(snapshot.triggerSlope, 2) || !readEnum(snapshot.pulseCondition, 2) ||
        !reader.value(snapshot.pulseWidthSeconds) || !readBool(snapshot.triggerNoiseReject) ||
        !readSizeValue(measurementCount) || measurementCount > kMeasurementCapacity) {
@@ -367,6 +369,20 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
     else {
         snapshot.spectrumFftSize = SpectrumFftSize::Pts1024;
         snapshot.spectrumAvgMode = SpectrumAvgMode::Off;
+    }
+    if(version >= 4U) {
+        if(!reader.value(snapshot.triggerUpperLevel) || !reader.value(snapshot.triggerLowerLevel) ||
+           !readBool(snapshot.xyMode) || !readBool(snapshot.refEnabled) ||
+           !std::isfinite(snapshot.triggerUpperLevel) || !std::isfinite(snapshot.triggerLowerLevel) ||
+           snapshot.triggerLowerLevel > snapshot.triggerUpperLevel) {
+            return false;
+        }
+    }
+    else {
+        snapshot.triggerUpperLevel = 0.25f;
+        snapshot.triggerLowerLevel = -0.25f;
+        snapshot.xyMode = false;
+        snapshot.refEnabled = false;
     }
     std::size_t analysisCount = 0;
     if(!readSizeValue(analysisCount) || analysisCount > kAnalysisCapacity) {
@@ -520,6 +536,11 @@ std::size_t ScopeModel::saveSettings(std::uint8_t* buffer, std::size_t capacity)
        !writer.value(settings_.display.gridIntensity) || !writeEnum(settings_.display.traceStyle) ||
        !writer.value(settings_.display.backlight) || !writeEnum(settings_.memoryDepth) ||
        !writeEnum(settings_.spectrumFftSize) || !writeEnum(settings_.spectrumAvgMode) ||
+       !writer.value(settings_.triggerUpperLevel) || !writer.value(settings_.triggerLowerLevel) ||
+       !writeBool(settings_.xyMode) || !writeBool(settings_.refEnabled) ||
+       !writeBool(refValid_) || !writer.value(refChannel_) ||
+       !writer.value(refVoltsPerDiv_) || !writer.value(refSecPerDiv_) ||
+       (refValid_ && !writer.bytes(refSamples_.data(), sizeof(refSamples_))) ||
        !writeSize(writer, settings_.analysis.size())) {
         return 0;
     }
@@ -689,8 +710,8 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
             saved = snapshot;
         }
     }
-    if(!readEnum(restored.acquisitionMode, 3) ||
-       !readSize(reader, restored.averageCount) || !readEnum(restored.triggerType, 1) ||
+    if(!readEnum(restored.acquisitionMode, 4) ||
+       !readSize(reader, restored.averageCount) || !readEnum(restored.triggerType, 4) ||
        !readEnum(restored.triggerSlope, 2) || !readEnum(restored.pulseCondition, 2) ||
        !reader.value(restored.pulseWidthSeconds) || !readBool(restored.triggerNoiseReject) ||
        !readSize(reader, measurementCount) || measurementCount > kMeasurementCapacity) {
@@ -731,6 +752,40 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
     else {
         restored.spectrumFftSize = SpectrumFftSize::Pts1024;
         restored.spectrumAvgMode = SpectrumAvgMode::Off;
+    }
+    bool restoredRefValid = false;
+    std::uint8_t restoredRefChannel = 0;
+    float restoredRefVoltsPerDiv = 0.2f;
+    float restoredRefSecPerDiv = 1.0e-6f;
+    std::array<std::int16_t, kRefSampleCount> restoredRefSamples{};
+    if(version >= 4U) {
+        if(!reader.value(restored.triggerUpperLevel) || !reader.value(restored.triggerLowerLevel) ||
+           !readBool(restored.xyMode) || !readBool(restored.refEnabled) ||
+           !readBool(restoredRefValid) || !reader.value(restoredRefChannel) ||
+           !reader.value(restoredRefVoltsPerDiv) || !reader.value(restoredRefSecPerDiv) ||
+           !std::isfinite(restored.triggerUpperLevel) || !std::isfinite(restored.triggerLowerLevel) ||
+           restored.triggerLowerLevel > restored.triggerUpperLevel ||
+           restoredRefChannel >= kChannelCount ||
+           !std::isfinite(restoredRefVoltsPerDiv) || restoredRefVoltsPerDiv <= 0.0f ||
+           !std::isfinite(restoredRefSecPerDiv) || restoredRefSecPerDiv <= 0.0f) {
+            return false;
+        }
+        if(restoredRefValid) {
+            if(!reader.bytes(restoredRefSamples.data(), sizeof(restoredRefSamples))) {
+                return false;
+            }
+            for(const std::int16_t code : restoredRefSamples) {
+                if(code < -12288 || code > 12288) {
+                    return false;
+                }
+            }
+        }
+    }
+    else {
+        restored.triggerUpperLevel = 0.25f;
+        restored.triggerLowerLevel = -0.25f;
+        restored.xyMode = false;
+        restored.refEnabled = false;
     }
     std::size_t analysisCount = 0;
     if(!readSize(reader, analysisCount) || analysisCount > kAnalysisCapacity) {
@@ -799,6 +854,12 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
         kSerializedTimebases[static_cast<std::size_t>(restored.timebaseIndex)];
     auto previous = settings_;
     settings_ = restored;
+    refValid_ = restoredRefValid;
+    refChannel_ = restoredRefChannel;
+    refVoltsPerDiv_ = restoredRefVoltsPerDiv;
+    refSecPerDiv_ = restoredRefSecPerDiv;
+    refSamples_ = restoredRefSamples;
+    ++refGeneration_;
     savedSetups_ = restoredSavedSetups;
     selectedChannel_ = restoredSelectedChannel;
     page_ = restoredPage;

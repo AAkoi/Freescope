@@ -126,6 +126,7 @@ bool initializeCapturePipeline(dsp::AdcMode mode)
     dsp::AcquisitionConfig acquisition{};
     acquisition.acquisition = dsp::AcquisitionMode::Sample;
     acquisition.capture = dsp::CaptureMode::Auto;
+    acquisition.interpolation = dsp::CrossingInterpolation::Sinc;
     acquisition.points = kCapturePoints;
     acquisition.decimation = 1;
     acquisition.preTriggerSamples = 2048;

@@ -38,6 +38,18 @@ struct DeepMinMax {
     std::int16_t hi;
 };
 
+struct DeepTriggerConfig {
+    TriggerType type = TriggerType::Edge;
+    TriggerSlope slope = TriggerSlope::Rising;
+    PulseCondition pulseCondition = PulseCondition::Greater;
+    double pulseWidthSeconds = 200.0e-9;
+    double levelVolts = 0.0;
+    double lowerVolts = -0.25;
+    double upperVolts = 0.25;
+    std::size_t source = 0u;
+    CaptureMode captureMode = CaptureMode::Auto;
+};
+
 struct alignas(64) DeepMemoryStorage {
     std::int16_t raw[kDeepChannels][kDeepMaxSamples];
     DeepMinMax l1[kDeepChannels][kDeepL1Count];
@@ -61,8 +73,12 @@ public:
 
     /* Begin a non-blocking, chunked capture into the inactive staging bank.
        Active readers continue seeing the previously committed bank until completion.
-       In Normal/Single capture modes, returns false without arming a fake trigger if
-       triggerLevelVolts lies outside the trigger channel's actual signal swing. */
+       In Normal/Single capture modes, returns false without arming a fake trigger if the
+       configured trigger (Edge, PulseWidth, Runt, Window, or SlewRate) does not qualify. */
+    bool beginChunkedCapture(std::size_t sampleCount, double secondsPerDivision,
+                             std::uint64_t revision, const DeepTriggerConfig& trigger,
+                             double acquisitionClockSeconds = 0.0);
+
     bool beginChunkedCapture(std::size_t sampleCount, double secondsPerDivision,
                              std::uint64_t revision, double triggerLevelVolts = 0.0,
                              bool triggerRising = true, std::size_t triggerSource = 0u,
@@ -78,6 +94,10 @@ public:
     void cancelStaging() { staging_.active = false; }
 
     /* Synchronous convenience capture (runs beginChunkedCapture + full chunk). */
+    bool captureSimulated(std::size_t sampleCount, double secondsPerDivision,
+                          std::uint64_t revision, const DeepTriggerConfig& trigger,
+                          double acquisitionClockSeconds = 0.0);
+
     bool captureSimulated(std::size_t sampleCount, double secondsPerDivision,
                           std::uint64_t revision, double acquisitionClockSeconds = 0.0,
                           double triggerLevelVolts = 0.0, bool triggerRising = true,

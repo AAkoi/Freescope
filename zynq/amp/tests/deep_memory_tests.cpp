@@ -190,6 +190,70 @@ void testDoubleBufferedChunked10Mpts(freescope::c4::DeepMemoryPool& pool)
     const auto fullMm = pool.queryMinMax(2u, 0u, 65535u);
     CHECK(fullMm.hi == 22938);
 
+    /* Verify Sprint 3.2 real trigger qualification for Runt / Window / SlewRate / PulseWidth! */
+    freescope::c4::DeepTriggerConfig cfg{};
+    cfg.source = 0u;
+    cfg.captureMode = freescope::CaptureMode::Normal;
+    /* Runt: C1 sine peaks at ~0.40 V -> [0.10 V, 0.60 V] qualifies as positive runt; [0.10 V, 0.30 V] does NOT! */
+    cfg.type = freescope::TriggerType::Runt;
+    cfg.slope = freescope::TriggerSlope::Rising;
+    cfg.lowerVolts = 0.10;
+    cfg.upperVolts = 0.30;
+    CHECK(!pool.beginChunkedCapture(4096u, 1.0e-6, 102u, cfg, 0.0));
+    cfg.upperVolts = 0.60;
+    CHECK(pool.captureSimulated(4096u, 1.0e-6, 103u, cfg, 0.0));
+    CHECK(pool.revision() == 103u);
+
+    /* Window: C1 sine [-0.40, +0.40] enters [0.10, 0.30]; never enters [0.50, 0.70]! */
+    cfg.type = freescope::TriggerType::Window;
+    cfg.lowerVolts = 0.50;
+    cfg.upperVolts = 0.70;
+    CHECK(!pool.beginChunkedCapture(4096u, 1.0e-6, 104u, cfg, 0.0));
+    cfg.lowerVolts = 0.10;
+    cfg.upperVolts = 0.30;
+    CHECK(pool.captureSimulated(4096u, 1.0e-6, 105u, cfg, 0.0));
+    CHECK(pool.revision() == 105u);
+
+    /* SlewRate: C1 is 500 kHz, 0.40 V peak -> -0.25 V to +0.25 V takes ~429.8 ns;
+       Less 410 ns MUST reject, Less 450 ns MUST accept! */
+    cfg.type = freescope::TriggerType::SlewRate;
+    cfg.slope = freescope::TriggerSlope::Rising;
+    cfg.pulseCondition = freescope::PulseCondition::Less;
+    cfg.lowerVolts = -0.25;
+    cfg.upperVolts = 0.25;
+    cfg.pulseWidthSeconds = 410.0e-9;
+    CHECK(!pool.beginChunkedCapture(4096u, 1.0e-6, 106u, cfg, 0.0));
+    cfg.pulseWidthSeconds = 450.0e-9;
+    CHECK(pool.captureSimulated(4096u, 1.0e-6, 107u, cfg, 0.0));
+    CHECK(pool.revision() == 107u);
+
+    /* Codex R2 regressions: C3 glitch Window Enter, Falling Edge trailing edge, PulseWidth trailing edge! */
+    freescope::c4::DeepTriggerConfig gcfg{};
+    gcfg.source = 2u;
+    gcfg.captureMode = freescope::CaptureMode::Normal;
+    gcfg.type = freescope::TriggerType::Window;
+    gcfg.slope = freescope::TriggerSlope::Rising;
+    gcfg.lowerVolts = 0.50;
+    gcfg.upperVolts = 0.80;
+    CHECK(pool.captureSimulated(65536u, 1.0e-3, 108u, gcfg, 0.0));
+    CHECK(pool.channelData(2u)[65536u / 2u] == 22938);
+
+    gcfg.type = freescope::TriggerType::Edge;
+    gcfg.slope = freescope::TriggerSlope::Falling;
+    gcfg.levelVolts = 0.50;
+    CHECK(pool.captureSimulated(65536u, 1.0e-3, 109u, gcfg, 0.0));
+    CHECK(pool.channelData(2u)[65536u / 2u - 1u] == 22938);
+    CHECK(pool.channelData(2u)[65536u / 2u] != 22938);
+
+    gcfg.type = freescope::TriggerType::PulseWidth;
+    gcfg.slope = freescope::TriggerSlope::Rising;
+    gcfg.pulseCondition = freescope::PulseCondition::Less;
+    gcfg.levelVolts = 0.50;
+    gcfg.pulseWidthSeconds = 1.0e-3;
+    CHECK(pool.captureSimulated(65536u, 1.0e-3, 110u, gcfg, 0.0));
+    CHECK(pool.channelData(2u)[65536u / 2u - 1u] == 22938);
+    CHECK(pool.channelData(2u)[65536u / 2u] != 22938);
+
     std::cout << "deep_memory_tests: chunked 10Mpts (" << chunks << " chunks) gen=" << genMs
               << " ms, 512-pair query=" << queryUs << " us, ScopeModel ingest=" << ingestUs << " us\n";
 }

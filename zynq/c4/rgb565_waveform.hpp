@@ -61,6 +61,9 @@ private:
     std::uint64_t waveform_revision_ = 0;
     std::uint64_t phosphor_axis_hash_ = 0;
     std::uint32_t phosphor_generation_ = 0;
+    std::uint64_t env_axis_hash_ = 0;
+    std::uint32_t env_generation_ = 0;
+    bool env_active_ = false;
     PersistenceMode phosphor_mode_ = PersistenceMode::Off;
     TraceStyle phosphor_style_ = TraceStyle::Vectors;
     std::uint8_t phosphor_decay_phase_ = 0;

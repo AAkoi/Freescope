@@ -24,9 +24,9 @@ enum class MenuPage { Vertical, Horizontal, Trigger, Acquisition, Measurement, C
 enum class Waveform { Sine, Square, Triangle, Pulse };
 enum class Coupling { DC, AC, GND };
 enum class Bandwidth { Full, Limit20MHz, Limit200MHz };
-enum class AcquisitionMode { Sample, PeakDetect, HighRes, Average };
+enum class AcquisitionMode { Sample, PeakDetect, HighRes, Average, Envelope };
 enum class MemoryDepth : std::uint8_t { Auto, Pts4k, Pts64k, Pts1M, Pts10M };
-enum class TriggerType { Edge, PulseWidth };
+enum class TriggerType { Edge, PulseWidth, Runt, Window, SlewRate };
 enum class TriggerSlope { Rising, Falling, Both };
 enum class PulseCondition { Less, Greater, Equal };
 enum class MeasurementType { Frequency, Period, PeakToPeak, Maximum, Minimum, Amplitude, Rms, Mean,
@@ -133,6 +133,7 @@ struct ExternalCaptureView {
     std::size_t channelCount = 0;
     double triggerTimeSeconds = 0.0;
     std::uint64_t revision = 0;
+    std::size_t rollSampleOffset = 0;
 };
 
 enum class UiAction {
@@ -154,9 +155,17 @@ public:
     std::size_t triggerSource() const;
     bool triggerRisingEdge() const;
     double triggerLevelVolts() const;
+    double triggerUpperLevelVolts() const;
+    double triggerLowerLevelVolts() const;
     double triggerDelaySeconds() const;
     double secondsPerDivision() const;
     double horizontalPositionDivisions() const;
+    bool xyMode() const;
+    bool rollModeActive() const;
+    bool refEnabled() const;
+    bool refValid() const;
+    std::size_t refChannel() const { return refChannel_; }
+    double sampleRefDivisions(double fraction) const;
     bool cursorsEnabled() const;
     double cursorOneFraction() const;
     double cursorTwoFraction() const;
@@ -241,6 +250,11 @@ public:
     void setZoomWindow(double centerFraction, double widthFraction);
     void knobTurn(int steps);
     void setTriggerLevelVolts(double volts);
+    void setTriggerWindowLevels(double lowerVolts, double upperVolts);
+    void setXyMode(bool enabled);
+    void captureRefWaveform();
+    void toggleRefWaveform();
+    void clearRefWaveform();
     void setHorizontalPositionDivisions(double divisions);
     void setTileText(int index, std::string_view value);
     ValueUnitKind tileUnitKind(int index) const;
@@ -253,6 +267,8 @@ public:
     void setTraceStyle(TraceStyle style);
     void clearPersistence();
     std::uint32_t persistenceGeneration() const { return persistenceGeneration_; }
+    std::uint32_t refGeneration() const { return refGeneration_; }
+    void setExternalRollSampleOffset(std::size_t sampleOffset);
     void markNotificationsRead();
     void clearNotifications();
     void setAcquisitionMode(AcquisitionMode mode, std::size_t averageCount = 2);
@@ -344,6 +360,10 @@ private:
         MemoryDepth memoryDepth = MemoryDepth::Auto;
         SpectrumFftSize spectrumFftSize = SpectrumFftSize::Pts1024;
         SpectrumAvgMode spectrumAvgMode = SpectrumAvgMode::Off;
+        float triggerUpperLevel = 0.25f;
+        float triggerLowerLevel = -0.25f;
+        bool xyMode = false;
+        bool refEnabled = false;
         DisplaySettingsState display;
     };
 
@@ -417,6 +437,13 @@ private:
     std::uint32_t fixedSecondsOfDay_ = 0;
     std::uint32_t persistenceGeneration_ = 0;
     std::uint32_t spectrumAvgResetGen_ = 0;
+    static constexpr std::size_t kRefSampleCount = 256;
+    std::array<std::int16_t, kRefSampleCount> refSamples_{}; // Q11 divisions (+/-5 div -> +/-10240)
+    float refVoltsPerDiv_ = 0.2f;
+    float refSecPerDiv_ = 1.0e-6f;
+    std::uint8_t refChannel_ = 0;
+    bool refValid_ = false;
+    std::uint32_t refGeneration_ = 0;
     EditGroup lastEditGroup_ = EditGroup::None;
     int lastEditTarget_ = -1;
     ExternalCaptureView externalCapture_{};

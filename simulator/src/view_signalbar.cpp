@@ -182,8 +182,7 @@ void ScopeView::onSignalInput(lv_event_code_t code, const lv_point_t& p)
                     model_.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::AddSpectrum));
                 }
                 else if(hit->a == 1) {
-                    model_.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::SaveRecall));
-                    model_.showInfoToast("Reference / Saved Setups");
+                    model_.toggleRefWaveform();
                 }
                 else {
                     model_.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::Math));

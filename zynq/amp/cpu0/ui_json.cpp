@@ -242,6 +242,37 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
         o.key("mop"); o.num(static_cast<int>(m.mathOperation()));
         o.key("msa"); o.num(static_cast<long long>(m.mathSourceA()));
         o.key("msb"); o.num(static_cast<long long>(m.mathSourceB()));
+        o.key("xy"); o.boolean(m.xyMode());
+        o.key("roll"); o.boolean(m.rollModeActive());
+        o.key("ref"); o.boolean(m.refEnabled());
+        o.key("rch"); o.num(static_cast<long long>(m.refChannel()));
+        o.key("refg"); o.num(static_cast<long long>(m.refGeneration()));
+        if(m.refEnabled()) {
+            o.key("refd");
+            o.open('[');
+            const std::size_t refPts = lite ? 128U : 256U;
+            for(std::size_t i = 0; i < refPts; ++i) {
+                o.item();
+                const double div = m.sampleRefDivisions(static_cast<double>(i) / static_cast<double>(refPts - 1U));
+                o.num(static_cast<long long>(std::llround(div * 1000.0)));
+            }
+            o.close(']');
+        }
+        if(m.xyMode()) {
+            o.key("xyd");
+            o.open('[');
+            const std::size_t xyPts = lite ? 64U : 128U;
+            const double t0 = m.screenTime(0.0);
+            const double span = m.screenTime(1.0) - t0;
+            for(std::size_t i = 0; i < xyPts; ++i) {
+                const double t = t0 + (static_cast<double>(i) / static_cast<double>(xyPts - 1U)) * span;
+                const double dx = std::clamp(m.displayDivisions(0, m.sampleVoltage(0, t)) / 5.0, -0.96, 0.96);
+                const double dy = std::clamp(m.displayDivisions(1, m.sampleVoltage(1, t)) / 5.0, -0.96, 0.96);
+                o.item(); o.num(static_cast<long long>(std::llround(dx * 1000.0)));
+                o.item(); o.num(static_cast<long long>(std::llround(dy * 1000.0)));
+            }
+            o.close(']');
+        }
 
         const ZoomState& zs = m.zoomState();
         o.key("zm");

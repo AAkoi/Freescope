@@ -225,10 +225,24 @@ void ScopeView::drawMarkers(lv_layer_t* layer, const lv_area_t& a, std::uint32_t
 
     const std::size_t source = model_.triggerSource();
     if(source < kChannelCount && (mask & (1U << source)) != 0U) {
+        const bool dualLevel = model_.triggerType() == TriggerType::Runt ||
+                               model_.triggerType() == TriggerType::Window ||
+                               model_.triggerType() == TriggerType::SlewRate;
+        const bool showLines = (model_.menuOpen() && model_.page() == MenuPage::Trigger) || drag_ == DragTriggerLevel;
+        if(dualLevel && showLines) {
+            const int yHi = std::clamp(divisionToY(a, model_.displayDivisions(source, model_.triggerUpperLevelVolts())),
+                                       static_cast<int>(a.y1 + 12), static_cast<int>(a.y2 - 12));
+            const int yLo = std::clamp(divisionToY(a, model_.displayDivisions(source, model_.triggerLowerLevelVolts())),
+                                       static_cast<int>(a.y1 + 12), static_cast<int>(a.y2 - 12));
+            drawLine(layer, a.x1, yHi, a.x2, yHi, triggerCyan(), 1, LV_OPA_80, 6, 6);
+            drawLine(layer, a.x1, yLo, a.x2, yLo, triggerCyan(), 1, LV_OPA_80, 6, 6);
+            drawText(layer, "Hi", a.x2 - 36, yHi - 16, 24, font(FontSize::Tiny), triggerCyan(), LV_TEXT_ALIGN_RIGHT);
+            drawText(layer, "Lo", a.x2 - 36, yLo + 2, 24, font(FontSize::Tiny), triggerCyan(), LV_TEXT_ALIGN_RIGHT);
+        }
         const int y = std::clamp(
             divisionToY(a, model_.displayDivisions(source, model_.triggerLevelVolts())),
             static_cast<int>(a.y1 + 12), static_cast<int>(a.y2 - 12));
-        if((model_.menuOpen() && model_.page() == MenuPage::Trigger) || drag_ == DragTriggerLevel) {
+        if(showLines && !dualLevel) {
             drawLine(layer, a.x1, y, a.x2, y, triggerCyan(), 1, LV_OPA_COVER, 8, 6);
         }
         drawFlag(layer, a.x2 - 12, y, false, "T", triggerCyan());
@@ -285,6 +299,69 @@ void ScopeView::drawOverlays(lv_layer_t* layer, const DiagramGeometry& g)
         }
     }
 
+    if(model_.refEnabled()) {
+        const std::size_t refCh = model_.refChannel();
+        int refPane = pane;
+        for(int slot = 0; slot < g.count; ++slot) {
+            if((g.masks[static_cast<std::size_t>(slot)] & (1U << refCh)) != 0U) {
+                refPane = slot;
+                break;
+            }
+        }
+        const lv_area_t& ra = g.areas[static_cast<std::size_t>(refPane)];
+        const int rw = ra.x2 - ra.x1;
+        constexpr int kRefPts = 128;
+        const lv_color_t refCol = hex(0xB8B0D8);
+        int px0 = ra.x1;
+        int py0 = std::clamp(divisionToY(ra, model_.sampleRefDivisions(0.0)), static_cast<int>(ra.y1 + 2), static_cast<int>(ra.y2 - 2));
+        for(int i = 1; i < kRefPts; ++i) {
+            const double f = static_cast<double>(i) / static_cast<double>(kRefPts - 1);
+            const int px1 = ra.x1 + static_cast<int>(std::lround(f * rw));
+            const int py1 = std::clamp(divisionToY(ra, model_.sampleRefDivisions(f)), static_cast<int>(ra.y1 + 2), static_cast<int>(ra.y2 - 2));
+            drawLine(layer, px0, py0, px1, py1, refCol, 2, LV_OPA_70);
+            px0 = px1;
+            py0 = py1;
+        }
+        char refTag[16];
+        std::snprintf(refTag, sizeof(refTag), "REF C%u", static_cast<unsigned>(refCh + 1));
+        drawText(layer, refTag, ra.x2 - 104, ra.y1 + 6, 92, font(FontSize::Tiny), refCol, LV_TEXT_ALIGN_RIGHT);
+    }
+
+    if(model_.xyMode()) {
+        const int xl = a.x1 + 92;
+        const int yt = a.y1 + 14;
+        const int yLim = (pane == 0 && model_.zoomState().active)
+            ? (a.y2 - (a.y2 - a.y1) * 30 / 100 - 8) : (a.y2 - 22);
+        const int xLim = model_.spectrumEnabled()
+            ? (a.x2 - 12 - (a.x2 - a.x1) * 48 / 100 - 8) : (a.x2 - 22);
+        const int sz = std::min<int>({static_cast<int>((a.x2 - a.x1) * 38 / 100), yLim - yt, xLim - xl});
+        if(sz >= 72) {
+            const int xr = xl + sz;
+            const int yb = yt + sz;
+            const int cx = (xl + xr) / 2;
+            const int cy = (yt + yb) / 2;
+            fillRect(layer, xl, yt, xr, yb, resultBlack(), LV_OPA_90);
+            strokeRect(layer, xl, yt, xr, yb, seam(), 1);
+            drawLine(layer, xl, cy, xr, cy, gridDot(), 1, LV_OPA_70);
+            drawLine(layer, cx, yt, cx, yb, gridDot(), 1, LV_OPA_70);
+            drawText(layer, "XY (C1 vs C2)", xl + 6, yt + 3, sz - 12, font(FontSize::Tiny), triggerCyan());
+            const double t0 = model_.screenTime(0.0);
+            const double span = model_.screenTime(1.0) - t0;
+            constexpr int kXyPts = 192;
+            int ox = cx, oy = cy;
+            for(int i = 0; i < kXyPts; ++i) {
+                const double t = t0 + (static_cast<double>(i) / static_cast<double>(kXyPts - 1)) * span;
+                const double dx = std::clamp(model_.displayDivisions(0, model_.sampleVoltage(0, t)) / 5.0, -0.96, 0.96);
+                const double dy = std::clamp(model_.displayDivisions(1, model_.sampleVoltage(1, t)) / 5.0, -0.96, 0.96);
+                const int nx = cx + static_cast<int>(std::lround(dx * (sz * 0.45)));
+                const int ny = cy - static_cast<int>(std::lround(dy * (sz * 0.45)));
+                if(i > 0) drawLine(layer, ox, oy, nx, ny, triggerCyan(), 1, LV_OPA_COVER);
+                ox = nx;
+                oy = ny;
+            }
+        }
+    }
+
     if(model_.spectrumEnabled()) {
         drawSpectrumPane(layer, a);
     }
@@ -301,9 +378,9 @@ void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
     }
 
     const int iw = (a.x2 - a.x1) * 48 / 100;
-    const int ih = (a.y2 - a.y1) * 40 / 100;
+    const int ih = (a.y2 - a.y1) * 38 / 100;
     const int right = a.x2 - 12;
-    const int top = a.y1 + 44;
+    const int top = a.y1 + 14;
     const int left = right - iw;
     fillRect(layer, left, top, right, top + ih, resultBlack(), LV_OPA_90);
     strokeRect(layer, left, top, right, top + ih, seam(), 1);
@@ -311,7 +388,7 @@ void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
     constexpr double kTopDb = 0.0;
     constexpr double kBottomDb = -140.0;
     const auto width = static_cast<double>(iw);
-    const int plotTop = top + 20;
+    const int plotTop = top + 34;
     const int plotBottom = top + ih - 22;
     const auto dbToY = [&](double db) {
         const double t = (db - kBottomDb) / (kTopDb - kBottomDb);
@@ -370,22 +447,30 @@ void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
     std::snprintf(hdr, sizeof(hdr), "FFT C%u (%s %u%s)",
                   static_cast<unsigned>(spec.sourceChannel + 1), kWinNames[winIdx],
                   static_cast<unsigned>(spec.fftSize), kAvgNames[avgIdx]);
-    drawText(layer, hdr, left + 6, top + 3, 210, font(FontSize::Tiny), textSecondary());
+    const int innerW = std::max(40, iw - 12);
+    const int leftW = std::min(210, innerW / 2);
+    drawText(layer, hdr, left + 6, top + 2, leftW, font(FontSize::Tiny), textSecondary());
 
-    char label[112];
+    char line1[64];
+    char line2[96];
     if(spec.metricsValid) {
         if(spec.fundHz >= 1e6) {
-            std::snprintf(label, sizeof(label), "%.3fMHz %.1fdBV THD %.1fdB SNR %.1f SFDR %.1f ENOB %.1f",
-                          spec.fundHz / 1e6, spec.fundDbv, spec.thdDb, spec.snrDb, spec.sfdrDb, spec.enob);
+            std::snprintf(line1, sizeof(line1), "f1 %.3f MHz  %.1f dBV", spec.fundHz / 1e6, spec.fundDbv);
         } else {
-            std::snprintf(label, sizeof(label), "%.3gkHz %.1fdBV THD %.1fdB SNR %.1f SFDR %.1f ENOB %.1f",
-                          spec.fundHz / 1e3, spec.fundDbv, spec.thdDb, spec.snrDb, spec.sfdrDb, spec.enob);
+            std::snprintf(line1, sizeof(line1), "f1 %.3g kHz  %.1f dBV", spec.fundHz / 1e3, spec.fundDbv);
         }
+        std::snprintf(line2, sizeof(line2), "THD %.1f dB  SNR %.1f  SFDR %.1f  ENOB %.1f",
+                      spec.thdDb, spec.snrDb, spec.sfdrDb, spec.enob);
     } else {
-        std::snprintf(label, sizeof(label), "No dominant AC tone");
+        std::snprintf(line1, sizeof(line1), "No dominant AC tone");
+        line2[0] = '\0';
     }
-    drawText(layer, label, left + 216, top + 3, std::max(140, right - left - 222),
+    drawText(layer, line1, left + 6 + leftW, top + 2, std::max(20, innerW - leftW),
              font(FontSize::Tiny), textPrimary(), LV_TEXT_ALIGN_RIGHT);
+    if(line2[0] != '\0') {
+        drawText(layer, line2, left + 6, top + 18, innerW,
+                 font(FontSize::Tiny), textSecondary(), LV_TEXT_ALIGN_RIGHT);
+    }
 
     char rbwLabel[40];
     if(spec.rbwHz >= 1e6) std::snprintf(rbwLabel, sizeof(rbwLabel), "RBW %.2f MHz", spec.rbwHz / 1e6);

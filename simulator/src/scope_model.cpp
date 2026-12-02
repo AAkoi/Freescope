@@ -226,7 +226,7 @@ bool ScopeModel::Settings::operator==(const Settings& other) const
                  pulseWidthSeconds, triggerNoiseReject, measurementResults, measurementSource,
                  measurementType, cursorTrackWaveform, cursorTrackChannel, mathEnabled, mathOperation,
                  mathSourceA, mathSourceB, zoomTimebaseIndex, memoryDepth, spectrumFftSize,
-                 spectrumAvgMode, display) ==
+                 spectrumAvgMode, triggerUpperLevel, triggerLowerLevel, xyMode, refEnabled, display) ==
         std::tie(other.channels, other.captureMode, other.running, other.triggerSource,
                  other.triggerRising, other.triggerLevel, other.triggerDelay, other.triggerHoldoff,
                  other.timebaseIndex, other.horizontalPosition, other.horizontalReference,
@@ -241,7 +241,8 @@ bool ScopeModel::Settings::operator==(const Settings& other) const
                  other.measurementType, other.cursorTrackWaveform, other.cursorTrackChannel,
                  other.mathEnabled, other.mathOperation, other.mathSourceA, other.mathSourceB,
                  other.zoomTimebaseIndex, other.memoryDepth, other.spectrumFftSize,
-                 other.spectrumAvgMode, other.display);
+                 other.spectrumAvgMode, other.triggerUpperLevel, other.triggerLowerLevel,
+                 other.xyMode, other.refEnabled, other.display);
 }
 
 ScopeModel::ScopeModel()
@@ -258,9 +259,26 @@ bool ScopeModel::isRunning() const { return settings_.running; }
 std::size_t ScopeModel::triggerSource() const { return settings_.triggerSource; }
 bool ScopeModel::triggerRisingEdge() const { return settings_.triggerSlope != TriggerSlope::Falling; }
 double ScopeModel::triggerLevelVolts() const { return settings_.triggerLevel; }
+double ScopeModel::triggerUpperLevelVolts() const { return static_cast<double>(settings_.triggerUpperLevel); }
+double ScopeModel::triggerLowerLevelVolts() const { return static_cast<double>(settings_.triggerLowerLevel); }
 double ScopeModel::triggerDelaySeconds() const { return settings_.triggerDelay; }
 double ScopeModel::secondsPerDivision() const { return kSecondsPerDivision[settings_.timebaseIndex]; }
 double ScopeModel::horizontalPositionDivisions() const { return settings_.horizontalPosition; }
+bool ScopeModel::xyMode() const { return settings_.xyMode; }
+bool ScopeModel::rollModeActive() const { return settings_.running && secondsPerDivision() >= 100e-3; }
+bool ScopeModel::refEnabled() const { return settings_.refEnabled && refValid_; }
+bool ScopeModel::refValid() const { return refValid_; }
+double ScopeModel::sampleRefDivisions(double fraction) const
+{
+    if(!refValid_ || !std::isfinite(fraction)) return 0.0;
+    const double f = std::clamp(fraction, 0.0, 1.0) * static_cast<double>(kRefSampleCount - 1U);
+    const std::size_t i0 = static_cast<std::size_t>(f);
+    const std::size_t i1 = std::min(i0 + 1U, kRefSampleCount - 1U);
+    const double frac = f - static_cast<double>(i0);
+    const double d0 = static_cast<double>(refSamples_[i0]) / 2048.0;
+    const double d1 = static_cast<double>(refSamples_[i1]) / 2048.0;
+    return d0 + (d1 - d0) * frac;
+}
 bool ScopeModel::cursorsEnabled() const { return hasAnalysis(AnalysisKind::Cursors); }
 double ScopeModel::cursorOneFraction() const { return settings_.cursorX[0]; }
 double ScopeModel::cursorTwoFraction() const { return settings_.cursorX[1]; }
@@ -470,17 +488,52 @@ double ScopeModel::sampleAnalogVoltage(std::size_t ch, double t) const
             return 0.0;
         }
         const auto& capture = externalCapture_.channels[ch];
-        const double position = (externalCapture_.triggerTimeSeconds + t) * capture.sampleRateHz -
-                                static_cast<double>(capture.firstSample);
-        if(!std::isfinite(position) || position < 0.0 ||
-           position > static_cast<double>(capture.sampleCount - 1)) {
+        double position = (externalCapture_.triggerTimeSeconds + t) * capture.sampleRateHz -
+                          static_cast<double>(capture.firstSample);
+        if(!std::isfinite(position) || capture.sampleCount == 0U) {
             return 0.0;
         }
-        const auto first = static_cast<std::size_t>(position);
-        const double fraction = position - static_cast<double>(first);
-        const double firstCode = capture.samples[first];
-        const double nextCode = first + 1 < capture.sampleCount ? capture.samples[first + 1] : firstCode;
-        const double code = firstCode + (nextCode - firstCode) * fraction;
+        const bool rollCyclic = (secondsPerDivision() >= 100e-3 || externalCapture_.rollSampleOffset != 0U);
+        if(rollCyclic) {
+            const double countD = static_cast<double>(capture.sampleCount);
+            position = std::fmod(position, countD);
+            if(position < 0.0) position += countD;
+        } else if(position < 0.0 || position > static_cast<double>(capture.sampleCount - 1)) {
+            return 0.0;
+        }
+        const auto firstRaw = static_cast<std::size_t>(position) % capture.sampleCount;
+        const std::size_t rollOff = externalCapture_.rollSampleOffset % capture.sampleCount;
+        auto rolledSample = [&](std::size_t idx) -> std::int16_t {
+            return capture.samples[(idx + rollOff) % capture.sampleCount];
+        };
+        const double fraction = position - std::floor(position);
+        double code = 0.0;
+        /* Fast timebases (<= 50 ns/div): 8-tap Lanczos-4 sinc(x) reconstruction eliminates
+           piecewise-linear corner distortion when few ADC samples span the screen. */
+        if(secondsPerDivision() <= 50e-9 && fraction > 1e-6 && fraction < 1.0 - 1e-6 &&
+           capture.sampleCount >= 8U) {
+            constexpr double kPiVal = 3.14159265358979323846;
+            auto sincFn = [&](double x) {
+                return std::fabs(x) < 1e-9 ? 1.0 : std::sin(kPiVal * x) / (kPiVal * x);
+            };
+            double sum = 0.0;
+            double wsum = 0.0;
+            const std::int64_t lastIdx = static_cast<std::int64_t>(capture.sampleCount - 1U);
+            const std::int64_t baseIdx = static_cast<std::int64_t>(firstRaw);
+            for(int k = -3; k <= 4; ++k) {
+                const double d = fraction - static_cast<double>(k);
+                const double w = sincFn(d) * sincFn(d * 0.25);
+                const std::size_t idx = static_cast<std::size_t>(
+                    std::clamp<std::int64_t>(baseIdx + k, 0, lastIdx));
+                sum += w * static_cast<double>(rolledSample(idx));
+                wsum += w;
+            }
+            code = wsum > 0.0 ? (sum / wsum) : static_cast<double>(rolledSample(firstRaw));
+        } else {
+            const double firstCode = rolledSample(firstRaw);
+            const double nextCode = firstRaw + 1 < capture.sampleCount ? rolledSample(firstRaw + 1) : firstCode;
+            code = firstCode + (nextCode - firstCode) * fraction;
+        }
         const double rawVolts = code * (capture.voltsPerCode / 256.0) + capture.offsetVolts;
         const double acShift = channel.coupling == Coupling::AC ? externalCaptureMeanVolts_[ch] : 0.0;
         return (rawVolts - acShift) * probe;
@@ -620,6 +673,120 @@ std::optional<double> ScopeModel::triggerTime() const
     }
     const double dc = source.coupling == Coupling::AC ? waveMean(source.waveform) : 0.0;
     const double probe = probeRatioScale(source.probeRatioIndex);
+    const double halfVpp = source.peakToPeakVolts * probe * 0.5;
+    if(settings_.triggerType == TriggerType::Runt) {
+        /* Positive runt: crosses lower upward without reaching upper, confirmed on trailing lower crossing.
+           Negative runt: crosses upper downward without reaching lower, confirmed on trailing upper crossing. */
+        const double peakV = (1.0 - dc) * halfVpp;
+        const double baseV = ((source.waveform == Waveform::Pulse ? kSimulationPulseLow : -1.0) - dc) * halfVpp;
+        const double lo = static_cast<double>(settings_.triggerLowerLevel);
+        const double hi = static_cast<double>(settings_.triggerUpperLevel);
+        const bool posRunt = hi > lo && baseV < lo && peakV >= lo && peakV < hi;
+        const bool negRunt = hi > lo && peakV > hi && baseV <= hi && baseV > lo;
+        const bool allowPos = (settings_.triggerSlope == TriggerSlope::Rising || settings_.triggerSlope == TriggerSlope::Both);
+        const bool allowNeg = (settings_.triggerSlope == TriggerSlope::Falling || settings_.triggerSlope == TriggerSlope::Both);
+        if(allowPos && posRunt) {
+            double crossing = 0.5;
+            if(source.waveform == Waveform::Pulse) {
+                crossing = kSimulationPulseDuty;
+            } else if(source.waveform == Waveform::Sine) {
+                const double normLo = std::clamp(lo / halfVpp + dc, -0.999999, 0.999999);
+                crossing = 0.5 - std::asin(normLo) / kTau;
+            } else if(source.waveform == Waveform::Triangle) {
+                const double normLo = std::clamp(lo / halfVpp + dc, -0.999999, 0.999999);
+                crossing = 0.5 - normLo / 4.0;
+            }
+            return (crossing - source.phaseRadians / kTau) / source.frequencyHz + source.skewSeconds;
+        }
+        if(allowNeg && negRunt) {
+            double crossing = 1.0;
+            if(source.waveform == Waveform::Sine) {
+                const double normHi = std::clamp(hi / halfVpp + dc, -0.999999, 0.999999);
+                crossing = 1.0 + std::asin(normHi) / kTau;
+            } else if(source.waveform == Waveform::Triangle) {
+                const double normHi = std::clamp(hi / halfVpp + dc, -0.999999, 0.999999);
+                crossing = 1.0 + normHi / 4.0;
+            }
+            return (crossing - source.phaseRadians / kTau) / source.frequencyHz + source.skewSeconds;
+        }
+        return std::nullopt;
+    }
+    if(settings_.triggerType == TriggerType::Window) {
+        /* Window (Enter condition matching dsp::TriggerEngine): fires only when signal actually enters [lo, hi].
+           Discontinuous Square/Pulse waves jump directly between baseV and peakV, so the destination level
+           must lie inside [lo, hi]; continuous Sine/Triangle waves traverse the interior smoothly. */
+        const double peakV = (1.0 - dc) * halfVpp;
+        const double baseV = ((source.waveform == Waveform::Pulse ? kSimulationPulseLow : -1.0) - dc) * halfVpp;
+        const double lo = static_cast<double>(settings_.triggerLowerLevel);
+        const double hi = static_cast<double>(settings_.triggerUpperLevel);
+        const bool discontinuous = (source.waveform == Waveform::Square || source.waveform == Waveform::Pulse);
+        const bool entersFromBelow = hi > lo && baseV < lo &&
+            (discontinuous ? (peakV >= lo && peakV <= hi) : (peakV >= lo));
+        const bool entersFromAbove = hi > lo && peakV > hi &&
+            (discontinuous ? (baseV >= lo && baseV <= hi) : (baseV <= hi));
+        const bool allowRise = (settings_.triggerSlope == TriggerSlope::Rising || settings_.triggerSlope == TriggerSlope::Both);
+        const bool allowFall = (settings_.triggerSlope == TriggerSlope::Falling || settings_.triggerSlope == TriggerSlope::Both);
+        const bool fireRise = allowRise && entersFromBelow;
+        const bool fireFall = allowFall && entersFromAbove;
+        if(!fireRise && !fireFall) {
+            return std::nullopt;
+        }
+        double crossing = 0.0;
+        if(fireRise) {
+            const double normLo = std::clamp(lo / halfVpp + dc, -0.999999, 0.999999);
+            if(source.waveform == Waveform::Sine) crossing = std::asin(normLo) / kTau;
+            else if(source.waveform == Waveform::Triangle) crossing = normLo / 4.0;
+            else crossing = 0.0;
+        } else {
+            const double normHi = std::clamp(hi / halfVpp + dc, -0.999999, 0.999999);
+            if(source.waveform == Waveform::Sine) crossing = 0.5 - std::asin(normHi) / kTau;
+            else if(source.waveform == Waveform::Triangle) crossing = 0.5 - normHi / 4.0;
+            else crossing = source.waveform == Waveform::Pulse ? kSimulationPulseDuty : 0.5;
+        }
+        return (crossing - source.phaseRadians / kTau) / source.frequencyHz + source.skewSeconds;
+    }
+    if(settings_.triggerType == TriggerType::SlewRate) {
+        /* SlewRate qualifies exact transition duration between lower and upper thresholds. */
+        const double lo = static_cast<double>(settings_.triggerLowerLevel);
+        const double hi = static_cast<double>(settings_.triggerUpperLevel);
+        const double peakV = (1.0 - dc) * halfVpp;
+        const double baseV = ((source.waveform == Waveform::Pulse ? kSimulationPulseLow : -1.0) - dc) * halfVpp;
+        if(!(hi > lo && baseV < lo && peakV > hi)) {
+            return std::nullopt;
+        }
+        const double normLo = std::clamp(lo / halfVpp + dc, -0.999999, 0.999999);
+        const double normHi = std::clamp(hi / halfVpp + dc, -0.999999, 0.999999);
+        double dtSpan = 0.0;
+        double crossingRise = 0.0;
+        double crossingFall = 0.5;
+        if(source.waveform == Waveform::Sine) {
+            const double cLo = std::asin(normLo) / kTau;
+            const double cHi = std::asin(normHi) / kTau;
+            dtSpan = (cHi - cLo) / source.frequencyHz;
+            crossingRise = cHi;
+            crossingFall = 0.5 - cLo;
+        } else if(source.waveform == Waveform::Triangle) {
+            const double cLo = normLo / 4.0;
+            const double cHi = normHi / 4.0;
+            dtSpan = (cHi - cLo) / source.frequencyHz;
+            crossingRise = cHi;
+            crossingFall = 0.5 - cLo;
+        } else {
+            dtSpan = 1e-9; // ideal step edge for Square/Pulse
+            crossingRise = 0.0;
+            crossingFall = source.waveform == Waveform::Pulse ? kSimulationPulseDuty : 0.5;
+        }
+        const double tol = std::max(1e-9, settings_.pulseWidthSeconds * 0.05);
+        bool ok = false;
+        switch(settings_.pulseCondition) {
+            case PulseCondition::Less: ok = dtSpan < settings_.pulseWidthSeconds; break;
+            case PulseCondition::Greater: ok = dtSpan > settings_.pulseWidthSeconds; break;
+            case PulseCondition::Equal: ok = std::fabs(dtSpan - settings_.pulseWidthSeconds) <= tol; break;
+        }
+        if(!ok) return std::nullopt;
+        const double crossing = triggerSlope() == TriggerSlope::Falling ? crossingFall : crossingRise;
+        return (crossing - source.phaseRadians / kTau) / source.frequencyHz + source.skewSeconds;
+    }
     const double level = triggerLevelVolts() / (source.peakToPeakVolts * probe * 0.5) + dc;
     double crossing;
     switch(source.waveform) {
@@ -1318,6 +1485,17 @@ void ScopeModel::clearExternalCapture()
     ++statusHeaderRevision_;
 }
 
+void ScopeModel::setExternalRollSampleOffset(std::size_t sampleOffset)
+{
+    if(!externalCaptureActive_) {
+        return;
+    }
+    if(externalCapture_.rollSampleOffset != sampleOffset) {
+        externalCapture_.rollSampleOffset = sampleOffset;
+        ++waveformRevision_;
+    }
+}
+
 double ScopeModel::measurementValue(std::size_t ch, MeasurementType type) const
 {
     if(ch >= kTraceCount || (ch == kChannelCount && (!mathEnabled() || mathOperation() == MathOperation::Fft))) {
@@ -1461,14 +1639,24 @@ void ScopeModel::buildCachedStatusHeader() const
 {
     auto& state = statusHeaderCache_;
     state.triggerChannel = triggerSource();
-    state.triggerType = triggerType() == TriggerType::Edge ? "Edge" : "Pulse width";
+    switch(triggerType()) {
+        case TriggerType::Edge: state.triggerType = "Edge"; break;
+        case TriggerType::PulseWidth: state.triggerType = "Pulse width"; break;
+        case TriggerType::Runt: state.triggerType = "Runt"; break;
+        case TriggerType::Window: state.triggerType = "Window"; break;
+        case TriggerType::SlewRate: state.triggerType = "Slew rate"; break;
+    }
     state.triggerLevel = format::voltage(triggerLevelVolts());
     state.triggerMode = modeName(captureMode());
-    switch(triggerState_) {
-        case TriggerState::Stop: state.triggerState = "Stop"; break;
-        case TriggerState::Triggered: state.triggerState = "Trig'd"; break;
-        case TriggerState::Ready: state.triggerState = "Ready"; break;
-        case TriggerState::Auto: state.triggerState = "Auto"; break;
+    if(rollModeActive()) {
+        state.triggerState = "Roll";
+    } else {
+        switch(triggerState_) {
+            case TriggerState::Stop: state.triggerState = "Stop"; break;
+            case TriggerState::Triggered: state.triggerState = "Trig'd"; break;
+            case TriggerState::Ready: state.triggerState = "Ready"; break;
+            case TriggerState::Auto: state.triggerState = "Auto"; break;
+        }
     }
     state.triggerRising = triggerRisingEdge();
     state.triggerSlope = triggerSlope() == TriggerSlope::Rising ? "Rising" :
@@ -1513,6 +1701,7 @@ void ScopeModel::buildCachedStatusHeader() const
         case AcquisitionMode::Average:
             state.acquisitionMode.format("Average %u", static_cast<unsigned>(averageCount()));
             break;
+        case AcquisitionMode::Envelope: state.acquisitionMode = "Envelope"; break;
     }
     state.history.format("Hist %llu", static_cast<unsigned long long>(historyIndex()));
     state.notificationCount = static_cast<int>(std::min<std::size_t>(unreadNotificationCount_, 99));
@@ -1598,7 +1787,7 @@ void ScopeModel::refreshCachedState() const
     }
     activatorsCache_.clear();
     activatorsCache_.push_back({"Math", true, mathEnabled()});
-    activatorsCache_.push_back({"Ref", true, false});
+    activatorsCache_.push_back({"Ref", true, refEnabled()});
     activatorsCache_.push_back({"Spec", true, spectrumEnabled()});
     dialogCache_ = buildDialog(nullptr);
     navItemsCache_.clear();
@@ -2151,6 +2340,73 @@ void ScopeModel::setCursorYVolts(int which, double volts)
         settings_.cursorY[static_cast<std::size_t>(which)] = std::clamp(volts, -limit, limit);
         commitContinuous(EditGroup::CursorY, which, std::move(previous));
     }
+}
+
+void ScopeModel::setTriggerWindowLevels(double lowerVolts, double upperVolts)
+{
+    if(!std::isfinite(lowerVolts) || !std::isfinite(upperVolts)) return;
+    const auto& src = channels()[triggerSource()];
+    const double probe = probeRatioScale(src.probeRatioIndex);
+    const double limit = std::max(2.0 * probe, src.voltsPerDivision * probe * 5.0);
+    double lo = std::clamp(lowerVolts, -limit, limit);
+    double hi = std::clamp(upperVolts, -limit, limit);
+    if(lo > hi) std::swap(lo, hi);
+    auto previous = settings_;
+    settings_.triggerLowerLevel = static_cast<float>(lo);
+    settings_.triggerUpperLevel = static_cast<float>(hi);
+    commit(std::move(previous));
+}
+
+void ScopeModel::setXyMode(bool enabled)
+{
+    if(settings_.xyMode == enabled) return;
+    auto previous = settings_;
+    settings_.xyMode = enabled;
+    commit(std::move(previous));
+}
+
+void ScopeModel::captureRefWaveform()
+{
+    const std::size_t ch = selectedChannel_;
+    const double t0 = screenTime(0.0);
+    const double span = screenTime(1.0) - t0;
+    for(std::size_t i = 0; i < kRefSampleCount; ++i) {
+        const double frac = static_cast<double>(i) / static_cast<double>(kRefSampleCount - 1U);
+        const double v = sampleVoltage(ch, t0 + frac * span);
+        const double div = std::clamp(displayDivisions(ch, v), -6.0, 6.0);
+        refSamples_[i] = static_cast<std::int16_t>(std::lround(div * 2048.0));
+    }
+    refVoltsPerDiv_ = static_cast<float>(channels()[ch].voltsPerDivision);
+    refSecPerDiv_ = static_cast<float>(secondsPerDivision());
+    refChannel_ = static_cast<std::uint8_t>(ch);
+    refValid_ = true;
+    ++refGeneration_;
+    auto previous = settings_;
+    settings_.refEnabled = true;
+    commit(std::move(previous));
+    addNotification(NotificationSeverity::Info, "Reference waveform captured", true);
+}
+
+void ScopeModel::toggleRefWaveform()
+{
+    if(!refValid_) {
+        captureRefWaveform();
+        return;
+    }
+    auto previous = settings_;
+    settings_.refEnabled = !settings_.refEnabled;
+    commit(std::move(previous));
+}
+
+void ScopeModel::clearRefWaveform()
+{
+    refValid_ = false;
+    refSamples_.fill(0);
+    ++refGeneration_;
+    auto previous = settings_;
+    settings_.refEnabled = false;
+    commit(std::move(previous));
+    addNotification(NotificationSeverity::Info, "Reference waveform cleared", true);
 }
 
 void ScopeModel::showInfoToast(std::string_view text)

@@ -1,6 +1,7 @@
 #include "rgb565_waveform.hpp"
 
 #include "deep_memory.hpp"
+#include "display_dsp.hpp"
 #include "ui_theme.hpp"
 
 #include <algorithm>
@@ -27,6 +28,10 @@ constexpr std::uint8_t kPhosphorDecayStep = 5U;
 
 /* 2.22 MiB static digital phosphor intensity map: (channel << 6) | heat(1..63), 0 = empty. */
 alignas(64) std::uint8_t g_phosphor_map[kHeight][kWidth];
+/* Static persistent per-column Envelope min/max Y bounds (survives STOP/menu/toast). */
+std::int16_t g_env_min_y[4][4][kWidth];
+std::int16_t g_env_max_y[4][4][kWidth];
+std::uint8_t g_env_valid[4][4][kWidth];
 
 inline std::uint16_t packRgb565(unsigned r, unsigned g, unsigned b)
 {
@@ -64,6 +69,7 @@ std::uint64_t computeAxisHash(const ScopeModel& model, const DiagramGeometry& g)
     mix(static_cast<std::uint64_t>(std::llround(model.secondsPerDivision() * 1e12)));
     mix(static_cast<std::uint64_t>(std::llround(model.horizontalPositionDivisions() * 1e4)));
     mix(static_cast<std::uint64_t>(std::llround(model.triggerDelaySeconds() * 1e12)));
+    mix(static_cast<std::uint64_t>(model.acquisitionMode()));
     mix(model.zoomState().active ? 1ULL : 0ULL);
     for(std::size_t ch = 0; ch < 4; ++ch) {
         const auto& c = model.channels()[ch];
@@ -79,7 +85,7 @@ std::uint64_t computeAxisHash(const ScopeModel& model, const DiagramGeometry& g)
 }
 
 int collectGlobalClips(const ScopeModel& model, const ScopeView& view,
-                       const DiagramGeometry& geometry, lv_area_t out[6])
+                       const DiagramGeometry& geometry, lv_area_t out[8])
 {
     int count = 0;
     if(model.menuOpen()) {
@@ -122,9 +128,9 @@ int collectGlobalClips(const ScopeModel& model, const ScopeView& view,
                                         geometry.areas[static_cast<std::size_t>(specPane)].x2,
                                         geometry.areas[static_cast<std::size_t>(specPane)].y2);
         const int iw = (area.x2 - area.x1) * 48 / 100;
-        const int ih = (area.y2 - area.y1) * 40 / 100;
+        const int ih = (area.y2 - area.y1) * 38 / 100;
         const int s_right = area.x2 - 12;
-        const int s_top = area.y1 + 44;
+        const int s_top = area.y1 + 14;
         out[count++] = lv_area_t{s_right - iw, s_top, s_right, s_top + ih};
     }
     if(model.zoomState().active && geometry.count > 0) {
@@ -132,6 +138,29 @@ int collectGlobalClips(const ScopeModel& model, const ScopeView& view,
                                         geometry.areas[0].x2, geometry.areas[0].y2);
         const int zTop = area.y2 - (area.y2 - area.y1) * 30 / 100;
         out[count++] = lv_area_t{area.x1, zTop, area.x2, area.y2};
+    }
+    if(model.xyMode() && geometry.count > 0) {
+        int xyPane = 0;
+        for(int p = 0; p < geometry.count; ++p) {
+            if((geometry.masks[static_cast<std::size_t>(p)] & (1U << model.selectedChannelIndex())) != 0U) {
+                xyPane = p;
+                break;
+            }
+        }
+        const auto area = ui::pixelArea(geometry.areas[static_cast<std::size_t>(xyPane)].x1,
+                                        geometry.areas[static_cast<std::size_t>(xyPane)].y1,
+                                        geometry.areas[static_cast<std::size_t>(xyPane)].x2,
+                                        geometry.areas[static_cast<std::size_t>(xyPane)].y2);
+        const int xl = area.x1 + 92;
+        const int yt = area.y1 + 14;
+        const int yLim = (xyPane == 0 && model.zoomState().active)
+            ? (area.y2 - (area.y2 - area.y1) * 30 / 100 - 8) : (area.y2 - 22);
+        const int xLim = model.spectrumEnabled()
+            ? (area.x2 - 12 - (area.x2 - area.x1) * 48 / 100 - 8) : (area.x2 - 22);
+        const int sz = std::min<int>({static_cast<int>((area.x2 - area.x1) * 38 / 100), yLim - yt, xLim - xl});
+        if(sz >= 72) {
+            out[count++] = lv_area_t{xl, yt, xl + sz, yt + sz};
+        }
     }
     return count;
 }
@@ -156,6 +185,10 @@ void Rgb565WaveformRenderer::reset()
     waveform_revision_ = 0;
     phosphor_axis_hash_ = 0;
     phosphor_generation_ = 0;
+    env_axis_hash_ = 0;
+    env_generation_ = 0;
+    env_active_ = false;
+    std::memset(g_env_valid, 0, sizeof(g_env_valid));
     phosphor_mode_ = PersistenceMode::Off;
     phosphor_style_ = TraceStyle::Vectors;
     phosphor_lut_intensity_ = -1;
@@ -430,7 +463,7 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
         colors[channel] = rgb565(ui::channelColorValue(channel), intensity);
     }
 
-    lv_area_t global_clips[6]{};
+    lv_area_t global_clips[8]{};
     const int global_clip_count = collectGlobalClips(model, view, geometry, global_clips);
 
     for(int pane = 0; pane < geometry.count; ++pane) {
@@ -442,9 +475,9 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
         const int height = lv_area_get_height(&area);
         const int center_y = area.y1 + height / 2;
         const std::uint32_t mask = geometry.masks[static_cast<std::size_t>(pane)];
-        lv_area_t pane_clips[6]{};
+        lv_area_t pane_clips[8]{};
         int pane_clip_count = 0;
-        for(int ci = 0; ci < global_clip_count; ++ci) {
+        for(int ci = 0; ci < global_clip_count && pane_clip_count < 8; ++ci) {
             const auto& r = global_clips[ci];
             if(r.x2 >= area.x1 && r.x1 <= area.x2 && r.y2 >= area.y1 && r.y1 <= area.y2) {
                 pane_clips[pane_clip_count++] = r;
@@ -509,21 +542,54 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
                 const int colStep = dotsMode ? 3 : 1;
                 const std::int64_t advance_q16 = step_q16 * colStep;
                 const bool highRes = model.acquisitionMode() == AcquisitionMode::HighRes;
+                const bool envMode = model.acquisitionMode() == AcquisitionMode::Envelope;
+                const bool rollCyclic = (model.secondsPerDivision() >= 100e-3);
+                const std::size_t sampleCount = source.sampleCount;
+                const std::size_t rollOff = (sampleCount > 0u) ? (capture->rollSampleOffset % sampleCount) : 0u;
+                const std::int64_t record_q16 = static_cast<std::int64_t>(sampleCount) << 16;
+                auto wrapQ16 = [&](std::int64_t q) -> std::int64_t {
+                    if(record_q16 <= 0) return 0;
+                    std::int64_t r = q % record_q16;
+                    return r < 0 ? (r + record_q16) : r;
+                };
+                auto wrapIdx = [&](std::size_t idx) -> std::size_t {
+                    if(rollOff == 0u && idx < sampleCount) return idx;
+                    return (idx + rollOff) % sampleCount;
+                };
                 auto sampleAt = [&](std::size_t idx) -> std::int32_t {
-                    if(!highRes || idx < 2 || idx + 2 > max_sample) {
-                        return static_cast<std::int32_t>(min_samples[idx]);
+                    const std::size_t wIdx = wrapIdx(idx);
+                    if(!highRes || wIdx < 2 || wIdx + 2 > max_sample) {
+                        return static_cast<std::int32_t>(min_samples[wIdx]);
                     }
-                    return (static_cast<std::int32_t>(min_samples[idx - 2]) +
-                            static_cast<std::int32_t>(min_samples[idx - 1]) * 4 +
-                            static_cast<std::int32_t>(min_samples[idx]) * 6 +
-                            static_cast<std::int32_t>(min_samples[idx + 1]) * 4 +
-                            static_cast<std::int32_t>(min_samples[idx + 2]) + 8) >> 4;
+                    return (static_cast<std::int32_t>(min_samples[wIdx - 2]) +
+                            static_cast<std::int32_t>(min_samples[wIdx - 1]) * 4 +
+                            static_cast<std::int32_t>(min_samples[wIdx]) * 6 +
+                            static_cast<std::int32_t>(min_samples[wIdx + 1]) * 4 +
+                            static_cast<std::int32_t>(min_samples[wIdx + 2]) + 8) >> 4;
+                };
+                auto queryDeepCyclic = [&](std::size_t first, std::size_t last) -> DeepMinMax {
+                    if(rollOff == 0u && first <= last && last < sampleCount) {
+                        return deepMemoryPool().queryMinMax(channel, first, last);
+                    }
+                    const std::size_t wf = wrapIdx(first);
+                    const std::size_t wl = wrapIdx(last);
+                    if(wf <= wl) {
+                        return deepMemoryPool().queryMinMax(channel, wf, wl);
+                    }
+                    const DeepMinMax a = deepMemoryPool().queryMinMax(channel, wf, max_sample);
+                    const DeepMinMax b = deepMemoryPool().queryMinMax(channel, 0u, wl);
+                    return {a.lo < b.lo ? a.lo : b.lo, a.hi > b.hi ? a.hi : b.hi};
                 };
                 int prev_col_y = -1;
                 for(int column = 0; column < width; column += colStep, pos_q16 += advance_q16) {
-                    const std::int64_t end_q16 = pos_q16 + step_q16;
-                    const std::int64_t mid_q16 = (pos_q16 + end_q16) >> 1;
-                    if(mid_q16 < 0 || mid_q16 >= max_pos_q16) {
+                    std::int64_t col_start_q16 = pos_q16;
+                    std::int64_t end_q16 = pos_q16 + step_q16;
+                    std::int64_t mid_q16 = (col_start_q16 + end_q16) >> 1;
+                    if(rollCyclic) {
+                        col_start_q16 = wrapQ16(col_start_q16);
+                        end_q16 = col_start_q16 + step_q16;
+                        mid_q16 = wrapQ16(mid_q16);
+                    } else if(mid_q16 < 0 || mid_q16 >= max_pos_q16) {
                         prev_col_y = -1;
                         continue;
                     }
@@ -532,7 +598,7 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
                     if(dotsMode) {
                         const std::size_t idx0 = static_cast<std::size_t>(mid_q16 >> 16);
                         const std::size_t i0 = idx0 > max_sample ? max_sample : idx0;
-                        const std::size_t i1 = i0 < max_sample ? i0 + 1 : max_sample;
+                        const std::size_t i1 = rollCyclic ? ((i0 + 1u) % sampleCount) : (i0 < max_sample ? i0 + 1 : max_sample);
                         const std::int64_t frac = static_cast<std::int64_t>(mid_q16 & 0xFFFF);
                         const std::int64_t v0 = sampleAt(i0);
                         const std::int64_t v1 = sampleAt(i1);
@@ -541,14 +607,21 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
                         top = y - 1 > pane_top ? y - 1 : pane_top;
                         bottom = y + 1 < pane_bottom ? y + 1 : pane_bottom;
                     } else if(step_q16 < 65536 && max_samples == nullptr) {
-                        /* Zoomed-in: 64-bit safe Q16 linear interpolation eliminates horizontal stairsteps. */
-                        const std::size_t idx0 = static_cast<std::size_t>(mid_q16 >> 16);
-                        const std::size_t i0 = idx0 > max_sample ? max_sample : idx0;
-                        const std::size_t i1 = i0 < max_sample ? i0 + 1 : max_sample;
-                        const std::int64_t frac = static_cast<std::int64_t>(mid_q16 & 0xFFFF);
-                        const std::int64_t v0 = sampleAt(i0);
-                        const std::int64_t v1 = sampleAt(i1);
-                        const std::int64_t v = v0 + (((v1 - v0) * frac) >> 16);
+                        /* Fast timebase (<= 50 ns/div, >= 2 px/sample): 8-tap Q14 Lanczos-4 sinc(x)
+                           reconstruction; otherwise 64-bit safe Q16 linear interpolation. */
+                        std::int64_t v = 0;
+                        if(!highRes && !rollCyclic && rollOff == 0u && step_q16 <= 32768 &&
+                           model.secondsPerDivision() <= 50e-9 && source.sampleCount >= 8u) {
+                            v = dsp::sampleSinc8Q14(min_samples, source.sampleCount, mid_q16);
+                        } else {
+                            const std::size_t idx0 = static_cast<std::size_t>(mid_q16 >> 16);
+                            const std::size_t i0 = idx0 > max_sample ? max_sample : idx0;
+                            const std::size_t i1 = rollCyclic ? ((i0 + 1u) % sampleCount) : (i0 < max_sample ? i0 + 1 : max_sample);
+                            const std::int64_t frac = static_cast<std::int64_t>(mid_q16 & 0xFFFF);
+                            const std::int64_t v0 = sampleAt(i0);
+                            const std::int64_t v1 = sampleAt(i1);
+                            v = v0 + (((v1 - v0) * frac) >> 16);
+                        }
                         const int y = clampY(static_cast<int>((y_base_q16 + v * y_scale_q16) >> 16));
                         const int yPrev = prev_col_y >= 0 ? prev_col_y : y;
                         prev_col_y = y;
@@ -557,10 +630,15 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
                         top = top - 1 > pane_top ? top - 1 : pane_top;
                         bottom = bottom + 1 < pane_bottom ? bottom + 1 : pane_bottom;
                     } else {
-                        std::size_t begin = pos_q16 > 0 ? static_cast<std::size_t>(pos_q16 >> 16) : 0u;
+                        std::size_t begin = col_start_q16 > 0 ? static_cast<std::size_t>(col_start_q16 >> 16) : 0u;
                         std::size_t finish = end_q16 > 0 ? static_cast<std::size_t>(end_q16 >> 16) : 0u;
-                        if(begin > max_sample) begin = max_sample;
-                        if(finish > max_sample) finish = max_sample;
+                        if(!rollCyclic) {
+                            if(begin > max_sample) begin = max_sample;
+                            if(finish > max_sample) finish = max_sample;
+                        } else if(finish - begin >= sampleCount) {
+                            begin = 0u;
+                            finish = max_sample;
+                        }
                         if(finish < begin) {
                             begin = static_cast<std::size_t>(mid_q16 >> 16);
                             if(begin > max_sample) begin = max_sample;
@@ -579,7 +657,7 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
                                 }
                                 min_code = max_code = (acc + 4) >> 3;
                             } else {
-                                const DeepMinMax mm = deepMemoryPool().queryMinMax(channel, begin, finish);
+                                const DeepMinMax mm = queryDeepCyclic(begin, finish);
                                 min_code = mm.lo;
                                 max_code = mm.hi;
                             }
@@ -592,11 +670,12 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
                                 if(v > max_code) max_code = v;
                             }
                         } else {
-                            min_code = min_samples[begin];
-                            max_code = max_samples[begin];
+                            min_code = min_samples[wrapIdx(begin)];
+                            max_code = max_samples[wrapIdx(begin)];
                             for(std::size_t sample = begin + 1; sample <= finish; ++sample) {
-                                const std::int32_t lo = min_samples[sample];
-                                const std::int32_t hi = max_samples[sample];
+                                const std::size_t ws = wrapIdx(sample);
+                                const std::int32_t lo = min_samples[ws];
+                                const std::int32_t hi = max_samples[ws];
                                 if(lo < min_code) min_code = lo;
                                 if(hi > max_code) max_code = hi;
                             }
@@ -610,6 +689,22 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
                         prev_col_y = (y0 + y1) >> 1;
                     }
                     const int x = pane_left + column;
+                    if(envMode && x >= 0 && x < kWidth) {
+                        if(g_env_valid[channel][pane][x] == 0U) {
+                            g_env_min_y[channel][pane][x] = static_cast<std::int16_t>(top);
+                            g_env_max_y[channel][pane][x] = static_cast<std::int16_t>(bottom);
+                            g_env_valid[channel][pane][x] = 1U;
+                        } else if(model.isRunning()) {
+                            if(top < g_env_min_y[channel][pane][x]) {
+                                g_env_min_y[channel][pane][x] = static_cast<std::int16_t>(top);
+                            }
+                            if(bottom > g_env_max_y[channel][pane][x]) {
+                                g_env_max_y[channel][pane][x] = static_cast<std::int16_t>(bottom);
+                            }
+                        }
+                        top = std::max<int>(pane_top, g_env_min_y[channel][pane][x]);
+                        bottom = std::min<int>(pane_bottom, g_env_max_y[channel][pane][x]);
+                    }
                     int right = x + 1 <= pane_right ? x + 1 : pane_right;
                     bool has_col_clip = false;
                     if(pane_clip_count > 0) {
@@ -695,6 +790,16 @@ WaveformRenderStats Rgb565WaveformRenderer::render(const ScopeModel& model, cons
     const auto& disp = model.displaySettings();
     const DiagramGeometry geometry = view.diagramGeometry();
     const std::uint64_t axisHash = computeAxisHash(model, geometry);
+    const bool envActive = model.acquisitionMode() == AcquisitionMode::Envelope;
+    if(!envActive || !env_active_ || axisHash != env_axis_hash_ ||
+       model.persistenceGeneration() != env_generation_) {
+        if(env_active_ || envActive) {
+            std::memset(g_env_valid, 0, sizeof(g_env_valid));
+        }
+        env_active_ = envActive;
+        env_axis_hash_ = axisHash;
+        env_generation_ = model.persistenceGeneration();
+    }
     const bool phosphorActive = disp.persistence != PersistenceMode::Off;
     const bool phosphorReset = !phosphorActive ||
                                axisHash != phosphor_axis_hash_ ||
@@ -726,7 +831,7 @@ WaveformRenderStats Rgb565WaveformRenderer::render(const ScopeModel& model, cons
         phosphor_generation_ = model.persistenceGeneration();
     }
 
-    lv_area_t global_clips[6]{};
+    lv_area_t global_clips[8]{};
     const int global_clip_count = collectGlobalClips(model, view, geometry, global_clips);
     const bool waveformChanged = (model.waveformRevision() != waveform_revision_);
     if(bgChanged) {

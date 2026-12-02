@@ -18,7 +18,12 @@ constexpr std::array<std::string_view, 7> kWindows{
 constexpr std::array<std::string_view, 3> kSpectrumFftSizeNames{"1024 pts", "4096 pts", "16384 pts"};
 constexpr std::array<std::string_view, 4> kSpectrumAvgModeNames{"Off", "RMS", "Max Hold", "Min Hold"};
 constexpr std::array<std::string_view, 4> kMeasurementNames{"Frequency", "Peak-to-peak", "RMS", "Mean"};
-constexpr std::array<std::string_view, 4> kAcquisitionModeNames{"Sample", "Peak Detect", "High Res", "Average"};
+constexpr std::array<std::string_view, 5> kAcquisitionModeNames{
+    "Sample", "Peak Detect", "High Res", "Average", "Envelope"
+};
+constexpr std::array<std::string_view, 5> kTriggerTypeNames{
+    "Edge", "Pulse width", "Runt", "Window", "Slew rate"
+};
 constexpr std::array<std::string_view, 5> kMemoryDepthNames{"Auto", "4 kpts", "64 kpts", "1 Mpts", "10 Mpts"};
 constexpr std::array<std::string_view, 10> kMathOperationNames{
     "Add", "Subtract", "Multiply", "Invert", "FFT", "Divide", "Abs", "Sqrt", "d/dt", "Integrate"
@@ -99,6 +104,7 @@ enum class ScopeModel::TileControl {
     DisplayIntensity, Persistence, GridIntensity, TraceStyle, Backlight, ClearPersistence,
     ZoomEnable, ZoomWindow, QuickAddRipple, QuickAddPwm, MemoryDepth,
     SpectrumFftSize, SpectrumAvgMode, ResetSpectrumAvg,
+    TriggerUpperLevel, TriggerLowerLevel, XyMode, CaptureRef, ClearRef,
 };
 
 DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacity>* controls) const
@@ -208,22 +214,35 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
             add(Control::ZoomWindow, "Zoom window", zoomWindow, Kind::Value, 1, 2, 1, false, zoomState().active);
             add(Control::ZoomTimebase, "Zoom timebase", format::time(zoomSecondsPerDivision()), Kind::Value, 0, 3,
                 1, false, zoomState().active);
+            toggle(Control::XyMode, "XY mode (C1/C2)", xyMode(), 1, 3);
             break;
         }
         case MenuPage::Trigger: {
-            const bool pulseMode = triggerType() == TriggerType::PulseWidth;
+            const bool timedMode = triggerType() == TriggerType::PulseWidth ||
+                                   triggerType() == TriggerType::SlewRate;
+            const bool dualLevelMode = triggerType() == TriggerType::Runt ||
+                                       triggerType() == TriggerType::Window ||
+                                       triggerType() == TriggerType::SlewRate;
             add(Control::TriggerSource, "Source", channelLabel(triggerSource()), Kind::Dropdown, 0, 0);
-            add(Control::TriggerType, "Type", triggerType() == TriggerType::Edge ? "Edge" : "Pulse width",
+            add(Control::TriggerType, "Type", kTriggerTypeNames[static_cast<std::size_t>(triggerType())],
                 Kind::Dropdown, 1, 0);
             add(Control::TriggerSlope, "Slope", triggerSlope() == TriggerSlope::Rising ? "Rising" :
                 (triggerSlope() == TriggerSlope::Falling ? "Falling" : "Both"), Kind::Dropdown, 0, 1);
-            add(Control::PulseCondition, "Pulse condition", pulseCondition() == PulseCondition::Less ? "<" :
-                (pulseCondition() == PulseCondition::Greater ? ">" : "="), Kind::Dropdown, 1, 1, 1, false, pulseMode);
-            add(Control::Level, "Level", format::voltage(triggerLevelVolts()), Kind::Value, 0, 2);
+            add(Control::PulseCondition,
+                triggerType() == TriggerType::SlewRate ? "Slew condition" : "Pulse condition",
+                pulseCondition() == PulseCondition::Less ? "<" :
+                (pulseCondition() == PulseCondition::Greater ? ">" : "="), Kind::Dropdown, 1, 1, 1, false, timedMode);
+            add(Control::Level, "Level", format::voltage(triggerLevelVolts()), Kind::Value, 0, 2, 1, false, !dualLevelMode);
             add(Control::Mode, "Mode", mode, Kind::Dropdown, 1, 2);
-            add(Control::PulseWidth, "Pulse width", format::time(pulseWidthSeconds()), Kind::Value, 0, 3, 1, false, pulseMode);
+            add(Control::PulseWidth,
+                triggerType() == TriggerType::SlewRate ? "Delta time" : "Pulse width",
+                format::time(pulseWidthSeconds()), Kind::Value, 0, 3, 1, false, timedMode);
             add(Control::Holdoff, "Holdoff", format::time(settings_.triggerHoldoff), Kind::Value, 1, 3);
-            toggle(Control::NoiseReject, "Noise reject", triggerNoiseReject(), 0, 4);
+            add(Control::TriggerUpperLevel, "Upper level", format::voltage(triggerUpperLevelVolts()),
+                Kind::Value, 0, 4, 1, false, dualLevelMode);
+            add(Control::TriggerLowerLevel, "Lower level", format::voltage(triggerLowerLevelVolts()),
+                Kind::Value, 1, 4, 1, false, dualLevelMode);
+            toggle(Control::NoiseReject, "Noise reject", triggerNoiseReject(), 0, 5);
             break;
         }
         case MenuPage::Acquisition:
@@ -303,10 +322,25 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
                 Kind::Dropdown, 1, 0);
             add(Control::MathSourceA, "Source A", channelLabel(mathSourceA()), Kind::Dropdown, 0, 1);
             add(Control::MathSourceB, "Source B", channelLabel(mathSourceB()), Kind::Dropdown, 1, 1, 1, false, binaryMath);
-            FixedString<63> fftInfo;
-            fftInfo.format("%u-pt, RBW ", static_cast<unsigned>(spectrumFftPointCount()));
-            fftInfo.append(format::frequency(spectrumRbwHz()));
-            info("FFT", fftInfo, 2, 2);
+            FixedString<63> mathInfo;
+            const auto chA = channelLabel(mathSourceA());
+            const auto chB = channelLabel(mathSourceB());
+            switch(mathOperation()) {
+                case MathOperation::Add: mathInfo.format("%s + %s (V)", chA.c_str(), chB.c_str()); break;
+                case MathOperation::Subtract: mathInfo.format("%s - %s (V)", chA.c_str(), chB.c_str()); break;
+                case MathOperation::Multiply: mathInfo.format("%s * %s (V^2)", chA.c_str(), chB.c_str()); break;
+                case MathOperation::Divide: mathInfo.format("%s / %s", chA.c_str(), chB.c_str()); break;
+                case MathOperation::Invert: mathInfo.format("-%s (V)", chA.c_str()); break;
+                case MathOperation::Abs: mathInfo.format("|%s| (V)", chA.c_str()); break;
+                case MathOperation::Sqrt: mathInfo.format("sqrt(%s)", chA.c_str()); break;
+                case MathOperation::Differentiate: mathInfo.format("d(%s)/dt (V/s)", chA.c_str()); break;
+                case MathOperation::Integrate: mathInfo.format("Int(%s) dt (Vs)", chA.c_str()); break;
+                case MathOperation::Fft:
+                    mathInfo.format("%u-pt, RBW ", static_cast<unsigned>(spectrumFftPointCount()));
+                    mathInfo.append(format::frequency(spectrumRbwHz()));
+                    break;
+            }
+            info(mathOperation() == MathOperation::Fft ? "FFT" : "Formula", mathInfo, 2, 2);
             break;
         }
         case MenuPage::Settings: {
@@ -354,6 +388,8 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
                 add(slotControls[slotIndex], title, value, Kind::Slot, 0, row, 2,
                     saved.has_value());
             }
+            action(Control::CaptureRef, "Capture Ref", 0, 3, true);
+            action(Control::ClearRef, "Clear Ref", 1, 3, refValid());
             break;
         }
     }
@@ -628,9 +664,43 @@ void ScopeModel::editTile(int index, int steps)
                 static_cast<int>(averageCount()) + steps, 2, 64));
             break;
         case Control::TriggerType:
-            editTrigger(static_cast<TriggerType>(cycleIndex(static_cast<int>(triggerType()), steps, 2)),
+            editTrigger(static_cast<TriggerType>(cycleIndex(static_cast<int>(triggerType()), steps,
+                static_cast<int>(kTriggerTypeNames.size()))),
                 triggerSlope(), pulseCondition(), pulseWidthSeconds(), triggerNoiseReject());
             break;
+        case Control::TriggerUpperLevel: {
+            static constexpr double kProbeScales[4] = {1.0, 10.0, 100.0, 1000.0};
+            const auto& trigCh = channels()[triggerSource()];
+            const double probe = kProbeScales[std::clamp(trigCh.probeRatioIndex, 0, 3)];
+            const double step = trigCh.voltsPerDivision * probe * 0.1;
+            const double limit = std::max(2.0 * probe, trigCh.voltsPerDivision * probe * 5.0);
+            const double clampedLo = std::clamp(triggerLowerLevelVolts(), -limit, limit - 0.01);
+            const double next = std::clamp(triggerUpperLevelVolts() + step * steps, clampedLo + 0.01, limit);
+            settings_.triggerLowerLevel = static_cast<float>(clampedLo);
+            settings_.triggerUpperLevel = static_cast<float>(next);
+            break;
+        }
+        case Control::TriggerLowerLevel: {
+            static constexpr double kProbeScales[4] = {1.0, 10.0, 100.0, 1000.0};
+            const auto& trigCh = channels()[triggerSource()];
+            const double probe = kProbeScales[std::clamp(trigCh.probeRatioIndex, 0, 3)];
+            const double step = trigCh.voltsPerDivision * probe * 0.1;
+            const double limit = std::max(2.0 * probe, trigCh.voltsPerDivision * probe * 5.0);
+            const double clampedHi = std::clamp(triggerUpperLevelVolts(), -limit + 0.01, limit);
+            const double next = std::clamp(triggerLowerLevelVolts() + step * steps, -limit, clampedHi - 0.01);
+            settings_.triggerUpperLevel = static_cast<float>(clampedHi);
+            settings_.triggerLowerLevel = static_cast<float>(next);
+            break;
+        }
+        case Control::XyMode:
+            settings_.xyMode = !settings_.xyMode;
+            break;
+        case Control::CaptureRef:
+            captureRefWaveform();
+            return;
+        case Control::ClearRef:
+            clearRefWaveform();
+            return;
         case Control::TriggerSlope:
             editTrigger(triggerType(), static_cast<TriggerSlope>(cycleIndex(
                 static_cast<int>(triggerSlope()), steps, 3)), pulseCondition(), pulseWidthSeconds(), triggerNoiseReject());
@@ -810,7 +880,7 @@ DropdownOptionList ScopeModel::dropdownOptions(int tileIndex) const
             list.selected = static_cast<int>(triggerSource());
             break;
         case TileControl::TriggerType:
-            push("Edge"); push("Pulse width");
+            for(const auto t : kTriggerTypeNames) push(t);
             list.selected = static_cast<int>(triggerType());
             break;
         case TileControl::TriggerSlope:
@@ -914,6 +984,8 @@ ValueUnitKind ScopeModel::tileUnitKind(int tileIndex) const
         case TileControl::Scale:
         case TileControl::Offset:
         case TileControl::Level:
+        case TileControl::TriggerUpperLevel:
+        case TileControl::TriggerLowerLevel:
         case TileControl::CursorY1:
         case TileControl::CursorY2:
             return ValueUnitKind::Voltage;
@@ -1011,6 +1083,24 @@ bool ScopeModel::setTileNumericValue(int tileIndex, double siValue)
         case TileControl::Delay:
             settings_.triggerDelay = std::clamp(siValue, -5.0, 5.0);
             break;
+        case TileControl::TriggerUpperLevel: {
+            const auto& trigCh = channels()[triggerSource()];
+            const double probe = kProbeMult[std::clamp(trigCh.probeRatioIndex, 0, 3)];
+            const double limit = std::max(2.0 * probe, trigCh.voltsPerDivision * probe * 5.0);
+            const double clampedLo = std::clamp(triggerLowerLevelVolts(), -limit, limit - 0.01);
+            settings_.triggerLowerLevel = static_cast<float>(clampedLo);
+            settings_.triggerUpperLevel = static_cast<float>(std::clamp(siValue, clampedLo + 0.01, limit));
+            break;
+        }
+        case TileControl::TriggerLowerLevel: {
+            const auto& trigCh = channels()[triggerSource()];
+            const double probe = kProbeMult[std::clamp(trigCh.probeRatioIndex, 0, 3)];
+            const double limit = std::max(2.0 * probe, trigCh.voltsPerDivision * probe * 5.0);
+            const double clampedHi = std::clamp(triggerUpperLevelVolts(), -limit + 0.01, limit);
+            settings_.triggerUpperLevel = static_cast<float>(clampedHi);
+            settings_.triggerLowerLevel = static_cast<float>(std::clamp(siValue, -limit, clampedHi - 0.01));
+            break;
+        }
         case TileControl::ZoomTimebase: {
             const double target = std::max(1e-12, std::abs(siValue));
             int bestIdx = 0;

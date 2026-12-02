@@ -26,6 +26,14 @@ enum class SincWindow : std::uint8_t { Blackman, Lanczos };
 bool reconstructSinc(Span<const std::int16_t> samples, SampleViewport view, Span<float> pixels,
                       unsigned taps = 8, SincWindow window = SincWindow::Lanczos);
 
+// Fast 64-phase x 8-tap Q14 Lanczos-4 sinc interpolation for real-time embedded rendering.
+// Input samples and output pixels are Q8.8 codes; zero per-pixel trig calls, unity DC gain per phase.
+bool reconstructSincFastQ14(Span<const std::int16_t> samples, SampleViewport view,
+                            Span<std::int16_t> pixelsOut);
+
+// Single-point 8-tap Q14 Lanczos-4 lookup at fractional index posQ16 (16 fractional bits).
+std::int32_t sampleSinc8Q14(const std::int16_t* samples, std::size_t count, std::int64_t posQ16);
+
 bool addPersistenceHit(Span<std::uint16_t> hits, std::size_t index, std::uint16_t amount);
 // Q0.16, with 65536 representing unity. Floors each step so faint hits eventually clear.
 void decayPersistence(Span<std::uint16_t> hits, std::uint32_t retentionQ16);

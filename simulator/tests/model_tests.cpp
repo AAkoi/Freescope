@@ -1111,7 +1111,7 @@ void testUiAuditRegressions()
     /* 2. Direct dropdown selection (Acquisition mode + 12-item Measurement Type). */
     open(model, MenuPage::Acquisition);
     const int acqIdx = tileIndex(model, "Acquisition mode");
-    assert(model.dropdownOptions(acqIdx).count == 4);
+    assert(model.dropdownOptions(acqIdx).count == 5);
     assert(model.selectDropdownOption(acqIdx, 3));
     assert(model.acquisitionMode() == AcquisitionMode::Average);
     assert(tile(model, "Average count").enabled);
@@ -1361,6 +1361,140 @@ void testSprint2SpectrumAndMath()
     assert(restored.mathSourceA() == 0 && restored.mathSourceB() == 2);
 }
 
+void testSprint3TriggersRollXyRefAndSinc()
+{
+    ScopeModel model;
+    /* 1. Advanced Triggers: Runt, Window, SlewRate + dual-level tile gating. */
+    model.setTriggerWindowLevels(-0.15, 0.25);
+    assert(std::fabs(model.triggerLowerLevelVolts() - (-0.15)) < 1e-6 &&
+           std::fabs(model.triggerUpperLevelVolts() - 0.25) < 1e-6);
+    model.configureTrigger(TriggerType::Window, TriggerSlope::Rising, PulseCondition::Less, 0.5e-6, false);
+    assert(model.triggerType() == TriggerType::Window && model.statusHeader().triggerType == "Window");
+    open(model, MenuPage::Trigger);
+    assert(tile(model, "Upper level").enabled && tile(model, "Lower level").enabled);
+    assert(!tile(model, "Pulse width").enabled);
+    model.configureTrigger(TriggerType::SlewRate, TriggerSlope::Rising, PulseCondition::Less, 0.5e-6, false);
+    assert(tile(model, "Upper level").enabled && tile(model, "Delta time").enabled && !tile(model, "Level").enabled);
+    model.configureTrigger(TriggerType::Edge, TriggerSlope::Rising, PulseCondition::Less, 0.5e-6, false);
+    assert(!tile(model, "Upper level").enabled && !tile(model, "Lower level").enabled);
+
+    /* 2. Auto Roll mode (>= 100 ms/div) + STOP freezes Roll. */
+    assert(!model.rollModeActive());
+    assert(model.setTimebaseSecondsPerDivision(100e-3));
+    assert(model.rollModeActive() && model.statusHeader().triggerState == "Roll");
+    model.dispatch(UiAction::RunStop);
+    assert(!model.rollModeActive() && model.statusHeader().triggerState == "Stop");
+    model.dispatch(UiAction::RunStop);
+    assert(model.setTimebaseSecondsPerDivision(20e-9));
+
+    /* 3. Fast-timebase (<= 50 ns/div) 8-tap Lanczos-4 sinc(x) reconstruction on external capture. */
+    constexpr std::size_t kN = 128;
+    constexpr double kFs = 250e6;
+    constexpr double kFreq = 40e6; // fs / 6.25: piecewise linear has large peak sag, sinc(x) recovers peak!
+    std::array<std::int16_t, kN> buf{};
+    for(std::size_t i = 0; i < kN; ++i) {
+        const double v = 0.4 * std::sin(2.0 * 3.14159265358979323846 * kFreq * (static_cast<double>(i) - 64.0) / kFs);
+        buf[i] = static_cast<std::int16_t>(std::lround(v / (0.008 / 256.0)));
+    }
+    ExternalCaptureView ext{};
+    ext.channelCount = 1;
+    ext.revision = 1;
+    ext.triggerTimeSeconds = 64.0 / kFs;
+    ext.channels[0].samples = buf.data();
+    ext.channels[0].sampleCount = kN;
+    ext.channels[0].sampleRateHz = kFs;
+    ext.channels[0].voltsPerCode = 0.008;
+    assert(model.ingestExternalCapture(ext));
+    /* Evaluate at fractional midpoint between two samples near a 40 MHz sine peak (t = 6.25 ns after trigger). */
+    const double tMid = 0.25 / kFreq; // exact analytical peak = +0.4 V
+    const double sincPeak = model.sampleVoltage(0, tMid);
+    assert(std::fabs(sincPeak - 0.4) < 0.015); /* linear interp sags by ~0.048 V; sinc recovers within 0.015 V! */
+
+    /* 4. Envelope mode, XY mode, and persistent Reference waveform (v4 save/load round-trip). */
+    model.setAcquisitionMode(AcquisitionMode::Envelope, 4);
+    assert(model.acquisitionMode() == AcquisitionMode::Envelope && model.statusHeader().acquisitionMode == "Envelope");
+    model.setXyMode(true);
+    assert(model.xyMode());
+    model.captureRefWaveform();
+    assert(model.refValid() && model.refEnabled() && model.activators()[1].active);
+    const double refMid = model.sampleRefDivisions(0.5);
+    model.configureTrigger(TriggerType::Runt, TriggerSlope::Rising, PulseCondition::Less, 0.5e-6, false);
+
+    std::array<std::uint8_t, 8192> saved{};
+    const std::size_t bytes = model.saveSettings(saved.data(), saved.size());
+    assert(bytes > 0);
+    ScopeModel restored;
+    assert(restored.loadSettings(saved.data(), bytes));
+    assert(restored.acquisitionMode() == AcquisitionMode::Envelope);
+    assert(restored.triggerType() == TriggerType::Runt);
+    assert(std::fabs(restored.triggerLowerLevelVolts() - (-0.15)) < 1e-6 &&
+           std::fabs(restored.triggerUpperLevelVolts() - 0.25) < 1e-6);
+    assert(restored.xyMode() && restored.refValid() && restored.refEnabled());
+    assert(near(restored.sampleRefDivisions(0.5), refMid));
+
+    restored.toggleRefWaveform();
+    assert(!restored.refEnabled() && restored.refValid());
+    restored.clearRefWaveform();
+    assert(!restored.refValid() && !restored.refEnabled());
+
+    /* 5. Codex R1 regression tests: exact analytical SlewRate/Runt/Window timestamps, NaN guard,
+          10x->1x dual-threshold clamp safety, and cyclic Roll sample offset. */
+    ScopeModel trigModel;
+    open(trigModel, MenuPage::Trigger);
+    edit(trigModel, "Mode", 1);
+    assert(trigModel.captureMode() == CaptureMode::Normal);
+    /* 1 MHz, 0.8 Vpp sine crossing -0.25 V to +0.25 V takes ~214.9 ns; 205 ns Less limit MUST reject! */
+    trigModel.setTriggerWindowLevels(-0.25, 0.25);
+    trigModel.configureTrigger(TriggerType::SlewRate, TriggerSlope::Rising, PulseCondition::Less, 205e-9, false);
+    trigModel.advance(0.016);
+    assert(trigModel.statusHeader().triggerState == "Ready");
+    /* 225 ns Less limit MUST trigger! */
+    trigModel.configureTrigger(TriggerType::SlewRate, TriggerSlope::Rising, PulseCondition::Less, 225e-9, false);
+    trigModel.advance(0.016);
+    assert(trigModel.statusHeader().triggerState == "Trig'd");
+    /* Falling SlewRate also triggers with exact same duration! */
+    trigModel.configureTrigger(TriggerType::SlewRate, TriggerSlope::Falling, PulseCondition::Less, 225e-9, false);
+    trigModel.advance(0.016);
+    assert(trigModel.statusHeader().triggerState == "Trig'd");
+    /* NaN fraction on sampleRefDivisions returns 0.0 safely. */
+    assert(near(trigModel.sampleRefDivisions(std::numeric_limits<double>::quiet_NaN()), 0.0));
+    /* 10x -> 1x probe switch followed by editing upper threshold must not crash or invert bounds! */
+    open(trigModel, MenuPage::Vertical);
+    trigModel.dispatch(UiAction::SelectSection, 2);
+    edit(trigModel, "Attenuation", 1); // 1x -> 10x
+    trigModel.setTriggerWindowLevels(10.0, 12.0);
+    edit(trigModel, "Attenuation", -1); // 10x -> 1x (2 V limit < 10 V lower level!)
+    open(trigModel, MenuPage::Trigger);
+    trigModel.configureTrigger(TriggerType::Window, TriggerSlope::Rising, PulseCondition::Greater, 200e-9, false);
+    edit(trigModel, "Upper level", 1);
+    assert(std::isfinite(trigModel.triggerUpperLevelVolts()));
+    assert(trigModel.setTileNumericValue(tileIndex(trigModel, "Upper level"), 1.5));
+    /* Cyclic Roll offset shifts sampleVoltage cleanly without returning zeros, even beyond record bounds! */
+    assert(model.setTimebaseSecondsPerDivision(100e-3));
+    ext.rollSampleOffset = 16;
+    assert(model.ingestExternalCapture(ext));
+    const double vRolled = model.sampleVoltage(0, 0.0);
+    const double vPannedPastRecord = model.sampleVoltage(0, 2.0 * static_cast<double>(kN) / kFs);
+    assert(std::fabs(vPannedPastRecord - vRolled) < 1e-6);
+    model.setExternalRollSampleOffset(0);
+    const double vUnrolled = model.sampleVoltage(0, 0.0);
+    assert(std::fabs(vRolled - vUnrolled) > 0.05);
+
+    /* Codex R2 regressions: Falling Runt rejects positive-only runt; discontinuous Pulse Window rejects empty interior! */
+    ScopeModel r2Model;
+    open(r2Model, MenuPage::Trigger);
+    edit(r2Model, "Mode", 1); // Normal
+    r2Model.setTriggerWindowLevels(0.10, 0.60);
+    r2Model.configureTrigger(TriggerType::Runt, TriggerSlope::Falling, PulseCondition::Less, 200e-9, false);
+    r2Model.advance(0.016);
+    assert(r2Model.statusHeader().triggerState == "Ready");
+    r2Model.setTriggerSource(2); // C3 Pulse: -0.0625 V to +0.25 V
+    r2Model.setTriggerWindowLevels(0.00, 0.10);
+    r2Model.configureTrigger(TriggerType::Window, TriggerSlope::Both, PulseCondition::Less, 200e-9, false);
+    r2Model.advance(0.016);
+    assert(r2Model.statusHeader().triggerState == "Ready");
+}
+
 } // namespace
 
 int main()
@@ -1379,5 +1513,6 @@ int main()
     testZeroAllocationsAndModelSize();
     testUiAuditRegressions();
     testSprint2SpectrumAndMath();
+    testSprint3TriggersRollXyRefAndSinc();
     std::cout << "All ScopeModel tests passed.\n";
 }
