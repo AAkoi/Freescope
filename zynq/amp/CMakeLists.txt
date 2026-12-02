@@ -25,6 +25,22 @@ else()
     target_compile_options(amp_ipc_tests PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Werror)
 endif()
 
+add_executable(deep_memory_tests
+    tests/deep_memory_tests.cpp
+    "${FREESCOPE_ROOT}/zynq/c4/deep_memory.cpp"
+    "${FREESCOPE_ROOT}/simulator/src/scope_model.cpp"
+    "${FREESCOPE_ROOT}/simulator/src/scope_dialog.cpp"
+    "${FREESCOPE_ROOT}/simulator/src/scope_format.cpp"
+    "${FREESCOPE_ROOT}/simulator/src/core_fft.cpp"
+    "${FREESCOPE_ROOT}/simulator/src/core_storage.cpp")
+target_include_directories(deep_memory_tests PRIVATE
+    "${FREESCOPE_ROOT}/zynq/c4" "${FREESCOPE_ROOT}/simulator/src")
+if(MSVC)
+    target_compile_options(deep_memory_tests PRIVATE /W4 /WX)
+else()
+    target_compile_options(deep_memory_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+
 if(AMP_BUILD_ARM)
     if(NOT EXISTS "${FREESCOPE_LVGL_SOURCE_DIR}/lv_version.h")
         message(FATAL_ERROR "LVGL 9.3 source not found at ${FREESCOPE_LVGL_SOURCE_DIR}")
@@ -67,6 +83,7 @@ if(AMP_BUILD_ARM)
     set(AMP_CPU0_SOURCES
         cpu0/amp_cpu0_main.cpp cpu0/ui_json.cpp amp_ipc.c
         "${FREESCOPE_ROOT}/zynq/c4/capture_pipeline.cpp"
+        "${FREESCOPE_ROOT}/zynq/c4/deep_memory.cpp"
         "${FREESCOPE_ROOT}/zynq/c4/c4_port.cpp"
         "${FREESCOPE_ROOT}/zynq/c4/rgb565_waveform.cpp"
         "${FREESCOPE_ROOT}/zynq/c4/generated_barlow_fonts.c"

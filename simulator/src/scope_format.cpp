@@ -77,6 +77,9 @@ FormattedText sampleRate(double samplesPerSecond)
 
 FormattedText recordLength(double points)
 {
+    if(atLeast(points, 1e6)) {
+        return quantity(points / 1e6, "Mpts");
+    }
     return atLeast(points, 1e3) ? quantity(points / 1e3, "kpts") : quantity(points, "pts");
 }
 

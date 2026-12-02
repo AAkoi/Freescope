@@ -216,7 +216,7 @@ const $=id=>document.getElementById(id),cl=(v,a,b)=>v<a?a:v>b?b:v;
 const CC=['#FFEB00','#30F030','#FF6A00','#8A94FF','#12D6D0'];
 const MN=['Freq','Per','Vpp','Max','Min','Amp','RMS','Mean','Rise','Fall','Duty','Width'];
 const UN=[[['Apply',1]],[['V',1],['mV',1e-3],['µV',1e-6]],[['s',1],['ms',1e-3],['µs',1e-6],['ns',1e-9]],[['div',1]],[['MHz',1e6],['kHz',1e3],['Hz',1]],[['%',1]],[['Apply',1]]];
-let ws,ui=null,lf=null,lm=null,seq=0,drp=0,wfps=0,wcnt=0,lseq=-1,lfseq=-1,cfps=0;
+let ws,ui=null,lf=null,lm=null,lz=null,lzm=null,seq=0,drp=0,wfps=0,wcnt=0,lseq=-1,lfseq=-1,cfps=0;
 let rf=null,rm=0,ron=0,seed=1,lax='',lpg=-1,lpe=0,lst=1,vs=.5,hs=.5,rtTab=0,spg=0,iopen=0,ddo=-1,kpt=-1,kpb='';
 let dg=null,dc=null,lsend=0,ttim=0,pdn=0,defUi=0,kTop='',kSig='',kMen='',kDb='',tmiIdx=-1,lpTim=0,pinch0=null;
 const pts=new Map(),WN=['Hann','Hamming','Rect','Blackman','BH4','FlatTop'];
@@ -613,7 +613,8 @@ function drawW(){
       g.fillStyle='rgba(169,199,232,.18)';g.fillRect(zx,0,zw,iy);g.strokeStyle='#a9c7e8';g.lineWidth=1.5*d;g.strokeRect(zx,0,zw,iy);
       g.fillStyle='#a9c7e8';g.fillRect(zx-4*d,10*d,8*d,16*d);g.fillRect(zx+zw-4*d,10*d,8*d,16*d);
       g.fillStyle='#060b0f';g.fillRect(0,iy,w,ih);g.strokeRect(.5,iy+.5,w-1,ih-1);
-      if(lf&&lm){const n=lm.points,i0=Math.floor(z0*(n-1)),i1=Math.ceil(z1*(n-1));for(let c=0;c<4;c++){if(!(mk&(1<<c)))continue;const s=chSl(lf,lm.mask,c,n);if(s)dTr(g,s,i0,i1,iy,ih,CC[c],1.5);}}
+      if(lz&&lzm&&lzm.points>=2){const zn=lzm.points;for(let c=0;c<4;c++){if(!(mk&(1<<c)))continue;const zs=chSl(lz,lzm.mask,c,zn);if(zs)dTr(g,zs,0,zn-1,iy,ih,CC[c],1.5);}}
+      else if(lf&&lm){const n=lm.points,i0=Math.floor(z0*(n-1)),i1=Math.ceil(z1*(n-1));for(let c=0;c<4;c++){if(!(mk&(1<<c)))continue;const s=chSl(lf,lm.mask,c,n);if(s)dTr(g,s,i0,i1,iy,ih,CC[c],1.5);}}
       g.fillStyle='#a9c7e8';g.font=`700 ${Math.round(9*d)}px ui-monospace,Consolas,monospace`;g.textAlign='left';g.textBaseline='top';g.fillText(`Zoom ${fmtT(ui.zm.ns||200)}/div`,6*d,iy+4*d);
     }
     if(ui&&ui.cur&&ui.cur.on&&pi===cs){
@@ -695,12 +696,14 @@ function saveCsv(){
 
 function conn(){
   ws=new WebSocket(`ws://${location.host}/ws`);ws.binaryType='arraybuffer';
-  ws.onopen=()=>{cmd('UI?');cmd('WS:FPS 60');cmd('WS:STREAM ON');};
+  ws.onopen=()=>{cmd('UI?');cmd('WS:FPS 60');cmd('WS:ZOOM ON');cmd('WS:STREAM ON');};
   ws.onclose=()=>setTimeout(conn,1000);
   ws.onmessage=e=>{
     if(typeof e.data==='string'){try{const j=JSON.parse(e.data);if(j&&j.ui===1)applyUi(j);}catch{}return;}
-    const a=new Uint8Array(e.data);if(a.length<96)return;
-    const d=new DataView(e.data);if(d.getUint32(0,true)!==0x46535746||d.getUint16(4,true)!==2)return;
+    const a=new Uint8Array(e.data);if(a.length<16)return;
+    const d=new DataView(e.data),mg=d.getUint32(0,true);
+    if(mg===0x46535A4D){const zn=d.getUint32(12,true);if(16+zn*2<=a.length){lz=new Int16Array(e.data,16,(a.length-16)>>1);lzm={mask:a[8],points:zn};drawW();}return;}
+    if(a.length<96||mg!==0x46535746||d.getUint16(4,true)!==2)return;
     const n=d.getUint32(20,true),sz=d.getUint32(24,true);if(96+sz>a.length)return;
     const s=d.getUint32(8,true),f16=a[17]===1;if(lseq>=0&&s>lseq+1)drp+=(s-lseq-1);
     lseq=s;seq=s;wcnt++;lf=f16?new Int16Array(e.data,96,sz>>1):new Int8Array(e.data,96,sz);lm={points:n,mask:a[16],tb:d.getUint32(48,true),fs:f16?25000:125};drawW();

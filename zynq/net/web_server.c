@@ -56,6 +56,8 @@ struct WebClient {
     uint8_t control_count;
 #if defined(FREESCOPE_AMP_BUILD)
     uint32_t last_ui_gen;
+    uint8_t zoom_stream_enabled;
+    uint8_t send_zoom_next;
     uint8_t ui_tx[FREESCOPE_AMP_UI_JSON_BYTES + 16u] __attribute__((aligned(64)));
 #endif
     uint8_t frame[WEB_FRAME_MAX] __attribute__((aligned(64)));
@@ -275,6 +277,10 @@ static void ws_message(uint8_t opcode, const uint8_t *payload, size_t len, void 
     }
     if (text_equal(command, "WS:STREAM OFF")) { client->streaming = 0u; client->pending_state = 1u; return; }
     if (text_equal(command, "WS:STREAM ON")) { client->streaming = 1u; client->pending_state = 1u; return; }
+#if defined(FREESCOPE_AMP_BUILD)
+    if (text_equal(command, "WS:ZOOM OFF")) { client->zoom_stream_enabled = 0u; client->send_zoom_next = 0u; return; }
+    if (text_equal(command, "WS:ZOOM ON")) { client->zoom_stream_enabled = 1u; return; }
+#endif
     if (text_starts(command, "STREAM:CRC ")) {
         client->crc_enabled = text_equal(command + 11, "OFF") ? 0u : 1u; client->pending_state = 1u; return;
     }
@@ -463,7 +469,36 @@ uint32_t freescope_web_server_poll(void)
             const FreescopeAmpWaveSlot *wave = freescope_amp_copy_latest_wave(g_amp_ipc, &wave_copy)
                 ? &wave_copy : NULL;
             size_t frame_len = 0u;
-            if (wave != NULL && wave->point_count != 0u) {
+            uint8_t is_zoom_frame = 0u;
+            if (wave != NULL && wave->zoom_active != 0u && c->zoom_stream_enabled != 0u && c->send_zoom_next != 0u) {
+                /* Opt-in FSZM raw DDR3 zoom slice (does NOT consume wave sequence or halve main FPS). */
+                uint8_t *zf = c->frame + 4u;
+                uint8_t mask = wave->channel_mask;
+                uint32_t zp = FREESCOPE_AMP_ZOOM_POINTS;
+                zf[0] = 0x4Du; zf[1] = 0x5Au; zf[2] = 0x53u; zf[3] = 0x46u; /* "FSZM" LE */
+                zf[4] = (uint8_t)(c->sequence & 0xFFu);
+                zf[5] = (uint8_t)((c->sequence >> 8u) & 0xFFu);
+                zf[6] = (uint8_t)((c->sequence >> 16u) & 0xFFu);
+                zf[7] = (uint8_t)((c->sequence >> 24u) & 0xFFu);
+                zf[8] = mask; zf[9] = 0u; zf[10] = 0u; zf[11] = 0u;
+                zf[12] = (uint8_t)(zp & 0xFFu);
+                zf[13] = (uint8_t)((zp >> 8u) & 0xFFu);
+                zf[14] = (uint8_t)((zp >> 16u) & 0xFFu);
+                zf[15] = (uint8_t)((zp >> 24u) & 0xFFu);
+                size_t zi = 16u;
+                for (uint32_t ch = 0u; ch < FREESCOPE_MAX_CHANNELS; ++ch) {
+                    if ((mask & (1u << ch)) == 0u) continue;
+                    for (uint32_t p = 0u; p < zp; ++p) {
+                        uint16_t v = (uint16_t)wave->zoom_samples16[ch][p];
+                        zf[zi++] = (uint8_t)(v & 0xFFu);
+                        zf[zi++] = (uint8_t)(v >> 8u);
+                    }
+                }
+                frame_len = zi;
+                c->send_zoom_next = 0u;
+                is_zoom_frame = 1u;
+            } else if (wave != NULL && wave->point_count != 0u) {
+                if (wave->zoom_active != 0u && c->zoom_stream_enabled != 0u) c->send_zoom_next = 1u;
                 FreescopeWaveHeader header = {0};
                 FreescopeWaveMetaV2 meta = {0};
                 uint32_t points = wave->point_count;
@@ -522,10 +557,20 @@ uint32_t freescope_web_server_poll(void)
             }
             size_t total = frame_len + hdr_len;
             if (frame_len > 0u && hdr_len > 0u && total <= tcp_sndbuf(c->pcb) && tcp_write(c->pcb, c->frame, (u16_t)total, 0u) == ERR_OK) {
-                c->tx_busy = 1u; c->tx_len = total; c->tx_acked = 0u; tcp_output(c->pcb); ++c->sequence; ++g_ws_frames_sent; ++work;
+                c->tx_busy = 1u; c->tx_len = total; c->tx_acked = 0u; tcp_output(c->pcb);
+#if defined(FREESCOPE_AMP_BUILD)
+                if (!is_zoom_frame) { ++c->sequence; ++g_ws_frames_sent; }
+#else
+                ++c->sequence; ++g_ws_frames_sent;
+#endif
+                ++work;
             } else { ++c->dropped; ++g_ws_frames_dropped; }
             uint32_t fps = c->ws_fps;
+#if defined(FREESCOPE_AMP_BUILD)
+            c->next_frame = is_zoom_frame ? now : (now + (uint64_t)freescope_timer_hz() / fps);
+#else
             c->next_frame = now + (uint64_t)freescope_timer_hz() / fps;
+#endif
         }
     }
     return work;

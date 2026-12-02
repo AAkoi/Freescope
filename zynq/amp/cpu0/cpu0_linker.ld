@@ -3,6 +3,7 @@ MEMORY
 {
     ddr (rwx) : ORIGIN = 0x00100000, LENGTH = 0x02E00000
     background (rw) : ORIGIN = 0x10500000, LENGTH = 0x00500000
+    deep_mem (rw) : ORIGIN = 0x12000000, LENGTH = 0x0C000000
     ocm (rw) : ORIGIN = 0x00020000, LENGTH = 0x00001000
 }
 __stack_top = 0x02F00000;

@@ -25,6 +25,7 @@ enum class Waveform { Sine, Square, Triangle, Pulse };
 enum class Coupling { DC, AC, GND };
 enum class Bandwidth { Full, Limit20MHz, Limit200MHz };
 enum class AcquisitionMode { Sample, PeakDetect, HighRes, Average };
+enum class MemoryDepth : std::uint8_t { Auto, Pts4k, Pts64k, Pts1M, Pts10M };
 enum class TriggerType { Edge, PulseWidth };
 enum class TriggerSlope { Rising, Falling, Both };
 enum class PulseCondition { Less, Greater, Equal };
@@ -165,6 +166,8 @@ public:
     MeasurementValues measurements() const;
     bool measurementEnabled(std::size_t index) const;
     AcquisitionMode acquisitionMode() const;
+    MemoryDepth memoryDepth() const;
+    std::size_t targetRecordLength() const;
     std::size_t averageCount() const;
     TriggerType triggerType() const;
     TriggerSlope triggerSlope() const;
@@ -246,6 +249,7 @@ public:
     void markNotificationsRead();
     void clearNotifications();
     void setAcquisitionMode(AcquisitionMode mode, std::size_t averageCount = 2);
+    void setMemoryDepth(MemoryDepth depth);
     void configureTrigger(TriggerType type, TriggerSlope slope, PulseCondition condition,
                          double pulseWidthSeconds, bool noiseReject);
     void setTriggerSource(std::size_t channel);
@@ -326,6 +330,7 @@ private:
         std::size_t mathSourceA = 0;
         std::size_t mathSourceB = 1;
         int zoomTimebaseIndex = 3;
+        MemoryDepth memoryDepth = MemoryDepth::Auto;
         DisplaySettingsState display;
     };
 

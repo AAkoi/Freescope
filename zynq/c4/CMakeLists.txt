@@ -76,6 +76,7 @@ endif()
 
 set(C4_COMMON_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/capture_pipeline.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/deep_memory.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/c4_benchmark.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/c4_main.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/c4_port.cpp"

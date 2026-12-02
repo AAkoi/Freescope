@@ -17,6 +17,7 @@ constexpr std::array<std::string_view, 6> kWindows{
 };
 constexpr std::array<std::string_view, 4> kMeasurementNames{"Frequency", "Peak-to-peak", "RMS", "Mean"};
 constexpr std::array<std::string_view, 4> kAcquisitionModeNames{"Sample", "Peak Detect", "High Res", "Average"};
+constexpr std::array<std::string_view, 5> kMemoryDepthNames{"Auto", "4 kpts", "64 kpts", "1 Mpts", "10 Mpts"};
 constexpr std::array<std::string_view, 5> kMathOperationNames{"Add", "Subtract", "Multiply", "Invert", "FFT"};
 constexpr std::array<std::string_view, 3> kPersistenceNames{"Off", "Short", "Infinite"};
 constexpr std::array<double, kTimebaseCount> kDialogTimebases{
@@ -92,7 +93,7 @@ enum class ScopeModel::TileControl {
     MeasurementSource, MeasurementType, CursorTrack, CursorTrackSource,
     MathEnable, MathOperation, MathSourceA, MathSourceB, ZoomTimebase,
     DisplayIntensity, Persistence, GridIntensity, TraceStyle, Backlight, ClearPersistence,
-    ZoomEnable, ZoomWindow, QuickAddRipple, QuickAddPwm,
+    ZoomEnable, ZoomWindow, QuickAddRipple, QuickAddPwm, MemoryDepth,
 };
 
 DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacity>* controls) const
@@ -228,6 +229,8 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
                 acquisitionMode() == AcquisitionMode::Average);
             add(Control::Mode, "Trigger mode", mode, Kind::Dropdown, 1, 1);
             add(Control::History, "History frame", numberText(historyIndex()), Kind::Value, 0, 2);
+            add(Control::MemoryDepth, "Memory depth",
+                kMemoryDepthNames[static_cast<std::size_t>(memoryDepth())], Kind::Dropdown, 1, 2);
             break;
         case MenuPage::Measurement: {
             constexpr std::array<Control, kMeasurementCapacity> itemControls{
@@ -587,6 +590,10 @@ void ScopeModel::editTile(int index, int steps)
             settings_.acquisitionMode = static_cast<AcquisitionMode>(cycleIndex(
                 static_cast<int>(acquisitionMode()), steps, static_cast<int>(kAcquisitionModeNames.size())));
             break;
+        case Control::MemoryDepth:
+            settings_.memoryDepth = static_cast<MemoryDepth>(cycleIndex(
+                static_cast<int>(memoryDepth()), steps, static_cast<int>(kMemoryDepthNames.size())));
+            break;
         case Control::AverageCount:
             settings_.averageCount = static_cast<std::size_t>(std::clamp(
                 static_cast<int>(averageCount()) + steps, 2, 64));
@@ -830,6 +837,10 @@ DropdownOptionList ScopeModel::dropdownOptions(int tileIndex) const
         case TileControl::TraceStyle:
             push("Vectors"); push("Dots");
             list.selected = displaySettings().traceStyle == TraceStyle::Dots ? 1 : 0;
+            break;
+        case TileControl::MemoryDepth:
+            for(const auto m : kMemoryDepthNames) push(m);
+            list.selected = static_cast<int>(memoryDepth());
             break;
         default:
             break;

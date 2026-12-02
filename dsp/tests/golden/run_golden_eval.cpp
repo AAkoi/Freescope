@@ -216,10 +216,19 @@ int main()
             for(std::size_t i = 0; i < n; ++i) { int v = 0; iss >> v; bufA[i] = static_cast<std::int16_t>(v); }
             ScopeModel model;
             // Configure CH1: Coupling, Invert, Probe via Vertical dialog controls
+            auto findTile = [](const ScopeModel& m, std::string_view title) -> int {
+                const auto& tiles = m.dialog().tiles;
+                for(std::size_t idx = 0; idx < tiles.size(); ++idx) {
+                    if(tiles[idx].title == title) return static_cast<int>(idx);
+                }
+                return -1;
+            };
             model.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::Vertical));
-            if(coup == "AC") model.selectDropdownOption(4, 1); // Coupling = AC
-            else if(coup == "GND") model.selectDropdownOption(4, 2); // Coupling = GND
-            if(inv) model.dispatch(UiAction::TileActivate, 6, 0); // Invert channel
+            const int coupIdx = findTile(model, "Coupling");
+            const int invIdx = findTile(model, "Invert channel");
+            if(coup == "AC" && coupIdx >= 0) model.selectDropdownOption(coupIdx, 1);
+            else if(coup == "GND" && coupIdx >= 0) model.selectDropdownOption(coupIdx, 2);
+            if(inv && invIdx >= 0) model.dispatch(UiAction::TileActivate, invIdx, 0);
             if(pidx > 0) {
                 model.dispatch(UiAction::SelectSection, 2); // Probe section
                 model.selectDropdownOption(0, pidx); // Probe ratio

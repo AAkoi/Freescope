@@ -16,6 +16,7 @@ extern "C" {
 #define FREESCOPE_AMP_COMMAND_BYTES 120u
 #define FREESCOPE_AMP_WAVE_SLOTS 3u
 #define FREESCOPE_AMP_POINTS 1024u
+#define FREESCOPE_AMP_ZOOM_POINTS 256u
 #define FREESCOPE_AMP_STATE_JSON_BYTES 1024u
 #define FREESCOPE_AMP_UI_JSON_BYTES 12288u
 
@@ -58,7 +59,8 @@ typedef struct {
     int32_t meas_mean_uv[4];
     uint32_t point_count;
     int8_t samples[4][FREESCOPE_AMP_POINTS];
-    int16_t samples16[4][FREESCOPE_AMP_POINTS]; /* +/-25000 = +/-5 div (5000 codes/div) */
+    int16_t samples16[4][FREESCOPE_AMP_POINTS];      /* +/-25000 = +/-5 div (5000 codes/div) */
+    int16_t zoom_samples16[4][FREESCOPE_AMP_ZOOM_POINTS]; /* raw DDR3 slice for Zoom window */
     char state_json[FREESCOPE_AMP_STATE_JSON_BYTES];
 } FreescopeAmpWaveSlot;
 

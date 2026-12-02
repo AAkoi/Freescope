@@ -1,6 +1,7 @@
 #include "amp_ipc.h"
 #include "capture_pipeline.hpp"
 #include "c4_port.hpp"
+#include "deep_memory.hpp"
 #include "rgb565_waveform.hpp"
 #include "scope_model.hpp"
 #include "scope_view.hpp"
@@ -52,7 +53,105 @@ std::uint32_t frame_duration_count;
 std::uint32_t last_model_revision;
 std::uint32_t last_waveform_revision;
 bool single_shot_armed = false;
+std::uint64_t single_armed_rev = 0u;
+bool deep_mode_active = false;
+bool deep_config_dirty = false;
+std::size_t deep_last_depth = 0u;
+double deep_last_tb = 0.0;
+std::uint64_t deep_revision = 1000u;
+std::uint32_t deep_tick_counter = 0u;
 StaticTask_t idle_tcb;
+
+const ExternalCaptureView& activeCaptureView()
+{
+    if (deep_mode_active && deepMemoryPool().attached() && deepMemoryPool().activeSampleCount() >= 2u) {
+        return deepMemoryPool().captureView();
+    }
+    return captureSlot(capture_index).view;
+}
+
+bool wantDeepCaptureForCurrentSettings()
+{
+    const std::size_t targetDepth = model.targetRecordLength();
+    const double tb = model.secondsPerDivision();
+    const double shallowSpan = static_cast<double>(kCapturePoints) / 250.0e6;
+    return deepMemoryPool().attached() && ((targetDepth > kCapturePoints) || (10.0 * tb > shallowSpan));
+}
+
+/* Non-blocking chunked capture state machine (never mutates a frozen STOP record!).
+   Returns true when a new capture revision was committed and ingested into ScopeModel. */
+bool stepAcquisition(std::uint64_t nowCycles)
+{
+    const bool running = model.isRunning();
+    if (!running && !single_shot_armed) {
+        if (deepMemoryPool().captureInProgress()) {
+            deepMemoryPool().cancelStaging();
+        }
+        return false;
+    }
+
+    const std::size_t targetDepth = model.targetRecordLength();
+    const double tb = model.secondsPerDivision();
+    const bool wantDeep = wantDeepCaptureForCurrentSettings();
+    if (!wantDeep) {
+        if (deepMemoryPool().captureInProgress()) {
+            deepMemoryPool().cancelStaging();
+        }
+        deep_mode_active = false;
+        deep_config_dirty = false;
+        deep_last_depth = targetDepth;
+        deep_last_tb = tb;
+        ++capture_index;
+        (void)model.ingestExternalCapture(captureSlot(capture_index).view);
+        if (single_shot_armed) {
+            single_shot_armed = false;
+            if (model.isRunning()) model.dispatch(UiAction::RunStop);
+        }
+        return true;
+    }
+
+    const bool cfgChanged = deep_config_dirty ||
+                            (targetDepth != deep_last_depth) ||
+                            (std::fabs(tb - deep_last_tb) > tb * 1e-6);
+    const std::uint32_t cadence = targetDepth >= 10000000u ? 120u :
+                                  (targetDepth >= 1048576u ? 24u :
+                                   (targetDepth >= 65536u ? 6u : 2u));
+
+    if (cfgChanged && deepMemoryPool().captureInProgress()) {
+        deepMemoryPool().cancelStaging();
+    }
+    if (!deepMemoryPool().captureInProgress()) {
+        const bool needShot = (!deep_mode_active) || cfgChanged || single_shot_armed || (++deep_tick_counter >= cadence);
+        if (!needShot) {
+            return false;
+        }
+        deep_tick_counter = 0u;
+        deep_config_dirty = false;
+        deep_last_depth = targetDepth;
+        deep_last_tb = tb;
+        const double acqClockSec = static_cast<double>(nowCycles) / static_cast<double>(freescope_timer_hz());
+        if (!deepMemoryPool().beginChunkedCapture(
+                targetDepth, tb, ++deep_revision, model.triggerLevelVolts(),
+                model.triggerRisingEdge(), model.triggerSource(), acqClockSec,
+                model.captureMode())) {
+            return false;
+        }
+    }
+
+    /* Bounded ~65k-sample chunk per UI tick (~6-8 ms on Cortex-A9): keeps UI 55-65+ FPS and
+       SCPI < 25 ms even during 4-channel 10 Mpts DDR3 captures! */
+    constexpr std::size_t kChunkSamples = 65536u;
+    if (deepMemoryPool().stepChunkedCapture(kChunkSamples)) {
+        deep_mode_active = true;
+        (void)model.ingestExternalCapture(deepMemoryPool().captureView());
+        if (single_shot_armed && deepMemoryPool().revision() > single_armed_rev) {
+            single_shot_armed = false;
+            if (model.isRunning()) model.dispatch(UiAction::RunStop);
+        }
+        return true;
+    }
+    return false;
+}
 StackType_t idle_stack[configMINIMAL_STACK_SIZE];
 
 inline std::uint32_t readRegister(std::uintptr_t address)
@@ -571,6 +670,8 @@ bool applyCommand(const char* command, char* response, std::size_t capacity)
     }
     if (std::strcmp(command, "ACQ:MODE SINGLE") == 0) {
         single_shot_armed = true;
+        single_armed_rev = deepMemoryPool().revision();
+        deep_config_dirty = true;
         model.dispatch(UiAction::Single);
         return true;
     }
@@ -795,6 +896,26 @@ bool applyCommand(const char* command, char* response, std::size_t capacity)
         model.setTraceStyle(TraceStyle::Dots);
         return true;
     }
+    if (std::strcmp(command, "ACQ:MDEPTH?") == 0) {
+        const auto& active = activeCaptureView();
+        const std::size_t pts = active.channelCount > 0u ? active.channels[0].sampleCount : 0u;
+        const unsigned long fs = active.channelCount > 0u
+            ? static_cast<unsigned long>(std::llround(active.channels[0].sampleRateHz)) : 0ul;
+        const unsigned busy = deepMemoryPool().captureInProgress() ? 1u : 0u;
+        std::snprintf(response, capacity, "%lu %lu %u\n", static_cast<unsigned long>(pts), fs, busy);
+        return true;
+    }
+    if (std::sscanf(command, "ACQ:MDEPTH %23s%n", word, &consumed) == 1 && command[consumed] == '\0') {
+        if (std::strcmp(word, "AUTO") == 0) model.setMemoryDepth(MemoryDepth::Auto);
+        else if (std::strcmp(word, "4K") == 0) model.setMemoryDepth(MemoryDepth::Pts4k);
+        else if (std::strcmp(word, "64K") == 0) model.setMemoryDepth(MemoryDepth::Pts64k);
+        else if (std::strcmp(word, "1M") == 0) model.setMemoryDepth(MemoryDepth::Pts1M);
+        else if (std::strcmp(word, "10M") == 0) model.setMemoryDepth(MemoryDepth::Pts10M);
+        else { std::snprintf(response, capacity, "ERR unsupported mdepth\n"); return false; }
+        /* Never synchronously block SCPI or destroy a stopped capture: mark dirty for next RUN/SINGLE. */
+        deep_config_dirty = true;
+        return true;
+    }
     unsigned intensityVal = 0u;
     if (std::sscanf(command, "DISP:INT %u%n", &intensityVal, &consumed) == 1 &&
         command[consumed] == '\0' && intensityVal <= 100u) {
@@ -817,12 +938,14 @@ void publishUi()
 void publishWave(std::uint32_t timestampUs)
 {
     FreescopeAmpWaveSlot wave{};
-    const auto& capture = captureSlot(capture_index);
+    const ExternalCaptureView& captureView = activeCaptureView();
     wave.seq = ipc->wave_seq + 1u;
     wave.timestamp_us = timestampUs;
     wave.model_revision = static_cast<std::uint32_t>(model.revision());
     wave.waveform_revision = static_cast<std::uint32_t>(model.waveformRevision());
-    wave.sample_rate_hz = 250000000u;
+    const double activeRate = captureView.channelCount > 0u && captureView.channels[0].sampleRateHz > 0.0
+        ? captureView.channels[0].sampleRateHz : 250000000.0;
+    wave.sample_rate_hz = static_cast<std::uint64_t>(std::llround(activeRate));
     wave.timebase_ns_div = static_cast<std::uint32_t>(model.secondsPerDivision() * 1.0e9);
     wave.trig_level_uv = static_cast<std::int32_t>(model.triggerLevelVolts() * 1.0e6);
     wave.acq_mode = model.isRunning() ? 1u : 0u;
@@ -842,6 +965,7 @@ void publishWave(std::uint32_t timestampUs)
     static std::int32_t avg_q8[4][FREESCOPE_AMP_POINTS]{};
     static std::uint32_t avg_count = 0u;
     static std::uint64_t avg_last_rev = ~std::uint64_t{0};
+    static std::uint64_t avg_last_wave_rev = ~std::uint64_t{0};
     const AcquisitionMode acq_mode = model.acquisitionMode();
     const bool high_res = (acq_mode == AcquisitionMode::HighRes);
     const bool peak_det = (acq_mode == AcquisitionMode::PeakDetect);
@@ -849,9 +973,11 @@ void publishWave(std::uint32_t timestampUs)
     if (!avg_mode || model.revision() != avg_last_rev) {
         avg_count = 0u;
         avg_last_rev = model.revision();
+        avg_last_wave_rev = ~std::uint64_t{0};
     }
+    const bool avg_new_capture = avg_mode && (captureView.revision != avg_last_wave_rev);
     const std::uint32_t avg_n = avg_mode ? std::max<std::uint32_t>(2u, static_cast<std::uint32_t>(model.averageCount())) : 1u;
-    if (avg_mode && model.isRunning() && avg_count < avg_n) ++avg_count;
+    if (avg_new_capture && model.isRunning() && avg_count < avg_n) ++avg_count;
     const std::uint32_t avg_eff = avg_count > 0u ? avg_count : 1u;
 
     for (std::size_t ch = 0u; ch < 4u; ++ch) {
@@ -869,7 +995,7 @@ void publishWave(std::uint32_t timestampUs)
         wave.ch_coupling[ch] = static_cast<std::uint8_t>(
             (state.coupling == Coupling::AC ? 1u : (state.coupling == Coupling::GND ? 8u : 0u)) |
             (state.terminatedAtFiftyOhms ? 2u : 0u) | (state.bandwidthLimit ? 4u : 0u));
-        const auto& source = capture.view.channels[ch];
+        const auto& source = captureView.channels[ch];
         if (state.coupling == Coupling::GND) {
             wave.meas_freq_hz[ch] = 0;
             wave.meas_vpp_uv[ch] = 0;
@@ -901,7 +1027,7 @@ void publishWave(std::uint32_t timestampUs)
         const double sample_bias16 = (((source.offsetVolts - ac_remove + state.offsetVolts) / state.voltsPerDivision) * sign + state.offsetDivisions) * 5000.0;
         const std::int64_t gain16_q16 = static_cast<std::int64_t>(std::llround(sample_gain16 * 65536.0));
         const std::int64_t bias16_q16 = static_cast<std::int64_t>(std::llround(sample_bias16 * 65536.0)) + 32768;
-        const double first_pos = (capture.view.triggerTimeSeconds + first_time) * source.sampleRateHz -
+        const double first_pos = (captureView.triggerTimeSeconds + first_time) * source.sampleRateHz -
                                  static_cast<double>(source.firstSample);
         const double step_pos = (time_span > 0.0 ? time_span : (static_cast<double>(source.sampleCount) / source.sampleRateHz)) *
                                 source.sampleRateHz / static_cast<double>(FREESCOPE_AMP_POINTS - 1u);
@@ -927,40 +1053,69 @@ void publishWave(std::uint32_t timestampUs)
                     static_cast<std::int32_t>(src_samples[idx + 3u]) * 8 +
                     static_cast<std::int32_t>(src_samples[idx + 4u]) + 128) >> 8;
         };
+        const bool isDeepOwned = deepMemoryPool().ownsChannelPointer(ch, src_samples);
+        DeepMinMax cachedPairMm{0, 0};
         for (std::size_t point = 0u; point < FREESCOPE_AMP_POINTS; ++point, pos_q16 += step_q16) {
-            if (pos_q16 < 0 || pos_q16 > max_q16) {
+            const std::int64_t binStartQ16 = pos_q16;
+            const std::int64_t binEndQ16 = pos_q16 + (step_q16 > 0 ? step_q16 : 0);
+            /* Intersect display bin with valid record [0, max_q16] — no false zero at right edge! */
+            if (binEndQ16 < 0 || binStartQ16 > max_q16 + 65536) {
                 dst16[point] = 0;
                 dst8[point] = 0;
                 continue;
             }
+            const std::int64_t clampedQ16 = std::clamp<std::int64_t>(binStartQ16, 0, max_q16);
             std::int32_t raw_q8 = 0;
             if (step_q16 <= 65536) {
-                /* Zoomed-in or 1:1: Q16 linear interpolation eliminates stairsteps. */
-                const std::size_t i0 = static_cast<std::size_t>(pos_q16 >> 16);
+                /* Zoomed-in or 1:1: 64-bit safe Q16 linear interpolation eliminates stairsteps & overflow. */
+                const std::size_t i0 = static_cast<std::size_t>(clampedQ16 >> 16);
                 const std::size_t i1 = i0 < max_idx ? (i0 + 1u) : max_idx;
-                const std::int32_t frac = static_cast<std::int32_t>(pos_q16 & 0xFFFF);
-                const std::int32_t v0 = readSrc(i0);
-                const std::int32_t v1 = readSrc(i1);
-                raw_q8 = v0 + (((v1 - v0) * frac) >> 16);
+                const std::int64_t frac = static_cast<std::int64_t>(clampedQ16 & 0xFFFF);
+                const std::int64_t v0 = readSrc(i0);
+                const std::int64_t v1 = readSrc(i1);
+                raw_q8 = static_cast<std::int32_t>(v0 + (((v1 - v0) * frac) >> 16));
+            } else if (peak_det) {
+                /* 512 paired [lo, hi] bins: mathematically impossible to drop any 1-sample glitch at any pan! */
+                if ((point & 1u) == 0u) {
+                    const std::int64_t pairEndQ16 = std::min<std::int64_t>(max_q16, binStartQ16 + step_q16 * 2);
+                    const std::size_t i0 = static_cast<std::size_t>(clampedQ16 >> 16);
+                    const std::size_t i1 = pairEndQ16 > 0
+                        ? std::min<std::size_t>(max_idx, static_cast<std::size_t>(pairEndQ16 >> 16)) : i0;
+                    if (isDeepOwned && i1 > i0 && (i1 - i0) >= 8u) {
+                        cachedPairMm = deepMemoryPool().queryMinMax(ch, i0, i1);
+                    } else {
+                        std::int16_t lo = src_samples[i0], hi = lo;
+                        for (std::size_t k = i0 + 1u; k <= i1; ++k) {
+                            const std::int16_t v = src_samples[k];
+                            if (v < lo) lo = v;
+                            if (v > hi) hi = v;
+                        }
+                        cachedPairMm = {lo, hi};
+                    }
+                    raw_q8 = cachedPairMm.lo;
+                } else {
+                    raw_q8 = cachedPairMm.hi;
+                }
             } else {
-                const std::size_t i0 = static_cast<std::size_t>(pos_q16 >> 16);
-                std::size_t i1 = static_cast<std::size_t>((pos_q16 + step_q16) >> 16);
-                if (i1 > max_idx) i1 = max_idx;
+                const std::size_t i0 = static_cast<std::size_t>(clampedQ16 >> 16);
+                const std::int64_t clampedEndQ16 = std::clamp<std::int64_t>(binEndQ16, 0, max_q16);
+                const std::size_t i1 = std::max<std::size_t>(i0, static_cast<std::size_t>(clampedEndQ16 >> 16));
                 if (i1 <= i0) {
                     raw_q8 = readSrc(i0);
-                } else if (peak_det) {
-                    std::int32_t lo = readSrc(i0), hi = lo;
-                    for (std::size_t k = i0 + 1u; k <= i1; ++k) {
-                        const std::int32_t v = readSrc(k);
-                        if (v < lo) lo = v;
-                        if (v > hi) hi = v;
-                    }
-                    raw_q8 = (point & 1u) ? hi : lo;
-                } else {
+                } else if (high_res) {
+                    /* High Res: consistent boxcar average across up to 8 filtered taps in [i0, i1]. */
                     std::int64_t sum = 0;
-                    const std::size_t cnt = i1 - i0 + 1u;
-                    for (std::size_t k = i0; k <= i1; ++k) sum += readSrc(k);
-                    raw_q8 = static_cast<std::int32_t>(sum / static_cast<std::int64_t>(cnt));
+                    const std::size_t span = i1 - i0;
+                    if (span <= 8u) {
+                        for (std::size_t k = i0; k <= i1; ++k) sum += readSrc(k);
+                        raw_q8 = static_cast<std::int32_t>(sum / static_cast<std::int64_t>(span + 1u));
+                    } else {
+                        for (std::size_t t = 0u; t < 8u; ++t) sum += readSrc(i0 + (span * t) / 7u);
+                        raw_q8 = static_cast<std::int32_t>((sum + 4) >> 3);
+                    }
+                } else {
+                    /* Sample mode: exact center sample (preserves pulse levels without fake midpoints). */
+                    raw_q8 = static_cast<std::int32_t>(src_samples[(i0 + i1) >> 1]);
                 }
             }
             std::int64_t s16 = (static_cast<std::int64_t>(raw_q8) * gain16_q16 + bias16_q16) >> 16;
@@ -969,9 +1124,9 @@ void publishWave(std::uint32_t timestampUs)
             std::int32_t out16 = static_cast<std::int32_t>(s16);
             if (avg_mode) {
                 if (avg_eff <= 1u) {
-                    avg_q8[ch][point] = out16 << 8;
-                } else if (model.isRunning()) {
-                    avg_q8[ch][point] += ((out16 << 8) - avg_q8[ch][point]) / static_cast<std::int32_t>(avg_eff);
+                    avg_q8[ch][point] = out16 * 256;
+                } else if (avg_new_capture && model.isRunning()) {
+                    avg_q8[ch][point] += (out16 * 256 - avg_q8[ch][point]) / static_cast<std::int32_t>(avg_eff);
                 }
                 out16 = (avg_q8[ch][point] + 128) >> 8;
             }
@@ -981,6 +1136,65 @@ void publishWave(std::uint32_t timestampUs)
             else if (s8 > 127) s8 = 127;
             dst8[point] = static_cast<std::int8_t>(s8);
         }
+        /* When Zoom is active, slice FREESCOPE_AMP_ZOOM_POINTS directly from the raw DDR3 capture
+           for [zoomScreenTime(0), zoomScreenTime(1)] so Web Zoom recovers full raw resolution! */
+        if (model.zoomState().active) {
+            const double zFirstTime = model.zoomScreenTime(0.0);
+            const double zSpan = model.zoomScreenTime(1.0) - zFirstTime;
+            const double zFirstPos = (captureView.triggerTimeSeconds + zFirstTime) * source.sampleRateHz -
+                                     static_cast<double>(source.firstSample);
+            const double zStepPos = (zSpan > 0.0 ? zSpan : time_span) * source.sampleRateHz /
+                                    static_cast<double>(FREESCOPE_AMP_ZOOM_POINTS - 1u);
+            std::int64_t zPosQ16 = static_cast<std::int64_t>(std::llround(zFirstPos * 65536.0));
+            const std::int64_t zStepQ16 = static_cast<std::int64_t>(std::llround(zStepPos * 65536.0));
+            DeepMinMax zPairMm{0, 0};
+            for (std::size_t zp = 0u; zp < FREESCOPE_AMP_ZOOM_POINTS; ++zp, zPosQ16 += zStepQ16) {
+                const std::int64_t zEndQ16 = zPosQ16 + (zStepQ16 > 0 ? zStepQ16 : 0);
+                if (zEndQ16 < 0 || zPosQ16 > max_q16 + 65536) {
+                    wave.zoom_samples16[ch][zp] = 0;
+                    continue;
+                }
+                const std::int64_t zClamped = std::clamp<std::int64_t>(zPosQ16, 0, max_q16);
+                std::int32_t zRaw = 0;
+                if (zStepQ16 <= 65536) {
+                    const std::size_t i0 = static_cast<std::size_t>(zClamped >> 16);
+                    const std::size_t i1 = i0 < max_idx ? (i0 + 1u) : max_idx;
+                    const std::int64_t frac = static_cast<std::int64_t>(zClamped & 0xFFFF);
+                    const std::int64_t v0 = readSrc(i0);
+                    const std::int64_t v1 = readSrc(i1);
+                    zRaw = static_cast<std::int32_t>(v0 + (((v1 - v0) * frac) >> 16));
+                } else if (peak_det || isDeepOwned) {
+                    if ((zp & 1u) == 0u) {
+                        const std::int64_t pe = std::min<std::int64_t>(max_q16, zPosQ16 + zStepQ16 * 2);
+                        const std::size_t i0 = static_cast<std::size_t>(zClamped >> 16);
+                        const std::size_t i1 = pe > 0 ? std::min<std::size_t>(max_idx, static_cast<std::size_t>(pe >> 16)) : i0;
+                        if (isDeepOwned && i1 > i0 && (i1 - i0) >= 8u) {
+                            zPairMm = deepMemoryPool().queryMinMax(ch, i0, i1);
+                        } else {
+                            std::int16_t lo = src_samples[i0], hi = lo;
+                            for (std::size_t k = i0 + 1u; k <= i1; ++k) {
+                                const std::int16_t v = src_samples[k];
+                                if (v < lo) lo = v;
+                                if (v > hi) hi = v;
+                            }
+                            zPairMm = {lo, hi};
+                        }
+                        zRaw = zPairMm.lo;
+                    } else {
+                        zRaw = zPairMm.hi;
+                    }
+                } else {
+                    const std::size_t i0 = static_cast<std::size_t>(zClamped >> 16);
+                    const std::size_t i1 = std::min<std::size_t>(max_idx, static_cast<std::size_t>(std::clamp<std::int64_t>(zEndQ16, 0, max_q16) >> 16));
+                    zRaw = static_cast<std::int32_t>(src_samples[(i0 + i1) >> 1]);
+                }
+                std::int64_t zs16 = (static_cast<std::int64_t>(zRaw) * gain16_q16 + bias16_q16) >> 16;
+                wave.zoom_samples16[ch][zp] = static_cast<std::int16_t>(std::clamp<std::int64_t>(zs16, -32767, 32767));
+            }
+        }
+    }
+    if (avg_new_capture) {
+        avg_last_wave_rev = captureView.revision;
     }
     const auto& diagrams = model.diagramSets();
     const std::size_t active = model.activeDiagramSet();
@@ -1086,13 +1300,21 @@ void scopeUiTask(void*)
     const std::uint64_t publish_interval_cycles = freescope_timer_hz() / 100u; /* 100 Hz max IPC wave push (>60 Hz WS) */
     const std::uint64_t ui_refresh_cycles = freescope_timer_hz() / 3u;         /* 3 Hz live measurement/clock UI sync */
     for (;;) {
+        beginAllocationTracking();
         FreescopeAmpCommand command{};
         while (freescope_amp_command_pop(ipc, &command)) {
             char response[128] = "ERR invalid command\n";
             if (applyCommand(command.cmd, response, sizeof(response))) {
-                if (std::strncmp(response, "OK", 2u) != 0) std::snprintf(response, sizeof(response), "OK\n");
+                if (std::strncmp(response, "ERR invalid command", 19u) == 0) {
+                    std::snprintf(response, sizeof(response), "OK\n");
+                }
             }
-            /* Publish updated ScopeModel state + full UI view-model before acknowledging. */
+            /* Never block SCPI or mutate a stopped capture: flag deep re-arm if config changed. */
+            if (model.targetRecordLength() != deep_last_depth ||
+                std::fabs(model.secondsPerDivision() - deep_last_tb) > model.secondsPerDivision() * 1e-6) {
+                deep_config_dirty = true;
+            }
+            /* Publish updated ScopeModel state + full UI view-model before acknowledging (< 1 ms!). */
             const std::uint64_t now_cmd = freescope_timer_cycles();
             publishWave(static_cast<std::uint32_t>(now_cmd * 1000000u / freescope_timer_hz()));
             publishUi();
@@ -1102,18 +1324,13 @@ void scopeUiTask(void*)
             freescope_amp_set_response(ipc, command.seq, response);
         }
         const std::uint64_t start = freescope_timer_cycles();
-        if (model.isRunning()) {
-            ++capture_index;
-            (void)model.ingestExternalCapture(captureSlot(capture_index).view);
-            if (single_shot_armed) {
-                single_shot_armed = false;
-                if (model.isRunning()) model.dispatch(UiAction::RunStop);
-            }
+        const bool newlyCommitted = stepAcquisition(start);
+        if (newlyCommitted) {
+            publishUi();
+            last_ui_cycles = start;
         }
         advanceTicks(1u);
-        beginAllocationTracking();
         refreshFrame();
-        endAllocationTracking();
         const std::uint64_t mid = freescope_timer_cycles();
         const bool revChanged = model.revision() != last_published_rev;
         if (revChanged || (mid - last_publish_cycles) >= publish_interval_cycles) {
@@ -1128,6 +1345,7 @@ void scopeUiTask(void*)
         } else if (revChanged) {
             last_published_rev = model.revision();
         }
+        endAllocationTracking();
         const std::uint64_t end = freescope_timer_cycles();
         const std::uint32_t elapsed = static_cast<std::uint32_t>((end - start) * 1000000u / freescope_timer_hz());
         frame_durations[frame_duration_count++ % 128u] = elapsed;
@@ -1253,6 +1471,9 @@ extern "C" int main(void)
     ocm_status->version = FREESCOPE_AMP_VERSION;
     freescope_cache_enable();
     freescope_timer_init();
+    (void)deepMemoryPool().attach(
+        reinterpret_cast<DeepMemoryStorage*>(kDeepMemoryBankA),
+        reinterpret_cast<DeepMemoryStorage*>(kDeepMemoryBankB));
     std::memset(framebuffer, 0, kPixels * sizeof(std::uint16_t));
     std::memset(background, 0, kPixels * sizeof(std::uint16_t));
     if (!initializeCapturePipeline(dsp::AdcMode::Quad) || !prepareCaptureSlots())

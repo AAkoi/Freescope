@@ -25,10 +25,12 @@ if ($LASTEXITCODE -ne 0) { throw 'AMP web asset generation failed' }
 & $cmake -S $ampSource -B $hostBuild -G Ninja -DAMP_BUILD_ARM=OFF -DCMAKE_BUILD_TYPE=Release `
     -DCMAKE_C_COMPILER=C:/msys64/mingw64/bin/gcc.exe -DCMAKE_CXX_COMPILER=C:/msys64/mingw64/bin/g++.exe
 if ($LASTEXITCODE -ne 0) { throw 'AMP host configure failed' }
-& $cmake --build $hostBuild --target amp_ipc_tests --parallel $ParallelJobs
+& $cmake --build $hostBuild --target amp_ipc_tests deep_memory_tests --parallel $ParallelJobs
 if ($LASTEXITCODE -ne 0) { throw 'AMP host build failed' }
 & (Join-Path $hostBuild 'amp_ipc_tests.exe')
 if ($LASTEXITCODE -ne 0) { throw 'amp_ipc_tests failed' }
+& (Join-Path $hostBuild 'deep_memory_tests.exe')
+if ($LASTEXITCODE -ne 0) { throw 'deep_memory_tests failed' }
 
 & $cmake -S $ampSource -B $armBuild -G Ninja "-DCMAKE_TOOLCHAIN_FILE=$toolchain" `
     '-DCMAKE_MAKE_PROGRAM=C:/msys64/mingw64/bin/ninja.exe' -DAMP_BUILD_ARM=ON -DCMAKE_BUILD_TYPE=Release

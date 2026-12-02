@@ -225,7 +225,7 @@ bool ScopeModel::Settings::operator==(const Settings& other) const
                  historyFrame, acquisitionMode, averageCount, triggerType, triggerSlope, pulseCondition,
                  pulseWidthSeconds, triggerNoiseReject, measurementResults, measurementSource,
                  measurementType, cursorTrackWaveform, cursorTrackChannel, mathEnabled, mathOperation,
-                 mathSourceA, mathSourceB, zoomTimebaseIndex, display) ==
+                 mathSourceA, mathSourceB, zoomTimebaseIndex, memoryDepth, display) ==
         std::tie(other.channels, other.captureMode, other.running, other.triggerSource,
                  other.triggerRising, other.triggerLevel, other.triggerDelay, other.triggerHoldoff,
                  other.timebaseIndex, other.horizontalPosition, other.horizontalReference,
@@ -239,7 +239,7 @@ bool ScopeModel::Settings::operator==(const Settings& other) const
                  other.triggerNoiseReject, other.measurementResults, other.measurementSource,
                  other.measurementType, other.cursorTrackWaveform, other.cursorTrackChannel,
                  other.mathEnabled, other.mathOperation, other.mathSourceA, other.mathSourceB,
-                 other.zoomTimebaseIndex, other.display);
+                 other.zoomTimebaseIndex, other.memoryDepth, other.display);
 }
 
 ScopeModel::ScopeModel()
@@ -278,6 +278,24 @@ bool ScopeModel::measurementEnabled(std::size_t index) const
     return index < settings_.measurementEnabled.size() && settings_.measurementEnabled[index];
 }
 AcquisitionMode ScopeModel::acquisitionMode() const { return settings_.acquisitionMode; }
+MemoryDepth ScopeModel::memoryDepth() const { return settings_.memoryDepth; }
+std::size_t ScopeModel::targetRecordLength() const
+{
+    switch(settings_.memoryDepth) {
+        case MemoryDepth::Pts4k: return 4096U;
+        case MemoryDepth::Pts64k: return 65536U;
+        case MemoryDepth::Pts1M: return 1048576U;
+        case MemoryDepth::Pts10M: return 10000000U;
+        case MemoryDepth::Auto: {
+            const double screenSpan = 10.0 * secondsPerDivision();
+            if(screenSpan <= 16.0e-6) return 4096U;
+            if(screenSpan <= 260.0e-6) return 65536U;
+            if(screenSpan <= 4.0e-3) return 1048576U;
+            return 10000000U;
+        }
+    }
+    return 4096U;
+}
 std::size_t ScopeModel::averageCount() const { return settings_.averageCount; }
 TriggerType ScopeModel::triggerType() const { return settings_.triggerType; }
 TriggerSlope ScopeModel::triggerSlope() const { return settings_.triggerSlope; }
@@ -976,15 +994,51 @@ ComputedWaveformMetrics analyzeExternalChannel(const ExternalCaptureChannelView&
     const double scale = (capture.voltsPerCode / 256.0) * sign * probe;
     const double off = capture.offsetVolts * sign * probe;
     const bool hasMax = capture.maximumSamples != nullptr;
+    if(capture.sampleCount <= 16384U) {
+        auto m = analyzeSampledSeriesEx(
+            capture.sampleCount, dt,
+            [&](std::size_t i) { return static_cast<double>(capture.samples[i]) * scale + off; },
+            hasMax,
+            [&](std::size_t i) { return static_cast<double>(capture.maximumSamples[i]) * scale + off; });
+        if(channel.coupling == Coupling::AC) {
+            applyAcCoupling(m);
+        }
+        if(m.frequencyHz <= 0.0 && capture.measurements.frequencyHz > 0.0) {
+            m.frequencyHz = capture.measurements.frequencyHz;
+            m.periodSeconds = 1.0 / m.frequencyHz;
+        }
+        return m;
+    }
+
+    /* Deep capture (> 16,384 samples): analyze a contiguous full-rate (stride = 1, zero aliasing)
+       8,192-sample window centered at the trigger for edge timing, and merge exact full-rate
+       aggregates from capture.measurements so Vpp/RMS/Mean/Frequency never alias or miss glitches. */
+    const std::size_t winLen = std::min<std::size_t>(capture.sampleCount, 8192U);
+    const std::size_t winStart = (capture.sampleCount - winLen) / 2U;
     auto m = analyzeSampledSeriesEx(
-        capture.sampleCount, dt,
-        [&](std::size_t i) { return static_cast<double>(capture.samples[i]) * scale + off; },
+        winLen, dt,
+        [&](std::size_t i) { return static_cast<double>(capture.samples[winStart + i]) * scale + off; },
         hasMax,
-        [&](std::size_t i) { return static_cast<double>(capture.maximumSamples[i]) * scale + off; });
+        [&](std::size_t i) { return static_cast<double>(capture.maximumSamples[winStart + i]) * scale + off; });
+    if(capture.measurements.peakToPeakVolts > 0.0) {
+        const double fullMean = capture.measurements.meanVolts * sign * probe;
+        const double fullRms = capture.measurements.rmsVolts * probe;
+        const double fullVpp = capture.measurements.peakToPeakVolts * probe;
+        if(fullVpp > m.peakToPeakVolts) {
+            const double halfDelta = 0.5 * (fullVpp - m.peakToPeakVolts);
+            m.maxVolts += halfDelta;
+            m.minVolts -= halfDelta;
+            m.peakToPeakVolts = fullVpp;
+        }
+        m.meanVolts = fullMean;
+        m.rawMeanVolts = fullMean;
+        m.rmsVolts = fullRms;
+        m.rawRmsVolts = fullRms;
+    }
     if(channel.coupling == Coupling::AC) {
         applyAcCoupling(m);
     }
-    if(m.frequencyHz <= 0.0 && capture.measurements.frequencyHz > 0.0) {
+    if(capture.measurements.frequencyHz > 0.0) {
         m.frequencyHz = capture.measurements.frequencyHz;
         m.periodSeconds = 1.0 / m.frequencyHz;
     }
@@ -1111,16 +1165,25 @@ bool ScopeModel::ingestExternalCapture(const ExternalCaptureView& capture)
            !std::isfinite(loV * loV) || !std::isfinite(hiV * hiV)) {
             return false;
         }
-        double sumQ = 0.0;
-        for(std::size_t i = 0; i < view.sampleCount; ++i) {
-            sumQ += static_cast<double>(view.samples[i]);
+        if(view.sampleCount > 16384U &&
+           (view.measurements.peakToPeakVolts > 0.0 || view.measurements.rmsVolts > 0.0 ||
+            view.measurements.meanVolts != 0.0)) {
+            /* Use exact full-rate mean already computed by the deep-memory producer. */
+            means[channel] = view.measurements.meanVolts;
         }
-        means[channel] = (sumQ / static_cast<double>(view.sampleCount)) * (view.voltsPerCode / 256.0) + view.offsetVolts;
+        else {
+            double sumQ = 0.0;
+            for(std::size_t i = 0; i < view.sampleCount; ++i) {
+                sumQ += static_cast<double>(view.samples[i]);
+            }
+            means[channel] = (sumQ / static_cast<double>(view.sampleCount)) * (view.voltsPerCode / 256.0) + view.offsetVolts;
+        }
     }
     externalCapture_ = capture;
     externalCaptureMeanVolts_ = means;
     externalCaptureActive_ = true;
     ++waveformRevision_;
+    ++statusHeaderRevision_;
     updateMeasurementStatistics();
     return true;
 }
@@ -1134,6 +1197,7 @@ void ScopeModel::clearExternalCapture()
     externalCaptureMeanVolts_ = {};
     externalCaptureActive_ = false;
     ++waveformRevision_;
+    ++statusHeaderRevision_;
 }
 
 double ScopeModel::measurementValue(std::size_t ch, MeasurementType type) const
@@ -1294,20 +1358,35 @@ void ScopeModel::buildCachedStatusHeader() const
     state.timePerDiv = format::time(secondsPerDivision());
     state.timePerDiv.append("/");
     state.horizontalPos = format::time(screenTime(0.5));
-    state.sampleRate = format::sampleRate(kSimulationSamplesPerDivision / secondsPerDivision());
-    state.recordLength = format::recordLength(kSimulationRecordLength);
+    if(settings_.memoryDepth == MemoryDepth::Auto) {
+        state.sampleRate = format::sampleRate(kSimulationSamplesPerDivision / secondsPerDivision());
+        state.recordLength = format::recordLength(kSimulationRecordLength);
+    }
+    else {
+        const double pts = static_cast<double>(targetRecordLength());
+        const double simRate = std::min(12.5e9, pts / (10.0 * secondsPerDivision()));
+        state.sampleRate = format::sampleRate(simRate);
+        const double dispPts = (targetRecordLength() == 4096U) ? 4000.0 :
+                               (targetRecordLength() == 65536U ? 64000.0 :
+                               (targetRecordLength() == 1048576U ? 1000000.0 : pts));
+        state.recordLength = format::recordLength(dispPts);
+    }
     if(externalCaptureActive_ && externalCapture_.channelCount != 0U) {
         const auto& capture = externalCapture_.channels[0];
         const double aggregateRate = capture.sampleRateHz *
                                      static_cast<double>(externalCapture_.channelCount);
-        if(externalCapture_.channelCount > 1U) {
+        if(externalCapture_.channelCount > 1U && capture.sampleRateHz >= 10.0e6) {
             state.sampleRate.format("%.2f GS/s / %.0f MS/s",
                 aggregateRate / 1.0e9, capture.sampleRateHz / 1.0e6);
         }
         else {
             state.sampleRate = format::sampleRate(capture.sampleRateHz);
         }
-        state.recordLength = format::recordLength(static_cast<double>(capture.sampleCount) / 1024.0 * 1000.0);
+        const double nominalPts = (capture.sampleCount == 4096U) ? 4000.0 :
+                                  (capture.sampleCount == 65536U ? 64000.0 :
+                                  (capture.sampleCount == 1048576U ? 1000000.0 :
+                                  static_cast<double>(capture.sampleCount)));
+        state.recordLength = format::recordLength(nominalPts);
     }
     switch(acquisitionMode()) {
         case AcquisitionMode::Sample: state.acquisitionMode = "Sample"; break;
@@ -1334,6 +1413,7 @@ void ScopeModel::refreshCachedState() const
 {
     if(cachedRevision_ == revision_) {
         if(cachedWaveformRevision_ != waveformRevision_) {
+            buildCachedStatusHeader();
             buildCachedResultTable();
             if(menuOpen_ && page_ == MenuPage::Measurement) {
                 dialogCache_ = buildDialog(nullptr);
@@ -2000,6 +2080,13 @@ void ScopeModel::setAcquisitionMode(AcquisitionMode mode, std::size_t averageCou
     auto previous = settings_;
     settings_.acquisitionMode = mode;
     settings_.averageCount = std::clamp(averageCount, std::size_t{2}, std::size_t{64});
+    commit(std::move(previous));
+}
+
+void ScopeModel::setMemoryDepth(MemoryDepth depth)
+{
+    auto previous = settings_;
+    settings_.memoryDepth = depth;
     commit(std::move(previous));
 }
 

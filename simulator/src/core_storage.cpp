@@ -9,7 +9,7 @@
 namespace freescope {
 namespace {
 
-constexpr std::uint8_t kSettingsVersion = 1;
+constexpr std::uint8_t kSettingsVersion = 2;
 constexpr std::uint32_t kCrcPolynomial = 0xEDB88320U;
 constexpr std::array<double, kTimebaseCount> kSerializedTimebases{
     20e-9, 50e-9, 100e-9, 200e-9, 500e-9, 1e-6, 2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 100e-6,
@@ -215,7 +215,8 @@ std::size_t ScopeModel::encodeSettingsSnapshot(const Settings& snapshot, std::ui
        !writeSizeValue(snapshot.mathSourceA) || !writeSizeValue(snapshot.mathSourceB) ||
        !writer.value(snapshot.display.intensity) || !writeEnum(snapshot.display.persistence) ||
        !writer.value(snapshot.display.gridIntensity) || !writeEnum(snapshot.display.traceStyle) ||
-       !writer.value(snapshot.display.backlight) || !writeSizeValue(snapshot.analysis.size())) {
+       !writer.value(snapshot.display.backlight) || !writeEnum(snapshot.memoryDepth) ||
+       !writeSizeValue(snapshot.analysis.size())) {
         return 0;
     }
     for(const auto& item : snapshot.analysis) {
@@ -256,7 +257,7 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
     };
 
     std::uint8_t version = 0;
-    if(!reader.value(version) || version != kSettingsVersion) {
+    if(!reader.value(version) || (version != 1U && version != kSettingsVersion)) {
         return false;
     }
     for(auto& channel : snapshot.channels) {
@@ -348,6 +349,14 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
        !reader.value(snapshot.display.gridIntensity) || !readEnum(snapshot.display.traceStyle, 1) ||
        !reader.value(snapshot.display.backlight)) {
         return false;
+    }
+    if(version >= 2U) {
+        if(!readEnum(snapshot.memoryDepth, 4)) {
+            return false;
+        }
+    }
+    else {
+        snapshot.memoryDepth = MemoryDepth::Auto;
     }
     std::size_t analysisCount = 0;
     if(!readSizeValue(analysisCount) || analysisCount > kAnalysisCapacity) {
@@ -499,7 +508,8 @@ std::size_t ScopeModel::saveSettings(std::uint8_t* buffer, std::size_t capacity)
        !writeSize(writer, settings_.mathSourceA) || !writeSize(writer, settings_.mathSourceB) ||
        !writer.value(settings_.display.intensity) || !writeEnum(settings_.display.persistence) ||
        !writer.value(settings_.display.gridIntensity) || !writeEnum(settings_.display.traceStyle) ||
-       !writer.value(settings_.display.backlight) || !writeSize(writer, settings_.analysis.size())) {
+       !writer.value(settings_.display.backlight) || !writeEnum(settings_.memoryDepth) ||
+       !writeSize(writer, settings_.analysis.size())) {
         return 0;
     }
     for(const auto& item : settings_.analysis) {
@@ -532,7 +542,7 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
     }
     Reader reader(buffer, size - sizeof(expected));
     std::uint8_t version = 0;
-    if(!reader.value(version) || version != kSettingsVersion) {
+    if(!reader.value(version) || (version != 1U && version != kSettingsVersion)) {
         return false;
     }
     Settings restored;
@@ -693,6 +703,14 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
        !reader.value(restored.display.gridIntensity) || !readEnum(restored.display.traceStyle, 1) ||
        !reader.value(restored.display.backlight)) {
         return false;
+    }
+    if(version >= 2U) {
+        if(!readEnum(restored.memoryDepth, 4)) {
+            return false;
+        }
+    }
+    else {
+        restored.memoryDepth = MemoryDepth::Auto;
     }
     std::size_t analysisCount = 0;
     if(!readSize(reader, analysisCount) || analysisCount > kAnalysisCapacity) {
