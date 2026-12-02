@@ -1,6 +1,6 @@
 # Zynq 裸机项目状态
 
-日期：2026-12-01
+日期：2026-12-02
 
 ## 已完成
 
@@ -47,4 +47,10 @@ All five C4c ARM and Host targets built. Ten volatile Zynq-7020 runs completed b
 ## AMP1 双核 AMP 融合（CPU0 真实示波器 UI + CPU1 千兆网口/Web 服务）
 
 - 已在 Zynq-7020 上完成真双核 AMP 合体部署与三端 MXO5 UI 一致性验证：CPU0（FreeRTOS 10.x + LVGL 9.3 + 真实 `ScopeModel`/`ScopeView` + `Hmcad1511Model` Quad `4×250 MSPS` + RGB565 直写 + `UI-006` 菜单遮挡裁剪）与 CPU1（裸机 lwIP 2.1.1 RAW + GEM0 SPI #54 + HTTP `:80` + WS `/ws` + TCP/UDP）通过 `0x0F000000` 双核无锁非缓存 IPC 协同运行。
-- 经独立 Codex 只读安全与 AMP 并发审查并闭环全部 High/Medium 后，最终镜像（CPU0 `a2dcd2bf...` / CPU1 `e64c8537...`）在实板 Run 1/2 中均全部通过：4 窗格端到端 UI **`86 FPS`**、3 窗格 + 菜单 **`184–188 FPS`**、并发 32 MiB TCP（`554.62 / 536.87 Mbps`）+ 双路 60 FPS WS 下 CPU0 仍达 **`145–185 FPS`**（0 丢帧、0 硬件错误、0 稳态分配）、双核优雅停机与无损 RLE DDR 帧缓冲 CRC32 全通过；真实浏览器直连 `http://192.168.2.1/` 与 Zynq 物理 `2160×1080` DDR 帧缓冲三端视觉一致。见 [AMP_BENCHMARK.md](AMP_BENCHMARK.md)。
+- 经独立只读安全与 AMP 并发审查并闭环全部 High/Medium 后，实板 Run 1/2 全通过：4 窗格端到端 UI **`86–109 FPS`**、3 窗格 + 菜单 **`184–313 FPS`**、并发 32 MiB TCP（`554.62 / 536.87 Mbps`）+ 双路 60 FPS WS 下 0 丢帧/0 硬件错误/0 稳态分配、双核优雅停机与无损 RLE DDR 帧缓冲 CRC32 全通过。见 [AMP_BENCHMARK.md](AMP_BENCHMARK.md)。
+
+## Phase B / Phase C / 1:1 原生 MXO5 Web 端与波形精密化（2026-12-02）
+
+- **Phase B（人机工程）**：落地 MXO5 数字+SI 单位小键盘、`AutoSet`/`Single` 顶栏、右缘 `T` 标与 `Y1/Y2` 直拖、`Statistics < 1/N >` 分页、23 档时基（`20 ns..500 ms/div`）及 PC 快捷键。
+- **Phase C（数字荧光余晖 + 多通道 `waves/s`）**：实现 64 级 NEON 数字荧光 LUT、离散 `Dots` 模式与 6 类浮层裁剪，实机四窗格 `2160×1080` 达 `OFF+VEC 101 FPS` / `OFF+DOTS 210 FPS` / `SHORT DPO 43.4 FPS` / `INF DPO 103 FPS`；多通道压测刷新至 `1ch×256pt 125,400 waves/s`、`1ch×1024pt 29,520 waves/s`、`4ch×512pt 10,620 4-ch waves/s`、`4ch×1024pt 4,200 4-ch waves/s`、`4ch×1024pt 4-Level DPO 2,220 4-ch waves/s`。
+- **1:1 原生 MXO5 Web UI & 16-bit 平滑波形**：新增 `amp_ipc` `12 KiB` 无锁 seqlock `ui_json` 共享视图模型与 CPU1 零拷贝推送，将 `zynq/amp/web/index.html`（`16,252 B < 16 KiB` gzip）重构为与 PC/本机 1:1 一致的原生 MXO5 界面与全套鼠标/滚轮/拖拽交互；校准 4 核采集管线并启用 `Auto` 触发锁相 + Q16 线性插值 + `High Res / Peak Detect / Average` + WebSocket `sample_format=1` 16-bit LE（5000 级/格），同步归零 `CH4` 默认偏移实现四通道对称纵轴；DDR3 深存储（`MEM-001`）已登记为下一阶段待做项。
