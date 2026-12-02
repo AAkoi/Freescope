@@ -197,7 +197,7 @@ ScopeModel::Settings::Settings()
            true, false, true, false, 0.0, false, {}, 0.0, Coupling::DC, Bandwidth::Full},
           {"CH3", {255, 106, 0}, Waveform::Pulse, 0.05, 0.0, 0.5, 0.5e6, 1.4, 2, 0,
            true, false, false, false, 0.0, false, {}, 0.0, Coupling::DC, Bandwidth::Full},
-          {"CH4", {138, 148, 255}, Waveform::Pulse, 0.2, -1.35, 0.6, 0.25e6, 2.1, 4, 0,
+          {"CH4", {138, 148, 255}, Waveform::Pulse, 0.2, 0.0, 0.6, 0.25e6, 2.1, 4, 0,
            false, false, false, false, 0.0, false, {}, 0.0, Coupling::DC, Bandwidth::Full},
       }}
 {
@@ -1157,7 +1157,12 @@ void ScopeModel::refreshCachedState() const
         card.selected = ch == selectedChannel_;
         card.scale = format::voltage(channel.voltsPerDivision * probeRatioScale(channel.probeRatioIndex));
         card.scale.append("/");
-        card.offset = format::voltage(channel.offsetVolts * probeRatioScale(channel.probeRatioIndex));
+        if(std::abs(channel.offsetVolts) < 1e-12 && std::abs(channel.offsetDivisions) >= 1e-4) {
+            card.offset.format("Pos %+.2f div", channel.offsetDivisions);
+        }
+        else {
+            card.offset = format::voltage(channel.offsetVolts * probeRatioScale(channel.probeRatioIndex));
+        }
         card.bandwidth = bandwidthLabel(channel.bandwidthLimit ? channel.bandwidth : Bandwidth::Full);
         card.coupling = couplingLabel(channel.coupling);
         card.coupling.append(channel.terminatedAtFiftyOhms ? u8" 50 \u03A9" : u8" 1 M\u03A9");

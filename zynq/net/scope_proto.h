@@ -40,7 +40,7 @@ typedef struct {
     uint32_t seq;
     uint32_t timestamp_us;
     uint8_t channel_mask;
-    uint8_t sample_format; /* 0 = int8 */
+    uint8_t sample_format; /* 0 = int8 (+/-125), 1 = int16 LE (+/-25000) */
     uint16_t flags;        /* bit0=triggered, bit1=clipping, bit2=crc_valid */
     uint32_t point_count;
     uint32_t payload_bytes;

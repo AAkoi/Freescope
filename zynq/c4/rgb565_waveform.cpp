@@ -505,20 +505,54 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
 
                 const int colStep = dotsMode ? 3 : 1;
                 const std::int64_t advance_q16 = step_q16 * colStep;
+                const bool highRes = model.acquisitionMode() == AcquisitionMode::HighRes;
+                auto sampleAt = [&](std::size_t idx) -> std::int32_t {
+                    if(!highRes || idx < 2 || idx + 2 > max_sample) {
+                        return static_cast<std::int32_t>(min_samples[idx]);
+                    }
+                    return (static_cast<std::int32_t>(min_samples[idx - 2]) +
+                            (static_cast<std::int32_t>(min_samples[idx - 1]) << 2) +
+                            static_cast<std::int32_t>(min_samples[idx]) * 6 +
+                            (static_cast<std::int32_t>(min_samples[idx + 1]) << 2) +
+                            static_cast<std::int32_t>(min_samples[idx + 2]) + 8) >> 4;
+                };
+                int prev_col_y = -1;
                 for(int column = 0; column < width; column += colStep, pos_q16 += advance_q16) {
                     const std::int64_t end_q16 = pos_q16 + step_q16;
                     const std::int64_t mid_q16 = (pos_q16 + end_q16) >> 1;
                     if(mid_q16 < 0 || mid_q16 >= max_pos_q16) {
+                        prev_col_y = -1;
                         continue;
                     }
                     int top = 0;
                     int bottom = 0;
                     if(dotsMode) {
-                        std::size_t sampleIdx = static_cast<std::size_t>(mid_q16 >> 16);
-                        if(sampleIdx > max_sample) sampleIdx = max_sample;
-                        const int y = clampY((y_base_q16 + static_cast<std::int32_t>(min_samples[sampleIdx]) * y_scale_q16) >> 16);
+                        const std::size_t idx0 = static_cast<std::size_t>(mid_q16 >> 16);
+                        const std::size_t i0 = idx0 > max_sample ? max_sample : idx0;
+                        const std::size_t i1 = i0 < max_sample ? i0 + 1 : max_sample;
+                        const std::int32_t frac = static_cast<std::int32_t>(mid_q16 & 0xFFFF);
+                        const std::int32_t v0 = sampleAt(i0);
+                        const std::int32_t v1 = sampleAt(i1);
+                        const std::int32_t v = v0 + (((v1 - v0) * frac) >> 16);
+                        const int y = clampY((y_base_q16 + v * y_scale_q16) >> 16);
                         top = y - 1 > pane_top ? y - 1 : pane_top;
                         bottom = y + 1 < pane_bottom ? y + 1 : pane_bottom;
+                    } else if(step_q16 < 65536 && max_samples == nullptr) {
+                        /* Zoomed-in: Q16 linear interpolation eliminates horizontal stairsteps. */
+                        const std::size_t idx0 = static_cast<std::size_t>(mid_q16 >> 16);
+                        const std::size_t i0 = idx0 > max_sample ? max_sample : idx0;
+                        const std::size_t i1 = i0 < max_sample ? i0 + 1 : max_sample;
+                        const std::int32_t frac = static_cast<std::int32_t>(mid_q16 & 0xFFFF);
+                        const std::int32_t v0 = sampleAt(i0);
+                        const std::int32_t v1 = sampleAt(i1);
+                        const std::int32_t v = v0 + (((v1 - v0) * frac) >> 16);
+                        const int y = clampY((y_base_q16 + v * y_scale_q16) >> 16);
+                        const int yPrev = prev_col_y >= 0 ? prev_col_y : y;
+                        prev_col_y = y;
+                        top = y < yPrev ? y : yPrev;
+                        bottom = y < yPrev ? yPrev : y;
+                        top = top - 1 > pane_top ? top - 1 : pane_top;
+                        bottom = bottom + 1 < pane_bottom ? bottom + 1 : pane_bottom;
                     } else {
                         std::size_t begin = pos_q16 > 0 ? static_cast<std::size_t>(pos_q16 >> 16) : 0u;
                         std::size_t finish = end_q16 > 0 ? static_cast<std::size_t>(end_q16 >> 16) : 0u;
@@ -529,28 +563,29 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
                             if(begin > max_sample) begin = max_sample;
                             finish = begin;
                         }
-                        std::int16_t min_code = min_samples[begin];
-                        std::int16_t max_code = max_samples != nullptr ? max_samples[begin] : min_code;
+                        std::int32_t min_code = sampleAt(begin);
+                        std::int32_t max_code = max_samples != nullptr ? static_cast<std::int32_t>(max_samples[begin]) : min_code;
                         if(max_samples == nullptr) {
                             for(std::size_t sample = begin + 1; sample <= finish; ++sample) {
-                                const std::int16_t v = min_samples[sample];
+                                const std::int32_t v = sampleAt(sample);
                                 if(v < min_code) min_code = v;
                                 if(v > max_code) max_code = v;
                             }
                         } else {
                             for(std::size_t sample = begin + 1; sample <= finish; ++sample) {
-                                const std::int16_t lo = min_samples[sample];
-                                const std::int16_t hi = max_samples[sample];
+                                const std::int32_t lo = min_samples[sample];
+                                const std::int32_t hi = max_samples[sample];
                                 if(lo < min_code) min_code = lo;
                                 if(hi > max_code) max_code = hi;
                             }
                         }
-                        const int y0 = clampY((y_base_q16 + static_cast<std::int32_t>(min_code) * y_scale_q16) >> 16);
-                        const int y1 = clampY((y_base_q16 + static_cast<std::int32_t>(max_code) * y_scale_q16) >> 16);
+                        const int y0 = clampY((y_base_q16 + min_code * y_scale_q16) >> 16);
+                        const int y1 = clampY((y_base_q16 + max_code * y_scale_q16) >> 16);
                         top = y0 < y1 ? y0 : y1;
                         bottom = y0 < y1 ? y1 : y0;
                         top = top - 1 > pane_top ? top - 1 : pane_top;
                         bottom = bottom + 1 < pane_bottom ? bottom + 1 : pane_bottom;
+                        prev_col_y = (y0 + y1) >> 1;
                     }
                     const int x = pane_left + column;
                     int right = x + 1 <= pane_right ? x + 1 : pane_right;

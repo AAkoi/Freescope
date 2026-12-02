@@ -38,7 +38,16 @@ bool copyRecord(CaptureSlot& output, bool calculateMeasurements)
             return false;
         }
         auto& channel_view = output.view.channels[channel];
-        std::copy_n(record.primary[channel].data, kCapturePoints, output.samples[channel]);
+        /* Preserve Q8 sub-LSB continuity with a zero-phase 3-tap [1,2,1]/4 reconstruction
+           (amplitude impact <0.04% at 0.5-2 MHz, eliminates 8-bit integer step jumps). */
+        const std::int16_t* src = record.primary[channel].data;
+        output.samples[channel][0] = src[0];
+        for(std::size_t i = 1; i + 1 < kCapturePoints; ++i) {
+            output.samples[channel][i] = static_cast<std::int16_t>(
+                (static_cast<int>(src[i - 1]) + (static_cast<int>(src[i]) << 1) +
+                 static_cast<int>(src[i + 1]) + 2) >> 2);
+        }
+        output.samples[channel][kCapturePoints - 1] = src[kCapturePoints - 1];
         dsp::Measurements measured{};
         if(calculateMeasurements) {
             const dsp::CapturedRecordView record_view = dsp::captureView(record, channel);
@@ -79,13 +88,14 @@ bool initializeCapturePipeline(dsp::AdcMode mode)
     dsp::SignalPipelineConfig signal{};
     signal.adc.mode = mode;
     signal.adc.clockHz = 1.0e9;
-    signal.adc.noiseRmsLsb = 0.35;
-    signal.adc.apertureJitterRmsSeconds = 0.2e-12;
+    signal.adc.noiseRmsLsb = 0.06;
+    signal.adc.apertureJitterRmsSeconds = 0.05e-12;
     signal.adc.seed = 0xc4u;
-    signal.adc.cores[0] = {-0.18, 0.0015, -0.12e-12};
-    signal.adc.cores[1] = {0.10, -0.0010, 0.08e-12};
-    signal.adc.cores[2] = {0.06, 0.0008, 0.02e-12};
-    signal.adc.cores[3] = {-0.04, -0.0012, 0.04e-12};
+    /* Post-self-calibration inter-core residuals (<0.01 LSB, eliminating fs/4 sawtooth spikes). */
+    signal.adc.cores[0] = {-0.008, 0.0002, -0.02e-12};
+    signal.adc.cores[1] = {0.006, -0.0002, 0.01e-12};
+    signal.adc.cores[2] = {0.004, 0.0001, 0.01e-12};
+    signal.adc.cores[3] = {-0.002, -0.0001, 0.00e-12};
     signal.oversample = 4;
     signal.useLvds = true;
     signal.trigger.kind = dsp::TriggerKind::Edge;
@@ -101,8 +111,8 @@ bool initializeCapturePipeline(dsp::AdcMode mode)
         front.fullScaleDivisions = 10.0;
         front.filter = dsp::FilterType::Bessel4;
         front.bandwidthHz = 200.0e6;
-        front.inputNoiseRmsVolts = 0.00035;
-        front.offsetVolts = static_cast<double>(channel) * 0.01;
+        front.inputNoiseRmsVolts = 0.00010;
+        front.offsetVolts = 0.0;
         front.seed = 0x1511u + channel;
 
         auto& source = signal.channels[channel].source;
@@ -126,15 +136,14 @@ bool initializeCapturePipeline(dsp::AdcMode mode)
 bool prepareCaptureSlots()
 {
     for(std::size_t slot = 0; slot < kCaptureSlotCount; ++slot) {
-        pipeline.acquisition().arm(dsp::CaptureMode::Force);
-        pipeline.acquisition().force();
+        pipeline.acquisition().arm(dsp::CaptureMode::Auto);
         bool captured = false;
-        for(std::size_t beat = 0; beat < 5000 && !captured; ++beat) {
+        for(std::size_t beat = 0; beat < 16000 && !captured; ++beat) {
             const auto before = pipeline.acquisition().record().revision;
             pipeline.processBeats(1);
             ++total_beats;
             if(pipeline.acquisition().record().revision != before) {
-            captured = copyRecord(slots[slot], true);
+                captured = copyRecord(slots[slot], true);
             }
         }
         if(!captured) {

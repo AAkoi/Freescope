@@ -476,10 +476,10 @@ uint32_t freescope_web_server_poll(void)
                 header.seq = c->sequence;
                 header.timestamp_us = wave->timestamp_us;
                 header.channel_mask = mask;
-                header.sample_format = 0u;
+                header.sample_format = 1u; /* int16 LE (+/-25000 = +/-5 div) */
                 header.flags = c->crc_enabled ? 4u : 0u;
                 header.point_count = points;
-                header.payload_bytes = channel_count * points;
+                header.payload_bytes = channel_count * points * 2u;
                 header.payload_crc32 = 0u;
                 meta.sample_rate_hz = wave->sample_rate_hz;
                 meta.trigger_offset_ps = 0;
@@ -497,8 +497,11 @@ uint32_t freescope_web_server_poll(void)
                 size_t payload_index = 0u;
                 for (uint32_t ch = 0u; ch < FREESCOPE_MAX_CHANNELS; ++ch) {
                     if ((mask & (1u << ch)) == 0u) continue;
-                    for (uint32_t point = 0u; point < points; ++point)
-                        payload[payload_index++] = (uint8_t)wave->samples[ch][point];
+                    for (uint32_t point = 0u; point < points; ++point) {
+                        uint16_t v = (uint16_t)wave->samples16[ch][point];
+                        payload[payload_index++] = (uint8_t)(v & 0xFFu);
+                        payload[payload_index++] = (uint8_t)(v >> 8u);
+                    }
                 }
                 header.payload_bytes = (uint32_t)payload_index;
                 if (c->crc_enabled) header.payload_crc32 = freescope_crc32(payload, payload_index);

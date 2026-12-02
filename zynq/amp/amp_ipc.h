@@ -58,6 +58,7 @@ typedef struct {
     int32_t meas_mean_uv[4];
     uint32_t point_count;
     int8_t samples[4][FREESCOPE_AMP_POINTS];
+    int16_t samples16[4][FREESCOPE_AMP_POINTS]; /* +/-25000 = +/-5 div (5000 codes/div) */
     char state_json[FREESCOPE_AMP_STATE_JSON_BYTES];
 } FreescopeAmpWaveSlot;
 

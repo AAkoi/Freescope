@@ -433,7 +433,10 @@ void ScopeModel::editTile(int index, int steps)
         case Control::ProbeRatio:
             channel.probeRatioIndex = cycleIndex(channel.probeRatioIndex, steps, static_cast<int>(kProbeRatios.size()));
             break;
-        case Control::ZeroOffset: channel.offsetVolts = 0.0; break;
+        case Control::ZeroOffset:
+            channel.offsetVolts = 0.0;
+            channel.offsetDivisions = 0.0;
+            break;
         case Control::Timebase: stepTimebase(steps); break;
         case Control::HorizontalPosition:
             settings_.horizontalPosition = std::clamp(horizontalPositionDivisions() + 0.25 * steps, -5.0, 5.0);

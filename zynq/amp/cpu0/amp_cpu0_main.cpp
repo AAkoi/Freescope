@@ -839,6 +839,21 @@ void publishWave(std::uint32_t timestampUs)
     static constexpr double kProbeMults[4] = {1.0, 10.0, 100.0, 1000.0};
     static constexpr unsigned kProbeInts[4] = {1u, 10u, 100u, 1000u};
     std::uint8_t enabled_count = 0u;
+    static std::int32_t avg_q8[4][FREESCOPE_AMP_POINTS]{};
+    static std::uint32_t avg_count = 0u;
+    static std::uint64_t avg_last_rev = ~std::uint64_t{0};
+    const AcquisitionMode acq_mode = model.acquisitionMode();
+    const bool high_res = (acq_mode == AcquisitionMode::HighRes);
+    const bool peak_det = (acq_mode == AcquisitionMode::PeakDetect);
+    const bool avg_mode = (acq_mode == AcquisitionMode::Average);
+    if (!avg_mode || model.revision() != avg_last_rev) {
+        avg_count = 0u;
+        avg_last_rev = model.revision();
+    }
+    const std::uint32_t avg_n = avg_mode ? std::max<std::uint32_t>(2u, static_cast<std::uint32_t>(model.averageCount())) : 1u;
+    if (avg_mode && model.isRunning() && avg_count < avg_n) ++avg_count;
+    const std::uint32_t avg_eff = avg_count > 0u ? avg_count : 1u;
+
     for (std::size_t ch = 0u; ch < 4u; ++ch) {
         const auto& state = model.channels()[ch];
         const double probe = kProbeMults[std::clamp(state.probeRatioIndex, 0, 3)];
@@ -860,9 +875,14 @@ void publishWave(std::uint32_t timestampUs)
             wave.meas_vpp_uv[ch] = 0;
             wave.meas_rms_uv[ch] = 0;
             wave.meas_mean_uv[ch] = 0;
-            const auto gnd_code = static_cast<std::int8_t>(std::clamp<int>(
+            const auto gnd16 = static_cast<std::int16_t>(std::clamp<int>(
+                static_cast<int>(std::lround(state.offsetDivisions * 5000.0)), -32767, 32767));
+            const auto gnd8 = static_cast<std::int8_t>(std::clamp<int>(
                 static_cast<int>(std::lround(state.offsetDivisions * 25.0)), -128, 127));
-            std::memset(wave.samples[ch], static_cast<unsigned char>(gnd_code), FREESCOPE_AMP_POINTS);
+            for (std::size_t p = 0u; p < FREESCOPE_AMP_POINTS; ++p) {
+                wave.samples16[ch][p] = gnd16;
+                wave.samples[ch][p] = gnd8;
+            }
             continue;
         }
         const double mean_v = source.measurements.meanVolts * sign * probe;
@@ -873,32 +893,93 @@ void publishWave(std::uint32_t timestampUs)
         wave.meas_rms_uv[ch] = static_cast<std::int32_t>((state.coupling == Coupling::AC ? ac_rms_v : rms_v) * 1.0e6);
         wave.meas_mean_uv[ch] = static_cast<std::int32_t>((state.coupling == Coupling::AC ? 0.0 : mean_v) * 1.0e6);
         if (source.samples == nullptr || source.sampleCount == 0u) continue;
-        /* Match rgb565_waveform.cpp exact timebase slicing & vertical scaling (+/-5 div -> +/-125 int8), pure Q16 integer. */
+        /* Full-precision Q16 affine + linear interpolation / HighRes / PeakDetect / Average:
+           samples16 (+/-25000 = +/-5 div, 5000 codes/div) for smooth Web display,
+           samples (+/-125 = +/-5 div) for legacy int8 TCP/UDP stream compatibility. */
         const double ac_remove = state.coupling == Coupling::AC ? source.measurements.meanVolts : 0.0;
-        const double codes_per_div = 25.0;
-        const double sample_gain = ((source.voltsPerCode / 256.0) / state.voltsPerDivision * sign) * codes_per_div;
-        const double sample_bias = (((source.offsetVolts - ac_remove + state.offsetVolts) / state.voltsPerDivision) * sign + state.offsetDivisions) * codes_per_div;
-        const std::int32_t gain_q16 = static_cast<std::int32_t>(std::llround(sample_gain * 65536.0));
-        const std::int32_t bias_q16 = static_cast<std::int32_t>(std::llround(sample_bias * 65536.0)) + 32768;
+        const double sample_gain16 = ((source.voltsPerCode / 256.0) / state.voltsPerDivision * sign) * 5000.0;
+        const double sample_bias16 = (((source.offsetVolts - ac_remove + state.offsetVolts) / state.voltsPerDivision) * sign + state.offsetDivisions) * 5000.0;
+        const std::int64_t gain16_q16 = static_cast<std::int64_t>(std::llround(sample_gain16 * 65536.0));
+        const std::int64_t bias16_q16 = static_cast<std::int64_t>(std::llround(sample_bias16 * 65536.0)) + 32768;
         const double first_pos = (capture.view.triggerTimeSeconds + first_time) * source.sampleRateHz -
                                  static_cast<double>(source.firstSample);
         const double step_pos = (time_span > 0.0 ? time_span : (static_cast<double>(source.sampleCount) / source.sampleRateHz)) *
                                 source.sampleRateHz / static_cast<double>(FREESCOPE_AMP_POINTS - 1u);
         std::int64_t pos_q16 = static_cast<std::int64_t>(std::llround(first_pos * 65536.0));
         const std::int64_t step_q16 = static_cast<std::int64_t>(std::llround(step_pos * 65536.0));
-        const std::int64_t max_q16 = static_cast<std::int64_t>(source.sampleCount - 1u) << 16;
+        const std::size_t max_idx = source.sampleCount - 1u;
+        const std::int64_t max_q16 = static_cast<std::int64_t>(max_idx) << 16;
         const std::int16_t* __restrict__ src_samples = source.samples;
-        std::int8_t* __restrict__ dst_samples = wave.samples[ch];
+        std::int16_t* __restrict__ dst16 = wave.samples16[ch];
+        std::int8_t* __restrict__ dst8 = wave.samples[ch];
+        auto readSrc = [&](std::size_t idx) -> std::int32_t {
+            if (!high_res || idx < 4u || idx + 4u > max_idx) {
+                return static_cast<std::int32_t>(src_samples[idx]);
+            }
+            /* 9-tap zero-phase Gaussian/binomial low-pass filter for High Res mode. */
+            return (static_cast<std::int32_t>(src_samples[idx - 4u]) +
+                    static_cast<std::int32_t>(src_samples[idx - 3u]) * 8 +
+                    static_cast<std::int32_t>(src_samples[idx - 2u]) * 28 +
+                    static_cast<std::int32_t>(src_samples[idx - 1u]) * 56 +
+                    static_cast<std::int32_t>(src_samples[idx]) * 70 +
+                    static_cast<std::int32_t>(src_samples[idx + 1u]) * 56 +
+                    static_cast<std::int32_t>(src_samples[idx + 2u]) * 28 +
+                    static_cast<std::int32_t>(src_samples[idx + 3u]) * 8 +
+                    static_cast<std::int32_t>(src_samples[idx + 4u]) + 128) >> 8;
+        };
         for (std::size_t point = 0u; point < FREESCOPE_AMP_POINTS; ++point, pos_q16 += step_q16) {
             if (pos_q16 < 0 || pos_q16 > max_q16) {
-                dst_samples[point] = 0;
+                dst16[point] = 0;
+                dst8[point] = 0;
                 continue;
             }
-            const std::size_t at = static_cast<std::size_t>(pos_q16 >> 16);
-            int sample = (static_cast<std::int32_t>(src_samples[at]) * gain_q16 + bias_q16) >> 16;
-            if (sample < -128) sample = -128;
-            else if (sample > 127) sample = 127;
-            dst_samples[point] = static_cast<std::int8_t>(sample);
+            std::int32_t raw_q8 = 0;
+            if (step_q16 <= 65536) {
+                /* Zoomed-in or 1:1: Q16 linear interpolation eliminates stairsteps. */
+                const std::size_t i0 = static_cast<std::size_t>(pos_q16 >> 16);
+                const std::size_t i1 = i0 < max_idx ? (i0 + 1u) : max_idx;
+                const std::int32_t frac = static_cast<std::int32_t>(pos_q16 & 0xFFFF);
+                const std::int32_t v0 = readSrc(i0);
+                const std::int32_t v1 = readSrc(i1);
+                raw_q8 = v0 + (((v1 - v0) * frac) >> 16);
+            } else {
+                const std::size_t i0 = static_cast<std::size_t>(pos_q16 >> 16);
+                std::size_t i1 = static_cast<std::size_t>((pos_q16 + step_q16) >> 16);
+                if (i1 > max_idx) i1 = max_idx;
+                if (i1 <= i0) {
+                    raw_q8 = readSrc(i0);
+                } else if (peak_det) {
+                    std::int32_t lo = readSrc(i0), hi = lo;
+                    for (std::size_t k = i0 + 1u; k <= i1; ++k) {
+                        const std::int32_t v = readSrc(k);
+                        if (v < lo) lo = v;
+                        if (v > hi) hi = v;
+                    }
+                    raw_q8 = (point & 1u) ? hi : lo;
+                } else {
+                    std::int64_t sum = 0;
+                    const std::size_t cnt = i1 - i0 + 1u;
+                    for (std::size_t k = i0; k <= i1; ++k) sum += readSrc(k);
+                    raw_q8 = static_cast<std::int32_t>(sum / static_cast<std::int64_t>(cnt));
+                }
+            }
+            std::int64_t s16 = (static_cast<std::int64_t>(raw_q8) * gain16_q16 + bias16_q16) >> 16;
+            if (s16 < -32767) s16 = -32767;
+            else if (s16 > 32767) s16 = 32767;
+            std::int32_t out16 = static_cast<std::int32_t>(s16);
+            if (avg_mode) {
+                if (avg_eff <= 1u) {
+                    avg_q8[ch][point] = out16 << 8;
+                } else if (model.isRunning()) {
+                    avg_q8[ch][point] += ((out16 << 8) - avg_q8[ch][point]) / static_cast<std::int32_t>(avg_eff);
+                }
+                out16 = (avg_q8[ch][point] + 128) >> 8;
+            }
+            dst16[point] = static_cast<std::int16_t>(out16);
+            int s8 = (out16 >= 0) ? ((out16 + 100) / 200) : ((out16 - 100) / 200);
+            if (s8 < -128) s8 = -128;
+            else if (s8 > 127) s8 = 127;
+            dst8[point] = static_cast<std::int8_t>(s8);
         }
     }
     const auto& diagrams = model.diagramSets();
