@@ -1,0 +1,112 @@
+#pragma once
+
+#include "scope_model.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string_view>
+
+namespace freescope::pc_host {
+
+constexpr std::uint32_t kWaveMagic = 0x46535746U; /* Little-endian wire bytes: 46 57 53 46 */
+constexpr std::uint16_t kWaveV1Version = 1U;
+constexpr std::uint16_t kWaveV1HeaderBytes = 32U;
+constexpr std::uint16_t kWaveV2Version = 2U;
+constexpr std::uint16_t kWaveV2HeaderBytes = 96U;
+constexpr std::uint16_t kWaveFlagTriggered = 0x0001U;
+constexpr std::uint16_t kWaveFlagClipping = 0x0002U;
+constexpr std::uint16_t kWaveFlagCrcValid = 0x0004U;
+
+constexpr std::size_t kMaxWaveChannels = 4U;
+constexpr std::size_t kMaxWaveDepth = 16384U;
+constexpr std::size_t kMaxWaveFrameBytes =
+    kWaveV2HeaderBytes + kMaxWaveChannels * kMaxWaveDepth * sizeof(std::int16_t);
+
+struct WaveHeader {
+    std::uint32_t magic = 0;
+    std::uint16_t version = 0;
+    std::uint16_t headerBytes = 0;
+    std::uint32_t seq = 0;
+    std::uint32_t timestampUs = 0;
+    std::uint8_t channelMask = 0;
+    std::uint8_t sampleFormat = 0; /* 0 = int8, 1 = int16 Q8.8 */
+    std::uint16_t flags = 0;
+    std::uint32_t pointCount = 0;
+    std::uint32_t payloadBytes = 0;
+    std::uint32_t payloadCrc32 = 0;
+};
+
+struct WaveMetaV2 {
+    std::uint64_t sampleRateHz = 0;
+    std::int64_t triggerOffsetPs = 0;
+    std::uint32_t timebaseNsDiv = 0;
+    std::int32_t trigLevelUv = 0;
+    std::uint8_t acqMode = 1; /* 0=STOP, 1=RUN, 2=SINGLE */
+    std::uint8_t trigSource = 0;
+    std::uint8_t trigEdge = 0; /* 0=RISE, 1=FALL */
+    std::uint8_t reserved = 0;
+    std::array<std::uint32_t, kMaxWaveChannels> voltsPerDivUv{};
+    std::array<std::int32_t, kMaxWaveChannels> offsetUv{};
+    std::array<std::uint8_t, kMaxWaveChannels> chCoupling{};
+};
+
+struct DecodedWaveFrame {
+    WaveHeader header{};
+    bool hasMetaV2 = false;
+    WaveMetaV2 meta{};
+    bool crcChecked = false;
+    bool crcValid = true;
+    std::uint64_t receiveTimestampNs = 0;
+    double effectiveSampleRateHz = 100.0e6;
+    double triggerTimeSeconds = 0.0;
+    std::size_t pointsPerChannel = 0;
+    std::array<bool, kMaxWaveChannels> channelPresent{};
+    std::array<double, kMaxWaveChannels> voltsPerCode{};
+    std::array<double, kMaxWaveChannels> offsetVolts{};
+    std::array<MeasurementValues, kMaxWaveChannels> measurements{};
+    std::array<std::array<std::int16_t, kMaxWaveDepth>, kMaxWaveChannels> samplesQ88{};
+};
+
+struct RemoteChannelState {
+    bool enabled = false;
+    std::uint32_t voltsPerDivMv = 200;
+    std::int32_t offsetMv = 0;
+    std::uint8_t coupling = 0; /* 0=DC, 1=AC, 2=GND */
+    bool invert = false;
+    std::uint16_t probeRatio = 1;
+};
+
+struct RemoteScopeState {
+    bool valid = false;
+    std::uint8_t acqMode = 1; /* 0=STOP, 1=RUN, 2=SINGLE */
+    std::uint64_t sampleRateHz = 100000000ULL;
+    std::uint32_t depthPoints = 1024;
+    std::uint32_t timebaseNsDiv = 1000;
+    std::uint8_t channelMask = 0x0F;
+    std::uint8_t trigSource = 0; /* 0..3 */
+    std::int32_t trigLevelMv = 0;
+    bool trigRising = true;
+    std::uint8_t trigEdge = 0; /* 0=RISE, 1=FALL, 2=BOTH */
+    bool crcEnabled = true;
+    std::array<RemoteChannelState, kMaxWaveChannels> channels{};
+};
+
+std::uint32_t ieeeCrc32(const std::uint8_t* data, std::size_t len);
+std::size_t countActiveChannels(std::uint8_t channelMask);
+
+bool parseWaveHeader(const std::uint8_t* bytes, std::size_t len, WaveHeader& hdr,
+                     WaveMetaV2& meta, bool& hasMetaV2);
+
+std::size_t packWaveHeaderV1(const WaveHeader& hdr, std::uint8_t* out, std::size_t cap);
+std::size_t packWaveHeaderV2(const WaveHeader& hdr, const WaveMetaV2& meta,
+                             std::uint8_t* out, std::size_t cap);
+
+bool decodeWaveFrame(const std::uint8_t* frameBytes, std::size_t frameLen,
+                     const std::array<double, kMaxWaveChannels>& fallbackVoltsPerDiv,
+                     double fallbackTimebaseSecPerDiv, double fallbackSampleRateHz,
+                     DecodedWaveFrame& out);
+
+bool parseStateJson(std::string_view text, RemoteScopeState& out);
+
+} // namespace freescope::pc_host

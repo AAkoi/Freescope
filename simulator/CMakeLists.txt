@@ -56,12 +56,41 @@ endforeach()
 string(APPEND FONT_DATA_CONTENT "} // namespace freescope::ui\n")
 file(GENERATE OUTPUT "${FONT_DATA_CPP}" CONTENT "${FONT_DATA_CONTENT}")
 
-file(GLOB FREESCOPE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
+file(GLOB FREESCOPE_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/pc_host/*.cpp")
 add_executable(freescope_simulator ${FREESCOPE_SOURCES} "${FONT_DATA_CPP}")
 target_include_directories(freescope_simulator PRIVATE src)
 target_link_libraries(freescope_simulator PRIVATE lvgl::lvgl SDL2::SDL2-static)
 if(WIN32)
-    target_link_libraries(freescope_simulator PRIVATE dwmapi psapi)
+    target_link_libraries(freescope_simulator PRIVATE dwmapi psapi ws2_32)
+else()
+    target_link_libraries(freescope_simulator PRIVATE pthread)
+endif()
+
+add_executable(pc_host_tests
+    tests/pc_host_tests.cpp
+    src/pc_host/wave_protocol.cpp
+    src/pc_host/frame_recorder.cpp
+    src/pc_host/mock_usb_transport.cpp
+    src/pc_host/tcp_debug_transport.cpp
+    src/pc_host/usb3_transport.cpp
+    src/scope_model.cpp
+    src/scope_dialog.cpp
+    src/scope_format.cpp
+    src/core_fft.cpp
+    src/core_storage.cpp
+)
+target_include_directories(pc_host_tests PRIVATE src)
+if(WIN32)
+    target_link_libraries(pc_host_tests PRIVATE ws2_32)
+else()
+    target_link_libraries(pc_host_tests PRIVATE pthread)
+endif()
+if(MSVC)
+    target_compile_options(pc_host_tests PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(pc_host_tests PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
 if(MSVC)

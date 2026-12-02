@@ -32,6 +32,10 @@ void ScopeView::diagramInput(lv_event_t* event)
                 view->openDropdownTile_ = -1;
                 lv_obj_invalidate(view->dialog_);
             }
+            else if(view->hostPanelOpen_) {
+                view->hostPanelOpen_ = false;
+                lv_obj_invalidate(view->diagram_);
+            }
             else if(view->infoOpen_) {
                 view->infoOpen_ = false;
                 lv_obj_invalidate(view->diagram_);
@@ -103,16 +107,71 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
             }
             drag_ = DragNone;
             if(hit->kind == HitHostToggle) {
-                if(hostActionHandler_ != nullptr) {
-                    hostActionHandler_(HostUiEvent::ToggleLiveMode, hostActionContext_);
+                hostPanelOpen_ = !hostPanelOpen_;
+                if(hostPanelOpen_) {
+                    infoOpen_ = false;
+                    if(model_.menuOpen()) model_.dispatch(UiAction::CloseMenu);
                 }
+                lv_obj_invalidate(diagram_);
+                refresh();
+                return;
+            }
+            if(hit->kind == HitHostPanelClose) {
+                hostPanelOpen_ = false;
+                lv_obj_invalidate(diagram_);
+                refresh();
+                return;
+            }
+            if(hit->kind == HitHostPanel) {
+                return;
+            }
+            if(hit->kind == HitHostMode) {
+                if(hostActionHandler_ != nullptr) {
+                    const HostUiEvent ev = hit->a == 0 ? HostUiEvent::SelectModeSim
+                                                       : (hit->a == 1 ? HostUiEvent::SelectModeMock
+                                                                      : (hit->a == 2 ? HostUiEvent::SelectModeTcp
+                                                                                     : HostUiEvent::SelectModeUsb3));
+                    hostActionHandler_(ev, nullptr, hostActionContext_);
+                }
+                lv_obj_invalidate(diagram_);
+                refresh();
+                return;
+            }
+            if(hit->kind == HitHostIpEdit) {
+                openHostIpKeyboard();
+                refresh();
+                return;
+            }
+            if(hit->kind == HitHostIpPreset) {
+                const char* preset = hit->a == 0 ? "192.168.2.1" : "127.0.0.1";
+                if(hostActionHandler_ != nullptr) {
+                    hostActionHandler_(HostUiEvent::SetHostIp, preset, hostActionContext_);
+                }
+                lv_obj_invalidate(diagram_);
+                refresh();
+                return;
+            }
+            if(hit->kind == HitHostReconnect) {
+                if(hostActionHandler_ != nullptr) {
+                    hostActionHandler_(HostUiEvent::Reconnect, nullptr, hostActionContext_);
+                }
+                lv_obj_invalidate(diagram_);
+                refresh();
+                return;
+            }
+            if(hit->kind == HitHostFallbackSim) {
+                if(hostActionHandler_ != nullptr) {
+                    hostActionHandler_(HostUiEvent::SelectModeSim, nullptr, hostActionContext_);
+                }
+                lv_obj_invalidate(diagram_);
                 refresh();
                 return;
             }
             if(hit->kind == HitHostRecord) {
                 if(hostActionHandler_ != nullptr) {
-                    hostActionHandler_(HostUiEvent::ToggleRecord, hostActionContext_);
+                    hostActionHandler_(HostUiEvent::ToggleRecord, nullptr, hostActionContext_);
                 }
+                lv_obj_invalidate(diagram_);
                 refresh();
                 return;
             }
@@ -125,6 +184,13 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
             else {
                 model_.dispatch(UiAction::AddDiagramSet);
             }
+            refresh();
+            return;
+        }
+        if(hostPanelOpen_) {
+            hostPanelOpen_ = false;
+            drag_ = DragNone;
+            lv_obj_invalidate(diagram_);
             refresh();
             return;
         }

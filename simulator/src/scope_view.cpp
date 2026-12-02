@@ -126,10 +126,14 @@ bool ScopeView::syncMenuVisibility()
             lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
         }
     }
+    if(open && hostPanelOpen_) {
+        hostPanelOpen_ = false;
+        lv_obj_invalidate(diagram_);
+    }
     if(!open) {
         openDropdownTile_ = -1;
     }
-    if(!open && keyboardOpen_) {
+    if(!open && keyboardOpen_ && keyboardTileIndex_ >= 0) {
         keyboardOpen_ = false;
         keyboardTileIndex_ = -1;
         lv_obj_add_flag(keyboard_, LV_OBJ_FLAG_HIDDEN);

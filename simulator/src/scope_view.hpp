@@ -23,9 +23,21 @@ struct HitRegion {
 
 enum DiagramHitKind { HitDiagramSelect = 1, HitDiagramClose = 2, HitDiagramAdd = 3,
                       HitInfoPanel = 10, HitInfoClear = 11, HitToast = 12,
-                      HitHostToggle = 20, HitHostRecord = 21 };
+                      HitHostToggle = 20, HitHostRecord = 21,
+                      HitHostPanel = 22, HitHostPanelClose = 23, HitHostMode = 24,
+                      HitHostIpEdit = 25, HitHostIpPreset = 26,
+                      HitHostReconnect = 27, HitHostFallbackSim = 28 };
 
-enum class HostUiEvent { ToggleLiveMode, ToggleRecord };
+enum class HostUiEvent {
+    ToggleLiveMode,
+    ToggleRecord,
+    SelectModeSim,
+    SelectModeMock,
+    SelectModeTcp,
+    SelectModeUsb3,
+    Reconnect,
+    SetHostIp,
+};
 
 struct HostBadgeState {
     bool visible = false;
@@ -34,12 +46,19 @@ struct HostBadgeState {
     bool warning = false;
     bool recording = false;
     bool canRecord = false;
+    int modeIndex = 0; /* 0=Sim, 1=Mock, 2=Tcp, 3=Usb3 */
     std::string modeLabel = "SIM";
     std::string detailText;
+    std::string hostIp = "192.168.2.1";
+    std::uint16_t ctrlPort = 5025;
+    std::uint16_t dataPort = 5026;
+    std::string idnText;
+    std::string statsText;
+    std::string recordPath = "freescope-capture.fsw";
     std::uint64_t revision = 0;
 };
 
-using HostActionHandler = void (*)(HostUiEvent event, void* context);
+using HostActionHandler = void (*)(HostUiEvent event, const char* arg, void* context);
 
 struct DiagramGeometry {
     std::array<lv_area_t, 4> areas{};
@@ -101,6 +120,7 @@ private:
     void drawTabs(lv_layer_t* layer, const DiagramGeometry& geometry);
     void drawResultTable(lv_layer_t* layer);
     void drawNotificationPopover(lv_layer_t* layer);
+    void drawHostConnectionPopover(lv_layer_t* layer);
     void drawToast(lv_layer_t* layer);
     void drawDropPreview(lv_layer_t* layer, const DiagramGeometry& geometry);
     void onDiagramInput(lv_event_code_t code, const lv_point_t& point);
@@ -125,6 +145,7 @@ private:
     void onKeyboardInput(lv_event_code_t code, const lv_point_t& point, std::uint32_t key);
     void toggleKeyboard();
     void openKeyboard(int tileIndex);
+    void openHostIpKeyboard();
     void closeKeyboard(bool commit);
     void appendKeyboardText(char value);
 
@@ -167,6 +188,7 @@ private:
     bool directWaveformMode_ = false;
     bool statisticsTab_ = false;
     bool infoOpen_ = false;
+    bool hostPanelOpen_ = false;
     bool keyboardOpen_ = false;
     bool keyboardCaps_ = false;
     int keyboardTileIndex_ = -1;

@@ -1,0 +1,91 @@
+#pragma once
+
+#include "pc_host/frame_recorder.hpp"
+#include "pc_host/transport.hpp"
+#include "scope_model.hpp"
+#include "scope_view.hpp"
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <string>
+
+namespace freescope::pc_host {
+
+/* Orchestrates the "one codebase, dual mode" desktop oscilloscope host:
+   - Offline Simulator mode (DeviceMode::Sim): drives local ScopeModel::advance().
+   - Live Hardware / Mock mode (Tcp / Mock / Usb3): runs async transport, feeds real frames
+     into ScopeModel::ingestExternalCapture(), performs bidirectional ControlSync, manages
+     lossless raw frame recording, and publishes a compact status badge to ScopeView. */
+class HostController {
+public:
+    explicit HostController(TransportConfig config);
+    ~HostController();
+
+    HostController(const HostController&) = delete;
+    HostController& operator=(const HostController&) = delete;
+
+    void attach(ScopeModel& model, ScopeView& view);
+    void tick(ScopeModel& model, ScopeView& view, double dtSeconds);
+    void shutdown(ScopeModel& model);
+
+    void toggleLiveMode(ScopeModel& model, ScopeView& view);
+    void toggleRecording(ScopeView& view);
+    void setMode(DeviceMode mode, ScopeModel& model, ScopeView& view);
+    void setHostIp(std::string_view ip, ScopeModel& model, ScopeView& view);
+    void reconnect(ScopeModel& model, ScopeView& view);
+
+    bool isLiveMode() const { return activeMode_ != DeviceMode::Sim; }
+    DeviceMode activeMode() const { return activeMode_; }
+    std::uint64_t ingestedFrameCount() const { return ingestedFrames_; }
+    TransportStats transportStats() const;
+    HostBadgeState badgeState() const { return badge_; }
+
+private:
+    struct ControlSnapshot {
+        bool running = true;
+        CaptureMode captureMode = CaptureMode::Auto;
+        double secondsPerDivision = 1e-6;
+        std::size_t triggerSource = 0;
+        double triggerLevelVolts = 0.0;
+        TriggerSlope triggerSlope = TriggerSlope::Rising;
+        std::array<bool, kChannelCount> chEnabled{};
+        std::array<double, kChannelCount> chVoltsPerDiv{};
+        std::array<double, kChannelCount> chOffsetVolts{};
+        std::array<Coupling, kChannelCount> chCoupling{};
+        std::array<bool, kChannelCount> chInvert{};
+        std::array<int, kChannelCount> chProbeIndex{};
+    };
+
+    static ControlSnapshot captureSnapshot(const ScopeModel& model);
+    void startActiveTransport(ScopeModel& model);
+    void stopActiveTransport(ScopeModel& model);
+    void applyRemoteStateToModel(ScopeModel& model, const RemoteScopeState& remote);
+    void syncModelChangesToDevice(const ScopeModel& model);
+    void pushBadgeToView(ScopeView& view);
+
+    TransportConfig config_;
+    DeviceMode activeMode_ = DeviceMode::Sim;
+    DeviceMode liveTargetMode_ = DeviceMode::Tcp;
+
+    std::unique_ptr<ITransport> transport_;
+    FrameRecorder recorder_;
+
+    /* Double-buffered frame storage so pointers given to ScopeModel::ingestExternalCapture()
+       stay valid until the next frame replaces them. */
+    std::unique_ptr<DecodedWaveFrame> activeFrame_;
+    std::unique_ptr<DecodedWaveFrame> pendingFrame_;
+
+    ControlSnapshot lastSynced_{};
+    std::uint64_t lastSyncedRevision_ = 0;
+    std::uint64_t lastRemoteStateVersion_ = 0;
+    double secondsSinceUserEdit_ = 10.0;
+    double badgeRefreshAccum_ = 0.0;
+
+    std::uint64_t ingestedFrames_ = 0;
+    std::uint64_t displaySkippedFrames_ = 0;
+    std::uint64_t badgeRevision_ = 0;
+    HostBadgeState badge_{};
+};
+
+} // namespace freescope::pc_host

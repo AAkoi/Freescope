@@ -1,0 +1,503 @@
+#include "pc_host/wave_protocol.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+
+namespace freescope::pc_host {
+namespace {
+
+std::uint16_t getLe16(const std::uint8_t* p)
+{
+    return static_cast<std::uint16_t>(
+        static_cast<std::uint16_t>(p[0]) | (static_cast<std::uint16_t>(p[1]) << 8));
+}
+
+std::uint32_t getLe32(const std::uint8_t* p)
+{
+    return static_cast<std::uint32_t>(p[0]) |
+           (static_cast<std::uint32_t>(p[1]) << 8) |
+           (static_cast<std::uint32_t>(p[2]) << 16) |
+           (static_cast<std::uint32_t>(p[3]) << 24);
+}
+
+std::uint64_t getLe64(const std::uint8_t* p)
+{
+    return static_cast<std::uint64_t>(getLe32(p)) |
+           (static_cast<std::uint64_t>(getLe32(p + 4)) << 32);
+}
+
+void putLe16(std::uint8_t* p, std::uint16_t v)
+{
+    p[0] = static_cast<std::uint8_t>(v & 0xFFU);
+    p[1] = static_cast<std::uint8_t>((v >> 8) & 0xFFU);
+}
+
+void putLe32(std::uint8_t* p, std::uint32_t v)
+{
+    p[0] = static_cast<std::uint8_t>(v & 0xFFU);
+    p[1] = static_cast<std::uint8_t>((v >> 8) & 0xFFU);
+    p[2] = static_cast<std::uint8_t>((v >> 16) & 0xFFU);
+    p[3] = static_cast<std::uint8_t>((v >> 24) & 0xFFU);
+}
+
+void putLe64(std::uint8_t* p, std::uint64_t v)
+{
+    putLe32(p, static_cast<std::uint32_t>(v & 0xFFFFFFFFULL));
+    putLe32(p + 4, static_cast<std::uint32_t>(v >> 32));
+}
+
+MeasurementValues computeChannelMeasurements(const std::int16_t* samplesQ88, std::size_t count,
+                                             double voltsPerCode, double offsetVolts,
+                                             double sampleRateHz)
+{
+    MeasurementValues m{0.0, 0.0, 0.0, 0.0};
+    if(samplesQ88 == nullptr || count == 0) {
+        return m;
+    }
+    const double scale = voltsPerCode / 256.0;
+    double minV = 1e30;
+    double maxV = -1e30;
+    double sum = 0.0;
+    double sumSq = 0.0;
+    for(std::size_t i = 0; i < count; ++i) {
+        const double v = static_cast<double>(samplesQ88[i]) * scale + offsetVolts;
+        if(v < minV) minV = v;
+        if(v > maxV) maxV = v;
+        sum += v;
+        sumSq += v * v;
+    }
+    const double mean = sum / static_cast<double>(count);
+    const double vpp = maxV - minV;
+    m.meanVolts = mean;
+    m.peakToPeakVolts = vpp;
+    m.rmsVolts = std::sqrt(sumSq / static_cast<double>(count));
+
+    /* Estimate fundamental frequency via rising hysteresis mid-level crossings. */
+    if(vpp > 1e-6 && count >= 4 && sampleRateHz > 0.0) {
+        const double mid = 0.5 * (minV + maxV);
+        const double hyst = 0.1 * vpp;
+        bool armedLow = false;
+        double firstCross = -1.0;
+        double lastCross = -1.0;
+        std::size_t crossings = 0;
+        double prevV = static_cast<double>(samplesQ88[0]) * scale + offsetVolts;
+        if(prevV < mid - hyst) armedLow = true;
+        for(std::size_t i = 1; i < count; ++i) {
+            const double v = static_cast<double>(samplesQ88[i]) * scale + offsetVolts;
+            if(v < mid - hyst) {
+                armedLow = true;
+            }
+            else if(armedLow && prevV < mid && v >= mid) {
+                const double frac = (v > prevV) ? (mid - prevV) / (v - prevV) : 0.0;
+                const double pos = static_cast<double>(i - 1) + std::clamp(frac, 0.0, 1.0);
+                if(crossings == 0) firstCross = pos;
+                lastCross = pos;
+                ++crossings;
+                armedLow = false;
+            }
+            prevV = v;
+        }
+        if(crossings >= 2 && lastCross > firstCross) {
+            const double periodSamples = (lastCross - firstCross) / static_cast<double>(crossings - 1);
+            if(periodSamples > 0.0) {
+                m.frequencyHz = sampleRateHz / periodSamples;
+            }
+        }
+    }
+    return m;
+}
+
+bool extractJsonInt(std::string_view text, std::string_view key, std::int64_t& value)
+{
+    const auto pos = text.find(key);
+    if(pos == std::string_view::npos) return false;
+    std::size_t i = pos + key.size();
+    while(i < text.size() && (text[i] == ' ' || text[i] == ':')) ++i;
+    if(i >= text.size()) return false;
+    char buf[32]{};
+    std::size_t n = 0;
+    if(text[i] == '-' || text[i] == '+') buf[n++] = text[i++];
+    while(i < text.size() && text[i] >= '0' && text[i] <= '9' && n + 1 < sizeof(buf)) {
+        buf[n++] = text[i++];
+    }
+    if(n == 0 || (n == 1 && (buf[0] == '-' || buf[0] == '+'))) return false;
+    char* end = nullptr;
+    value = std::strtoll(buf, &end, 10);
+    return end != buf && *end == '\0';
+}
+
+bool extractJsonBoolOrInt(std::string_view text, std::string_view key, bool& value)
+{
+    const auto pos = text.find(key);
+    if(pos == std::string_view::npos) return false;
+    std::size_t i = pos + key.size();
+    while(i < text.size() && (text[i] == ' ' || text[i] == ':')) ++i;
+    if(i >= text.size()) return false;
+    if(text.substr(i, 4) == "true") {
+        value = true;
+        return true;
+    }
+    if(text.substr(i, 5) == "false") {
+        value = false;
+        return true;
+    }
+    std::int64_t num = 0;
+    if(extractJsonInt(text, key, num)) {
+        value = (num != 0);
+        return true;
+    }
+    return false;
+}
+
+bool extractJsonString(std::string_view text, std::string_view key, std::string_view& value)
+{
+    const auto pos = text.find(key);
+    if(pos == std::string_view::npos) return false;
+    std::size_t i = pos + key.size();
+    while(i < text.size() && (text[i] == ' ' || text[i] == ':')) ++i;
+    if(i >= text.size() || text[i] != '"') return false;
+    ++i;
+    const std::size_t start = i;
+    while(i < text.size() && text[i] != '"') ++i;
+    if(i >= text.size()) return false;
+    value = text.substr(start, i - start);
+    return true;
+}
+
+} // namespace
+
+std::uint32_t ieeeCrc32(const std::uint8_t* data, std::size_t len)
+{
+    static const auto table = [] {
+        std::array<std::uint32_t, 256> t{};
+        for(std::uint32_t i = 0; i < 256; ++i) {
+            std::uint32_t c = i;
+            for(int b = 0; b < 8; ++b) {
+                c = (c & 1U) ? (0xEDB88320U ^ (c >> 1)) : (c >> 1);
+            }
+            t[i] = c;
+        }
+        return t;
+    }();
+    std::uint32_t crc = 0xFFFFFFFFU;
+    for(std::size_t i = 0; i < len; ++i) {
+        crc = table[(crc ^ data[i]) & 0xFFU] ^ (crc >> 8);
+    }
+    return crc ^ 0xFFFFFFFFU;
+}
+
+std::size_t countActiveChannels(std::uint8_t channelMask)
+{
+    std::size_t count = 0;
+    for(std::size_t ch = 0; ch < kMaxWaveChannels; ++ch) {
+        if((channelMask & (1U << ch)) != 0U) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+std::size_t packWaveHeaderV1(const WaveHeader& hdr, std::uint8_t* out, std::size_t cap)
+{
+    if(out == nullptr || cap < kWaveV1HeaderBytes) return 0;
+    putLe32(out + 0, hdr.magic);
+    putLe16(out + 4, hdr.version);
+    putLe16(out + 6, hdr.headerBytes);
+    putLe32(out + 8, hdr.seq);
+    putLe32(out + 12, hdr.timestampUs);
+    out[16] = hdr.channelMask;
+    out[17] = hdr.sampleFormat;
+    putLe16(out + 18, hdr.flags);
+    putLe32(out + 20, hdr.pointCount);
+    putLe32(out + 24, hdr.payloadBytes);
+    putLe32(out + 28, hdr.payloadCrc32);
+    return kWaveV1HeaderBytes;
+}
+
+std::size_t packWaveHeaderV2(const WaveHeader& hdr, const WaveMetaV2& meta,
+                             std::uint8_t* out, std::size_t cap)
+{
+    if(out == nullptr || cap < kWaveV2HeaderBytes) return 0;
+    WaveHeader v2 = hdr;
+    v2.magic = kWaveMagic;
+    v2.version = kWaveV2Version;
+    v2.headerBytes = kWaveV2HeaderBytes;
+    if(packWaveHeaderV1(v2, out, cap) != kWaveV1HeaderBytes) return 0;
+
+    std::size_t p = kWaveV1HeaderBytes;
+    putLe64(out + p, meta.sampleRateHz); p += 8;
+    putLe64(out + p, static_cast<std::uint64_t>(meta.triggerOffsetPs)); p += 8;
+    putLe32(out + p, meta.timebaseNsDiv); p += 4;
+    putLe32(out + p, static_cast<std::uint32_t>(meta.trigLevelUv)); p += 4;
+    out[p++] = meta.acqMode;
+    out[p++] = meta.trigSource;
+    out[p++] = meta.trigEdge;
+    out[p++] = meta.reserved;
+    for(std::size_t i = 0; i < kMaxWaveChannels; ++i, p += 4) {
+        putLe32(out + p, meta.voltsPerDivUv[i]);
+    }
+    for(std::size_t i = 0; i < kMaxWaveChannels; ++i, p += 4) {
+        putLe32(out + p, static_cast<std::uint32_t>(meta.offsetUv[i]));
+    }
+    for(std::size_t i = 0; i < kMaxWaveChannels; ++i) {
+        out[p++] = meta.chCoupling[i];
+    }
+    return p;
+}
+
+bool parseWaveHeader(const std::uint8_t* bytes, std::size_t len, WaveHeader& hdr,
+                     WaveMetaV2& meta, bool& hasMetaV2)
+{
+    hasMetaV2 = false;
+    meta = {};
+    if(bytes == nullptr || len < kWaveV1HeaderBytes) return false;
+    hdr.magic = getLe32(bytes + 0);
+    hdr.version = getLe16(bytes + 4);
+    hdr.headerBytes = getLe16(bytes + 6);
+    hdr.seq = getLe32(bytes + 8);
+    hdr.timestampUs = getLe32(bytes + 12);
+    hdr.channelMask = bytes[16];
+    hdr.sampleFormat = bytes[17];
+    hdr.flags = getLe16(bytes + 18);
+    hdr.pointCount = getLe32(bytes + 20);
+    hdr.payloadBytes = getLe32(bytes + 24);
+    hdr.payloadCrc32 = getLe32(bytes + 28);
+
+    if(hdr.magic != kWaveMagic) return false;
+    if(hdr.version == kWaveV1Version) {
+        return hdr.headerBytes == kWaveV1HeaderBytes;
+    }
+    if(hdr.version == kWaveV2Version) {
+        if(hdr.headerBytes != kWaveV2HeaderBytes || len < kWaveV2HeaderBytes) return false;
+        std::size_t p = kWaveV1HeaderBytes;
+        meta.sampleRateHz = getLe64(bytes + p); p += 8;
+        meta.triggerOffsetPs = static_cast<std::int64_t>(getLe64(bytes + p)); p += 8;
+        meta.timebaseNsDiv = getLe32(bytes + p); p += 4;
+        meta.trigLevelUv = static_cast<std::int32_t>(getLe32(bytes + p)); p += 4;
+        meta.acqMode = bytes[p++];
+        meta.trigSource = bytes[p++];
+        meta.trigEdge = bytes[p++];
+        meta.reserved = bytes[p++];
+        for(std::size_t i = 0; i < kMaxWaveChannels; ++i, p += 4) {
+            meta.voltsPerDivUv[i] = getLe32(bytes + p);
+        }
+        for(std::size_t i = 0; i < kMaxWaveChannels; ++i, p += 4) {
+            meta.offsetUv[i] = static_cast<std::int32_t>(getLe32(bytes + p));
+        }
+        for(std::size_t i = 0; i < kMaxWaveChannels; ++i) {
+            meta.chCoupling[i] = bytes[p++];
+        }
+        hasMetaV2 = true;
+        return true;
+    }
+    return false;
+}
+
+bool decodeWaveFrame(const std::uint8_t* frameBytes, std::size_t frameLen,
+                     const std::array<double, kMaxWaveChannels>& fallbackVoltsPerDiv,
+                     double fallbackTimebaseSecPerDiv, double fallbackSampleRateHz,
+                     DecodedWaveFrame& out)
+{
+    WaveHeader hdr{};
+    WaveMetaV2 meta{};
+    bool hasMetaV2 = false;
+    if(!parseWaveHeader(frameBytes, frameLen, hdr, meta, hasMetaV2)) {
+        return false;
+    }
+    if(frameLen < static_cast<std::size_t>(hdr.headerBytes) + hdr.payloadBytes) {
+        return false;
+    }
+    const std::size_t activeCh = countActiveChannels(hdr.channelMask);
+    const std::size_t bytesPerSample = (hdr.sampleFormat == 1U) ? 2U : 1U;
+    if(activeCh == 0 || hdr.pointCount == 0 || hdr.pointCount > kMaxWaveDepth ||
+       (hdr.sampleFormat != 0U && hdr.sampleFormat != 1U)) {
+        return false;
+    }
+    const std::size_t expectedPayload = activeCh * hdr.pointCount * bytesPerSample;
+    if(hdr.payloadBytes != expectedPayload) {
+        return false;
+    }
+
+    const std::uint8_t* payload = frameBytes + hdr.headerBytes;
+    const bool crcChecked = (hdr.flags & kWaveFlagCrcValid) != 0U;
+    bool crcValid = true;
+    if(crcChecked) {
+        crcValid = (ieeeCrc32(payload, hdr.payloadBytes) == hdr.payloadCrc32);
+        if(!crcValid) {
+            out.header = hdr;
+            out.hasMetaV2 = hasMetaV2;
+            out.meta = meta;
+            out.crcChecked = true;
+            out.crcValid = false;
+            return false;
+        }
+    }
+
+    out.header = hdr;
+    out.hasMetaV2 = hasMetaV2;
+    out.meta = meta;
+    out.crcChecked = crcChecked;
+    out.crcValid = crcValid;
+    out.pointsPerChannel = hdr.pointCount;
+    out.channelPresent.fill(false);
+
+    const double tbSec = (hasMetaV2 && meta.timebaseNsDiv > 0)
+                             ? static_cast<double>(meta.timebaseNsDiv) * 1e-9
+                             : (fallbackTimebaseSecPerDiv > 0.0 ? fallbackTimebaseSecPerDiv : 1e-6);
+    const double windowSeconds = 10.0 * tbSec;
+    const double nominalRate = (hasMetaV2 && meta.sampleRateHz > 0)
+                                   ? static_cast<double>(meta.sampleRateHz)
+                                   : (fallbackSampleRateHz > 0.0 ? fallbackSampleRateHz : 100.0e6);
+    const double rawSpan = (hdr.pointCount > 1)
+                               ? static_cast<double>(hdr.pointCount - 1) / nominalRate
+                               : windowSeconds;
+    /* V1 frames (and display-window frames whose raw span differs from the 10-div grid) map
+       evenly across all 10 horizontal divisions so frequency & horizontal scale stay exact. */
+    double effectiveRate = nominalRate;
+    if(hdr.pointCount > 1 && windowSeconds > 0.0 &&
+       (!hasMetaV2 || rawSpan < windowSeconds * 0.85 || rawSpan > windowSeconds * 1.15)) {
+        effectiveRate = static_cast<double>(hdr.pointCount - 1) / windowSeconds;
+    }
+    out.effectiveSampleRateHz = effectiveRate;
+    const double trigOffSec = hasMetaV2 ? static_cast<double>(meta.triggerOffsetPs) * 1e-12 : 0.0;
+    out.triggerTimeSeconds =
+        ((hdr.pointCount > 1) ? 0.5 * static_cast<double>(hdr.pointCount - 1) / effectiveRate : 0.0) +
+        trigOffSec;
+
+    std::size_t cursor = 0;
+    for(std::size_t ch = 0; ch < kMaxWaveChannels; ++ch) {
+        const double chVoltsDiv =
+            (hasMetaV2 && meta.voltsPerDivUv[ch] > 0)
+                ? static_cast<double>(meta.voltsPerDivUv[ch]) * 1e-6
+                : (fallbackVoltsPerDiv[ch] > 0.0 ? fallbackVoltsPerDiv[ch] : 0.2);
+        const double chOffsetV = hasMetaV2 ? static_cast<double>(meta.offsetUv[ch]) * 1e-6 : 0.0;
+        const double voltsPerCode = (5.0 * chVoltsDiv) / 125.0;
+        out.voltsPerCode[ch] = voltsPerCode;
+        out.offsetVolts[ch] = chOffsetV;
+
+        if((hdr.channelMask & (1U << ch)) == 0U) {
+            out.samplesQ88[ch].fill(0);
+            out.measurements[ch] = {0.0, 0.0, 0.0, 0.0};
+            continue;
+        }
+        out.channelPresent[ch] = true;
+        auto* dst = out.samplesQ88[ch].data();
+        if(hdr.sampleFormat == 0U) {
+            for(std::size_t i = 0; i < hdr.pointCount; ++i) {
+                const auto s = static_cast<std::int8_t>(payload[cursor++]);
+                dst[i] = static_cast<std::int16_t>(static_cast<int>(s) * 256);
+            }
+        }
+        else {
+            for(std::size_t i = 0; i < hdr.pointCount; ++i) {
+                dst[i] = static_cast<std::int16_t>(getLe16(payload + cursor));
+                cursor += 2;
+            }
+        }
+        out.measurements[ch] = computeChannelMeasurements(
+            dst, hdr.pointCount, voltsPerCode, chOffsetV, effectiveRate);
+    }
+    return true;
+}
+
+bool parseStateJson(std::string_view text, RemoteScopeState& out)
+{
+    if(text.find('{') == std::string_view::npos || text.find('}') == std::string_view::npos) {
+        return false;
+    }
+    RemoteScopeState parsed{};
+    std::string_view acq;
+    if(extractJsonString(text, "\"acq\"", acq)) {
+        if(acq == "RUN") parsed.acqMode = 1;
+        else if(acq == "SINGLE") parsed.acqMode = 2;
+        else parsed.acqMode = 0;
+    }
+    else {
+        return false;
+    }
+
+    std::int64_t num = 0;
+    if(extractJsonInt(text, "\"rate\"", num) && num > 0) {
+        parsed.sampleRateHz = static_cast<std::uint64_t>(num);
+    }
+    if(extractJsonInt(text, "\"depth\"", num) && num > 0) {
+        parsed.depthPoints = static_cast<std::uint32_t>(num);
+    }
+    if(extractJsonInt(text, "\"tb_ns\"", num) && num > 0) {
+        parsed.timebaseNsDiv = static_cast<std::uint32_t>(num);
+    }
+    if(extractJsonInt(text, "\"mask\"", num) && num >= 0) {
+        parsed.channelMask = static_cast<std::uint8_t>(num & 0x0F);
+    }
+    if(extractJsonInt(text, "\"trig_src\"", num) && num >= 1 && num <= 4) {
+        parsed.trigSource = static_cast<std::uint8_t>(num - 1);
+    }
+    if(extractJsonInt(text, "\"trig_mv\"", num)) {
+        parsed.trigLevelMv = static_cast<std::int32_t>(num);
+    }
+    std::string_view edge;
+    if(extractJsonString(text, "\"trig_edge\"", edge)) {
+        if(edge == "FALL") {
+            parsed.trigRising = false;
+            parsed.trigEdge = 1;
+        }
+        else if(edge == "BOTH") {
+            parsed.trigRising = true;
+            parsed.trigEdge = 2;
+        }
+        else {
+            parsed.trigRising = true;
+            parsed.trigEdge = 0;
+        }
+    }
+    if(extractJsonInt(text, "\"crc\"", num)) {
+        parsed.crcEnabled = (num != 0);
+    }
+
+    const auto chPos = text.find("\"ch\"");
+    if(chPos != std::string_view::npos) {
+        std::size_t scan = chPos;
+        for(std::size_t ch = 0; ch < kMaxWaveChannels; ++ch) {
+            const auto open = text.find('{', scan);
+            const auto close = (open != std::string_view::npos) ? text.find('}', open) : std::string_view::npos;
+            if(open == std::string_view::npos || close == std::string_view::npos) break;
+            const auto obj = text.substr(open, close - open + 1);
+            bool onBool = false;
+            bool invBool = false;
+            std::int64_t mvVal = 200;
+            std::int64_t offVal = 0;
+            std::int64_t cVal = 0;
+            std::int64_t pVal = 1;
+            if(extractJsonBoolOrInt(obj, "\"on\"", onBool)) parsed.channels[ch].enabled = onBool;
+            if(extractJsonInt(obj, "\"mv\"", mvVal) && mvVal > 0) {
+                parsed.channels[ch].voltsPerDivMv = static_cast<std::uint32_t>(mvVal);
+            }
+            if(extractJsonInt(obj, "\"off\"", offVal)) {
+                parsed.channels[ch].offsetMv = static_cast<std::int32_t>(offVal);
+            }
+            if(extractJsonInt(obj, "\"c\"", cVal) && cVal >= 0 && cVal <= 2) {
+                parsed.channels[ch].coupling = static_cast<std::uint8_t>(cVal);
+            }
+            if(extractJsonBoolOrInt(obj, "\"inv\"", invBool)) {
+                parsed.channels[ch].invert = invBool;
+            }
+            if(extractJsonInt(obj, "\"p\"", pVal) && (pVal == 1 || pVal == 10 || pVal == 100 || pVal == 1000)) {
+                parsed.channels[ch].probeRatio = static_cast<std::uint16_t>(pVal);
+            }
+            scan = close + 1;
+        }
+    }
+    else {
+        for(std::size_t ch = 0; ch < kMaxWaveChannels; ++ch) {
+            parsed.channels[ch].enabled = ((parsed.channelMask >> ch) & 1U) != 0U;
+        }
+    }
+
+    parsed.valid = true;
+    out = parsed;
+    return true;
+}
+
+} // namespace freescope::pc_host

@@ -214,10 +214,26 @@ void ScopeView::openKeyboard(int tileIndex)
     lv_obj_invalidate(nav_);
 }
 
+void ScopeView::openHostIpKeyboard()
+{
+    keyboardTileIndex_ = -2;
+    keyboardBuffer_ = hostBadge_.hostIp;
+    keyboardCaps_ = false;
+    keyboardOpen_ = true;
+    lv_obj_clear_flag(keyboard_, LV_OBJ_FLAG_HIDDEN);
+    if(inputGroup_ != nullptr) lv_group_focus_obj(keyboard_);
+    lv_obj_invalidate(keyboard_);
+}
+
 void ScopeView::closeKeyboard(bool commit)
 {
     if(!keyboardOpen_) return;
-    if(commit && keyboardTileIndex_ >= 0) model_.setTileText(keyboardTileIndex_, keyboardBuffer_.view());
+    if(commit && keyboardTileIndex_ >= 0) {
+        model_.setTileText(keyboardTileIndex_, keyboardBuffer_.view());
+    }
+    else if(commit && keyboardTileIndex_ == -2 && hostActionHandler_ != nullptr) {
+        hostActionHandler_(HostUiEvent::SetHostIp, keyboardBuffer_.c_str(), hostActionContext_);
+    }
     keyboardOpen_ = false;
     keyboardTileIndex_ = -1;
     lv_obj_add_flag(keyboard_, LV_OBJ_FLAG_HIDDEN);

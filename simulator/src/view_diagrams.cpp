@@ -128,6 +128,7 @@ void ScopeView::drawDiagrams(lv_layer_t* layer)
     drawResultTable(layer);
     drawToast(layer);
     drawNotificationPopover(layer);
+    drawHostConnectionPopover(layer);
 }
 
 void ScopeView::drawToast(lv_layer_t* layer)
@@ -188,6 +189,117 @@ void ScopeView::drawNotificationPopover(lv_layer_t* layer)
                      rowY + rowHeight - 1, deepSlate(), 1);
         }
     }
+}
+
+void ScopeView::drawHostConnectionPopover(lv_layer_t* layer)
+{
+    if(!hostPanelOpen_ || !hostBadge_.visible) return;
+    constexpr int width = 460;
+    constexpr int height = 312;
+    const int x = kScreenW - width - 12;
+    const int y = kDiagramY + kTabH + 10;
+    const int x2 = x + width - 1;
+    const int y2 = y + height - 1;
+
+    fillRect(layer, x, y, x2, y2, wellSlate());
+    strokeRect(layer, x, y, x2, y2, seam(), 1);
+    fillRect(layer, x, y, x2, y + 40, deepSlate());
+    const lv_color_t dot = !hostBadge_.liveMode
+                               ? textSecondary()
+                               : (hostBadge_.connected
+                                      ? runGreen()
+                                      : (hostBadge_.warning ? hex(0xFFEB00) : stopRed()));
+    fillRect(layer, x + 14, y + 15, x + 23, y + 24, dot);
+    drawText(layer, "Host Connection", x + 32, y + 10, 260, font(FontSize::Small, true), textPrimary());
+    const int closeX = x2 - 42;
+    fillRect(layer, closeX, y + 7, x2 - 8, y + 33, slateSteel());
+    drawIcon(layer, Icon::Close, closeX + 17, y + 20, textPrimary(), 0.5);
+
+    diagramHits_.push_back({{x, y, x2, y2}, HitHostPanel, 0, 0});
+    diagramHits_.push_back({{closeX, y + 7, x2 - 8, y + 33}, HitHostPanelClose, 0, 0});
+
+    /* Row 1: Transport Mode selector (Sim / Mock / TCP / USB3) */
+    const int modeY = y + 52;
+    drawText(layer, "Mode", x + 16, modeY + 8, 60, font(FontSize::Tiny), textSecondary());
+    constexpr std::array<const char*, 4> kModes{"Sim", "Mock", "TCP", "USB3"};
+    const int modeStartX = x + 82;
+    const int modeW = 86;
+    for(int m = 0; m < 4; ++m) {
+        const int mx = modeStartX + m * (modeW + 6);
+        const bool sel = (hostBadge_.modeIndex == m);
+        fillRect(layer, mx, modeY, mx + modeW - 1, modeY + 34, sel ? slateSteel() : duskSlate());
+        strokeRect(layer, mx, modeY, mx + modeW - 1, modeY + 34, sel ? accent() : seam(), 1);
+        if(sel) fillRect(layer, mx, modeY + 32, mx + modeW - 1, modeY + 34, accent());
+        drawText(layer, kModes[static_cast<std::size_t>(m)], mx, modeY + 8, modeW,
+                 font(FontSize::Small, sel), textPrimary(), LV_TEXT_ALIGN_CENTER);
+        diagramHits_.push_back({{mx, modeY, mx + modeW - 1, modeY + 34}, HitHostMode, m, 0});
+    }
+
+    /* Row 2: Target IP & Ports (editable via on-screen keyboard + quick presets) */
+    const int ipY = y + 100;
+    drawText(layer, "Target IP", x + 16, ipY + 8, 66, font(FontSize::Tiny), textSecondary());
+    const int ipBoxX = x + 82;
+    const int ipBoxW = 196;
+    fillRect(layer, ipBoxX, ipY, ipBoxX + ipBoxW - 1, ipY + 34, inkSlate());
+    strokeRect(layer, ipBoxX, ipY, ipBoxX + ipBoxW - 1, ipY + 34, accent(), 1);
+    drawText(layer, hostBadge_.hostIp, ipBoxX + 10, ipY + 8, ipBoxW - 20, font(FontSize::Small), textPrimary());
+    diagramHits_.push_back({{ipBoxX, ipY, ipBoxX + ipBoxW - 1, ipY + 34}, HitHostIpEdit, 0, 0});
+
+    char portBuf[32]{};
+    std::snprintf(portBuf, sizeof(portBuf), ":%u / :%u",
+                  static_cast<unsigned>(hostBadge_.ctrlPort),
+                  static_cast<unsigned>(hostBadge_.dataPort));
+    drawText(layer, portBuf, ipBoxX + ipBoxW + 10, ipY + 9, 150, font(FontSize::Tiny), textSecondary());
+
+    /* Row 3: Quick IP presets */
+    const int preY = y + 144;
+    drawText(layer, "Presets", x + 16, preY + 6, 64, font(FontSize::Tiny), textSecondary());
+    constexpr std::array<const char*, 2> kPresets{"192.168.2.1", "127.0.0.1"};
+    for(int p = 0; p < 2; ++p) {
+        const int px1 = x + 82 + p * 144;
+        const int pw = 136;
+        const bool activeIp = (hostBadge_.hostIp == kPresets[static_cast<std::size_t>(p)]);
+        fillRect(layer, px1, preY, px1 + pw - 1, preY + 28, activeIp ? slateSteel() : duskSlate());
+        strokeRect(layer, px1, preY, px1 + pw - 1, preY + 28, activeIp ? accent() : seam(), 1);
+        drawText(layer, kPresets[static_cast<std::size_t>(p)], px1, preY + 5, pw,
+                 font(FontSize::Tiny, activeIp), textPrimary(), LV_TEXT_ALIGN_CENTER);
+        diagramHits_.push_back({{px1, preY, px1 + pw - 1, preY + 28}, HitHostIpPreset, p, 0});
+    }
+
+    /* Row 4: Telemetry & Recording status box */
+    const int telY = y + 184;
+    fillRect(layer, x + 14, telY, x2 - 14, telY + 60, inkSlate());
+    strokeRect(layer, x + 14, telY, x2 - 14, telY + 60, deepSlate(), 1);
+    drawText(layer, hostBadge_.idnText.empty() ? hostBadge_.detailText : hostBadge_.idnText,
+             x + 24, telY + 7, width - 48, font(FontSize::Tiny, true), textPrimary());
+    drawText(layer, hostBadge_.statsText.empty() ? hostBadge_.detailText : hostBadge_.statsText,
+             x + 24, telY + 32, width - 48, font(FontSize::Tiny), textSecondary());
+
+    /* Row 5: Action buttons (Connect/Reconnect, Fallback Sim, Record .fsw) */
+    const int actY = y + 258;
+    const int btnW = 136;
+    const int b1x = x + 16;
+    const int b2x = b1x + btnW + 10;
+    const int b3x = b2x + btnW + 10;
+
+    fillRect(layer, b1x, actY, b1x + btnW - 1, actY + 38, accent());
+    drawText(layer, hostBadge_.liveMode ? "Reconnect" : "Connect", b1x, actY + 10, btnW,
+             font(FontSize::Small, true), textPrimary(), LV_TEXT_ALIGN_CENTER);
+    diagramHits_.push_back({{b1x, actY, b1x + btnW - 1, actY + 38}, HitHostReconnect, 0, 0});
+
+    fillRect(layer, b2x, actY, b2x + btnW - 1, actY + 38, hostBadge_.liveMode ? slateSteel() : duskSlate());
+    strokeRect(layer, b2x, actY, b2x + btnW - 1, actY + 38, seam(), 1);
+    drawText(layer, "Fallback Sim", b2x, actY + 10, btnW, font(FontSize::Small),
+             hostBadge_.liveMode ? textPrimary() : textDisabled(), LV_TEXT_ALIGN_CENTER);
+    diagramHits_.push_back({{b2x, actY, b2x + btnW - 1, actY + 38}, HitHostFallbackSim, 0, 0});
+
+    const lv_color_t recBg = hostBadge_.recording ? stopRed() : (hostBadge_.canRecord ? slateSteel() : duskSlate());
+    fillRect(layer, b3x, actY, b3x + btnW - 1, actY + 38, recBg);
+    strokeRect(layer, b3x, actY, b3x + btnW - 1, actY + 38, hostBadge_.recording ? stopRed() : seam(), 1);
+    drawText(layer, hostBadge_.recording ? "Stop REC" : "Record .fsw", b3x, actY + 10, btnW,
+             font(FontSize::Small, hostBadge_.recording),
+             hostBadge_.canRecord ? textPrimary() : textDisabled(), LV_TEXT_ALIGN_CENTER);
+    diagramHits_.push_back({{b3x, actY, b3x + btnW - 1, actY + 38}, HitHostRecord, 0, 0});
 }
 
 void ScopeView::drawDiagramPane(lv_layer_t* layer, const DiagramGeometry& g, int slot)

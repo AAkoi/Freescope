@@ -132,18 +132,91 @@ bool parseLaunchOptions(int argc, char** argv, LaunchOptions& options)
                 return false;
             }
         }
+        else if(argument == "--device" && i + 1 < argc) {
+            const std::string value = argv[++i] != nullptr ? argv[i] : "";
+            if(value == "sim") options.transport.mode = pc_host::DeviceMode::Sim;
+            else if(value == "mock") options.transport.mode = pc_host::DeviceMode::Mock;
+            else if(value == "tcp") options.transport.mode = pc_host::DeviceMode::Tcp;
+            else if(value == "usb" || value == "usb3") options.transport.mode = pc_host::DeviceMode::Usb3;
+            else {
+                std::cerr << "--device expects sim, mock, tcp, or usb3.\n";
+                return false;
+            }
+        }
+        else if(argument == "--host" && i + 1 < argc) {
+            options.transport.host = argv[++i] != nullptr ? argv[i] : "";
+            if(options.transport.host.empty()) {
+                std::cerr << "--host expects an IPv4 address.\n";
+                return false;
+            }
+        }
+        else if(argument == "--ctrl-port" && i + 1 < argc) {
+            const int port = std::atoi(argv[++i]);
+            if(port <= 0 || port > 65535) {
+                std::cerr << "--ctrl-port expects 1..65535.\n";
+                return false;
+            }
+            options.transport.ctrlPort = static_cast<std::uint16_t>(port);
+        }
+        else if(argument == "--data-port" && i + 1 < argc) {
+            const int port = std::atoi(argv[++i]);
+            if(port <= 0 || port > 65535) {
+                std::cerr << "--data-port expects 1..65535.\n";
+                return false;
+            }
+            options.transport.dataPort = static_cast<std::uint16_t>(port);
+        }
+        else if(argument == "--stream-fps" && i + 1 < argc) {
+            const int fps = std::atoi(argv[++i]);
+            if(fps < 1 || fps > 1000) {
+                std::cerr << "--stream-fps expects 1..1000.\n";
+                return false;
+            }
+            options.transport.streamFps = fps;
+        }
+        else if(argument == "--stream-depth" && i + 1 < argc) {
+            const int depth = std::atoi(argv[++i]);
+            if(depth < 64 || depth > 16384) {
+                std::cerr << "--stream-depth expects 64..16384.\n";
+                return false;
+            }
+            options.transport.streamDepth = depth;
+        }
+        else if(argument == "--no-crc") {
+            options.transport.crcEnabled = false;
+        }
+        else if(argument == "--record" && i + 1 < argc) {
+            options.transport.recordPath = argv[++i] != nullptr ? argv[i] : "";
+        }
+        else if(argument == "--wait-frames" && i + 1 < argc) {
+            const int n = std::atoi(argv[++i]);
+            if(n < 0 || n > 100000) {
+                std::cerr << "--wait-frames expects 0..100000.\n";
+                return false;
+            }
+            options.waitFrames = n;
+        }
         else if(argument == "--help" || argument == "-h") {
-            std::cout << "Freescope simulator options:\n"
-                      << "  --native             fit the native 2:1 canvas to the current display\n"
-                      << "  --pixel-native       open the 2160x1080 canvas at 1:1 pixels\n"
-                      << "  --scale <0.4..1.0>  set an explicit render scale\n"
-                      << "  --menu               open the menu overlay\n"
-                      << "  --page <N>           open menu page N\n"
-                      << "  --layout <1|2>       select a Diagram Set\n"
-                      << "  --do <name:a[:b]>    apply a model action at startup\n"
-                      << "  --click <x,y>        inject a click in device pixels during capture\n"
-                      << "  --capture <file.bmp> save the canvas at the selected scale and exit\n"
-                      << "  --bench <frames>     time software-rendered frames and exit\n";
+            std::cout << "Freescope PC Host / Simulator options:\n"
+                      << "  --device <sim|mock|tcp|usb3>  select offline simulator or live transport (default: sim)\n"
+                      << "  --host <ip>                   Zynq IPv4 address for --device tcp (default: 192.168.2.1)\n"
+                      << "  --ctrl-port <port>            SCPI control TCP port (default: 5025)\n"
+                      << "  --data-port <port>            waveform stream TCP port (default: 5026)\n"
+                      << "  --stream-fps <1..1000>        requested live waveform FPS (default: 60)\n"
+                      << "  --stream-depth <64..16384>    requested points per channel (default: 1024)\n"
+                      << "  --no-crc                      disable per-frame IEEE CRC32 on live stream\n"
+                      << "  --record <file.fsw>           record raw binary wave frames directly from I/O thread\n"
+                      << "  --wait-frames <N>             wait for N live frames before --capture exits\n"
+                      << "  --native                      fit the native 2:1 canvas to the current display\n"
+                      << "  --pixel-native                open the 2160x1080 canvas at 1:1 pixels\n"
+                      << "  --scale <0.4..1.0>            set an explicit render scale\n"
+                      << "  --menu                        open the menu overlay\n"
+                      << "  --page <N>                    open menu page N\n"
+                      << "  --layout <1|2>                select a Diagram Set\n"
+                      << "  --do <name:a[:b]>             apply a model action at startup\n"
+                      << "  --click <x,y>                 inject a click in device pixels during capture\n"
+                      << "  --capture <file.bmp>          save the canvas at the selected scale and exit\n"
+                      << "  --bench <frames>              time software-rendered frames and exit\n";
             return false;
         }
         else {

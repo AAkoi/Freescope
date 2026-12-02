@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "lvgl.h"
+#include "pc_host/transport.hpp"
 
 namespace freescope {
 
@@ -23,6 +24,8 @@ struct LaunchOptions {
     std::string capturePath;
     bool menuOpen = false;
     int layoutIndex = 0;
+    int waitFrames = 0;
+    pc_host::TransportConfig transport{};
 };
 
 bool parseLaunchOptions(int argc, char** argv, LaunchOptions& options);
