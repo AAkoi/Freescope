@@ -161,7 +161,7 @@ void testDoubleBufferedChunked10Mpts(freescope::c4::DeepMemoryPool& pool)
 
     const auto mC3 = model.rawMeasurements(2u);
     CHECK(std::abs(mC3.peakToPeakVolts - 1.10) < 0.02);
-    CHECK(std::abs(mC3.frequencyHz - 2.5) < 0.05);
+    CHECK(std::abs(mC3.frequencyHz - 2.4) < 0.05);
 
     std::uint8_t buf[freescope::kSettingsBufferCapacity]{};
     const std::size_t savedBytes = model.saveSettings(buf, sizeof(buf));

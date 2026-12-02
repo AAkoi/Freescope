@@ -2418,6 +2418,20 @@ void ScopeModel::showInfoToast(std::string_view text)
     markRevisionChanged();
 }
 
+void ScopeModel::tickToast(double deltaSeconds)
+{
+    if(!toastState_.visible || !std::isfinite(deltaSeconds) || deltaSeconds <= 0.0) {
+        return;
+    }
+    toastState_.remainingSeconds -= deltaSeconds;
+    if(toastState_.remainingSeconds <= 0.0) {
+        toastState_.remainingSeconds = 0.0;
+        toastState_.visible = false;
+        toastState_.text.clear();
+        markRevisionChanged();
+    }
+}
+
 void ScopeModel::stepChannelScale(int steps)
 {
     if(steps == 0) return;

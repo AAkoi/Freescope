@@ -48,6 +48,7 @@ struct DeepTriggerConfig {
     double upperVolts = 0.25;
     std::size_t source = 0u;
     CaptureMode captureMode = CaptureMode::Auto;
+    bool injectDemoGlitch = true;
 };
 
 struct alignas(64) DeepMemoryStorage {

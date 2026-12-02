@@ -260,6 +260,7 @@ public:
     ValueUnitKind tileUnitKind(int index) const;
     bool setTileNumericValue(int index, double siValue);
     void showInfoToast(std::string_view text);
+    void tickToast(double deltaSeconds);
     void stepChannelScale(int steps);
     void stepTimebasePublic(int steps);
     void setDisplayIntensity(bool grid, int percentage);

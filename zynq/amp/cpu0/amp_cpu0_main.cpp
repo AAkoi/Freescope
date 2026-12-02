@@ -104,6 +104,7 @@ DeepTriggerConfig buildDeepTriggerConfig(const ScopeModel& m)
     cfg.upperVolts = m.triggerUpperLevelVolts();
     cfg.source = m.triggerSource();
     cfg.captureMode = m.captureMode();
+    cfg.injectDemoGlitch = false; /* Keep live C3 waveform clean without synthetic vertical spike. */
     return cfg;
 }
 
@@ -1870,6 +1871,7 @@ void scopeUiTask(void*)
         endAllocationTracking();
         const std::uint64_t end = freescope_timer_cycles();
         const std::uint32_t elapsed = static_cast<std::uint32_t>((end - start) * 1000000u / freescope_timer_hz());
+        model.tickToast(static_cast<double>(elapsed) * 1.0e-6);
         frame_durations[frame_duration_count++ % 128u] = elapsed;
         ipc->ui_last_frame_us = elapsed;
         ++ipc->ui_frames_rendered;

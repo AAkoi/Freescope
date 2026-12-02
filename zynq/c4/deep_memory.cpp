@@ -333,11 +333,11 @@ bool DeepMemoryPool::beginChunkedCapture(std::size_t sampleCount, double seconds
     constexpr double kActualSinePeakV = static_cast<double>(kActualSinePeakQ8) * kQ8ToVolts;
     constexpr double kActualGlitchV = static_cast<double>(kActualGlitchQ8) * kQ8ToVolts;
     constexpr double kBaseRates[kDeepChannels] = {0.50e6, 0.80e6, 1.25e6, 2.00e6};
-    constexpr double kSlowCycles[kDeepChannels] = {5.0, 8.0, 12.5, 20.0};
+    constexpr double kSlowCycles[kDeepChannels] = {5.0, 8.0, 12.0, 20.0};
     constexpr double kPhaseInit[kDeepChannels] = {0.0, 0.13, 0.26, 0.39};
 
     const std::size_t trigCh = trigger.source < kDeepChannels ? trigger.source : 0u;
-    const bool hasC3Glitch = (sampleCount >= 65536u);
+    const bool hasC3Glitch = trigger.injectDemoGlitch && (sampleCount >= 65536u);
     const double sigMinV = -kActualSinePeakV;
     const double sigMaxV = (trigCh == 2u && hasC3Glitch) ? kActualGlitchV : kActualSinePeakV;
 
