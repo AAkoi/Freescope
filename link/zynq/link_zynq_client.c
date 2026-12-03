@@ -88,9 +88,8 @@ static int transact(FsLinkZynqClient* cli, uint16_t cmd,
             if (sync_rc != FSLINK_OK) {
                 return FSLINK_ERR_SESSION;
             }
-            cli->peer_session_id = rx_hdr.session_id;
-            cli->needs_resync = 0u;
-            ++cli->resync_count;
+            /* peer_session_id and needs_resync were updated by fslink_client_resync_all() from the fresh
+             * SYNC_SNAPSHOT reply; never overwrite them with the older rx_hdr.session_id. */
             /* If STM32 rejected this command due to stale session, re-issue once under synced session! */
             if (cmd == FSLINK_CMD_SET_FRONTEND && (rx_hdr.flags & FSLINK_FLAG_ERROR) != 0u) {
                 tx_hdr.session_id = cli->peer_session_id;
@@ -98,10 +97,13 @@ static int transact(FsLinkZynqClient* cli, uint16_t cmd,
                 tx_hdr.seq = seq;
                 continue;
             }
-        } else if (cli->peer_session_id == 0u) {
+        } else if (cli->peer_session_id == 0u && cmd != FSLINK_CMD_SYNC_SNAPSHOT) {
             cli->peer_session_id = rx_hdr.session_id;
         } else if (cmd == FSLINK_CMD_SYNC_SNAPSHOT) {
-            cli->peer_session_id = rx_hdr.session_id;
+            if ((rx_hdr.flags & FSLINK_FLAG_ERROR) == 0u &&
+                rx_hdr.payload_len >= 4u && rx_hdr.payload_len <= out_cap) {
+                cli->peer_session_id = rx_hdr.session_id;
+            }
         }
         if (out_rx_hdr != NULL) *out_rx_hdr = rx_hdr;
         if (out_rx_payload != NULL && rx_pl != NULL && rx_hdr.payload_len <= out_cap) {
@@ -140,6 +142,8 @@ int fslink_client_resync_all(FsLinkZynqClient* cli)
     uint8_t ch;
     int rc;
     if (cli == NULL) return FSLINK_ERR_INVAL;
+    memset(resp, 0, sizeof(resp));
+    memset(&rx_hdr, 0, sizeof(rx_hdr));
     for (ch = 0u; ch < 4u; ++ch) {
         pl[ch * 3u + 0u] = cli->fe[ch].desired.term_50ohm;
         pl[ch * 3u + 1u] = cli->fe[ch].desired.atten_10x;
@@ -148,18 +152,39 @@ int fslink_client_resync_all(FsLinkZynqClient* cli)
         cli->fe[ch].has_in_flight = 1u;
     }
     rc = transact(cli, FSLINK_CMD_SYNC_SNAPSHOT, pl, sizeof(pl), &rx_hdr, resp, sizeof(resp));
-    if (rc == FSLINK_OK && rx_hdr.payload_len >= 4u) {
-        for (ch = 0u; ch < 4u; ++ch) {
-            cli->fe[ch].status = resp[ch];
-            if (resp[ch] == 1u) {
-                cli->fe[ch].applied = cli->fe[ch].in_flight;
-                cli->fe[ch].has_in_flight = 0u;
-            } else if (resp[ch] == 2u) {
+    if (rc != FSLINK_OK || (rx_hdr.flags & FSLINK_FLAG_ERROR) != 0u ||
+        rx_hdr.payload_len < 4u || rx_hdr.payload_len > sizeof(resp)) {
+        cli->needs_resync = 1u;
+        if (rc == FSLINK_OK && rx_hdr.payload_len >= 4u && rx_hdr.payload_len <= sizeof(resp)) {
+            for (ch = 0u; ch < 4u; ++ch) {
+                cli->fe[ch].status = resp[ch];
+                if (resp[ch] == 1u) {
+                    cli->fe[ch].applied = cli->fe[ch].in_flight;
+                    cli->fe[ch].has_in_flight = 0u;
+                } else if (resp[ch] != 0u) {
+                    cli->fe[ch].has_in_flight = 0u;
+                }
+            }
+        } else {
+            for (ch = 0u; ch < 4u; ++ch) {
+                cli->fe[ch].status = 2u;
                 cli->fe[ch].has_in_flight = 0u;
             }
         }
+        return (rc != FSLINK_OK) ? rc : FSLINK_ERR_IO;
     }
-    return rc;
+    cli->needs_resync = 0u;
+    ++cli->resync_count;
+    for (ch = 0u; ch < 4u; ++ch) {
+        cli->fe[ch].status = resp[ch];
+        if (resp[ch] == 1u) {
+            cli->fe[ch].applied = cli->fe[ch].in_flight;
+            cli->fe[ch].has_in_flight = 0u;
+        } else if (resp[ch] == 2u) {
+            cli->fe[ch].has_in_flight = 0u;
+        }
+    }
+    return FSLINK_OK;
 }
 
 int fslink_client_set_frontend(FsLinkZynqClient* cli, uint8_t ch,
@@ -278,6 +303,14 @@ int fslink_client_handle_event(FsLinkZynqClient* cli,
     rc = fslink_decode(frame, len, &hdr, &pl);
     if (rc != FSLINK_OK) return rc;
     if (hdr.channel != FSLINK_CH_EVENT || pl == NULL) return FSLINK_ERR_INVAL;
+    if (hdr.session_id != 0u) {
+        if (cli->peer_session_id == 0u) {
+            cli->peer_session_id = hdr.session_id;
+        } else if (cli->peer_session_id != hdr.session_id) {
+            /* Keep old peer_session_id until SYNC_SNAPSHOT succeeds; mark needs_resync immediately. */
+            cli->needs_resync = 1u;
+        }
+    }
 
     if (hdr.cmd == FSLINK_CMD_FRONTEND_STATUS && hdr.payload_len >= 5u) {
         uint8_t ch = pl[0];

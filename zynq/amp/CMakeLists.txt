@@ -35,8 +35,18 @@ set(AMP_HOST_CORE
     "${FREESCOPE_ROOT}/simulator/src/core_storage.cpp"
     "${FREESCOPE_ROOT}/simulator/src/core_bus.cpp"
     ${AMP_PROTOCOL_SOURCES})
-target_sources(amp_ipc_tests PRIVATE tests/amp_bus_tests.cpp cpu0/bus_scpi.cpp cpu0/ui_json.cpp ${AMP_HOST_CORE})
-target_include_directories(amp_ipc_tests PRIVATE cpu0 "${FREESCOPE_ROOT}/simulator/src" "${FREESCOPE_ROOT}/dsp/src")
+target_sources(amp_ipc_tests PRIVATE
+    tests/amp_bus_tests.cpp tests/amp_link_tests.cpp
+    cpu0/bus_scpi.cpp cpu0/stm32_link_bridge.cpp cpu0/ui_json.cpp
+    "${FREESCOPE_ROOT}/link/src/link_proto.c"
+    "${FREESCOPE_ROOT}/link/zynq/link_zynq_client.c"
+    "${FREESCOPE_ROOT}/link/sim/link_transports.c"
+    "${FREESCOPE_ROOT}/stm32/src/stm32_core.c"
+    ${AMP_HOST_CORE})
+target_include_directories(amp_ipc_tests PRIVATE cpu0
+    "${FREESCOPE_ROOT}/simulator/src" "${FREESCOPE_ROOT}/dsp/src"
+    "${FREESCOPE_ROOT}/link/src" "${FREESCOPE_ROOT}/link/zynq"
+    "${FREESCOPE_ROOT}/link/sim" "${FREESCOPE_ROOT}/stm32/src")
 
 add_executable(deep_memory_tests
     tests/deep_memory_tests.cpp
@@ -89,7 +99,9 @@ if(AMP_BUILD_ARM)
     file(GLOB AMP_DSP_SOURCES CONFIGURE_DEPENDS "${FREESCOPE_ROOT}/dsp/src/*.cpp")
 
     set(AMP_CPU0_SOURCES
-        cpu0/amp_cpu0_main.cpp cpu0/ui_json.cpp cpu0/bus_scpi.cpp amp_ipc.c
+        cpu0/amp_cpu0_main.cpp cpu0/ui_json.cpp cpu0/bus_scpi.cpp cpu0/stm32_link_bridge.cpp amp_ipc.c
+        "${FREESCOPE_ROOT}/link/src/link_proto.c"
+        "${FREESCOPE_ROOT}/link/zynq/link_zynq_client.c"
         "${FREESCOPE_ROOT}/zynq/c4/capture_pipeline.cpp"
         "${FREESCOPE_ROOT}/zynq/c4/deep_memory.cpp"
         "${FREESCOPE_ROOT}/zynq/c4/c4_port.cpp"
@@ -115,7 +127,8 @@ if(AMP_BUILD_ARM)
     target_include_directories(amp_cpu0_ui.elf BEFORE PRIVATE "${FREESCOPE_ROOT}/zynq/c4")
     target_include_directories(amp_cpu0_ui.elf PRIVATE . "${FREESCOPE_ROOT}/zynq/bsp"
         "${FREESCOPE_ROOT}/zynq/freertos_port" "${FREESCOPE_ROOT}/simulator/src"
-        "${FREESCOPE_ROOT}/dsp/src" "${FREERTOS_SOURCE_DIR}/include"
+        "${FREESCOPE_ROOT}/dsp/src" "${FREESCOPE_ROOT}/link/src" "${FREESCOPE_ROOT}/link/zynq"
+        "${FREERTOS_SOURCE_DIR}/include"
         "${FREERTOS_SOURCE_DIR}/portable/GCC/ARM_CA9" "${XILINX_STANDALONE_SOURCE_DIR}/common"
         "${XILINX_STANDALONE_SOURCE_DIR}/arm/cortexa9")
     target_compile_definitions(amp_cpu0_ui.elf PRIVATE FREESCOPE_CACHE_MODE=2 FREESCOPE_AMP_IPC_SECTION=0x0F0u

@@ -93,7 +93,7 @@ static int is_amp_scope_command(const char *line)
            strncmp(line, "TIM:", 4u) == 0 || strncmp(line, "TRIG:", 5u) == 0 ||
            strncmp(line, "UI:", 3u) == 0 || strncmp(line, "WAVES:", 6u) == 0 ||
            strncmp(line, "DISP:", 5u) == 0 || strncmp(line, "SPEC:", 5u) == 0 ||
-           strncmp(line, "BUS:", 4u) == 0;
+           strncmp(line, "BUS:", 4u) == 0 || strncmp(line, "LINK:", 5u) == 0;
 }
 
 static size_t append_amp_text(char *out, size_t cap, size_t pos, const char *text)
@@ -189,6 +189,14 @@ size_t freescope_scope_server_handle_command(const char *line, char *out, size_t
         return length;
     }
     if (is_amp_scope_command(line)) {
+        if (strlen(line) >= FREESCOPE_AMP_COMMAND_BYTES) {
+            const char too_long[] = "ERR command too long\n";
+            size_t n = sizeof(too_long) - 1u;
+            if (n >= out_cap) n = out_cap == 0u ? 0u : out_cap - 1u;
+            if (n != 0u) memcpy(out, too_long, n);
+            if (out_cap != 0u) out[n] = '\0';
+            return n;
+        }
         uint32_t seq = ++g_amp_command_seq;
         if (!freescope_amp_command_push(g_amp_ipc, seq, line)) {
             const char busy[] = "ERR command queue full\n";

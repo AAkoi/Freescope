@@ -8,6 +8,7 @@
 #include "rgb565_waveform.hpp"
 #include "scope_model.hpp"
 #include "scope_view.hpp"
+#include "stm32_link_bridge.hpp"
 #include "ui_json.hpp"
 #include "ui_theme.hpp"
 
@@ -48,6 +49,7 @@ auto* const ocm_status = reinterpret_cast<volatile FreescopeAmpStatus*>(kTelemet
 auto* const framebuffer = reinterpret_cast<std::uint16_t*>(kFramebufferAddress);
 auto* const background = reinterpret_cast<std::uint16_t*>(kBackgroundAddress);
 ScopeModel model;
+freescope::amp::Stm32LinkBridge stm32_link;
 ScopeView* view;
 Rgb565WaveformRenderer renderer;
 std::uint32_t capture_index;
@@ -740,6 +742,12 @@ bool applyCommand(const char* command, char* response, std::size_t capacity)
 {
     if (std::strncmp(command, "BUS:", 4u) == 0) {
         return freescope::amp::applyBusCommand(model, command, response, capacity);
+    }
+    if (std::strncmp(command, "LINK:", 5u) == 0 ||
+        std::strncmp(command, "UI:KNOB ", 8u) == 0 ||
+        std::strncmp(command, "UI:KEY ", 7u) == 0 ||
+        std::strncmp(command, "UI:TOUCH ", 9u) == 0) {
+        return stm32_link.handleCommand(model, command, response, capacity);
     }
     unsigned channel = 0u;
     double value = 0.0;
@@ -1813,6 +1821,17 @@ void encodeFramebuffer()
 
 void scopeUiTask(void*)
 {
+    stm32_link.init(nullptr); /* Safe volatile stub until STM32 physical SPI/I2C pins are finalized */
+    stm32_link.setSingleShotHook(
+        [](bool armed, void*) {
+            single_shot_armed = armed;
+            if (armed) {
+                single_armed_rev = deepMemoryPool().revision();
+                deep_config_dirty = true;
+            }
+        },
+        nullptr);
+    (void)stm32_link.syncFrontend(model);
     ipc->cpu0_ready = FREESCOPE_AMP_CPU0_READY;
     ocm_status->active_sctlr = readSctlr();
     ocm_status->active_actlr = readActlr();
@@ -1853,6 +1872,8 @@ void scopeUiTask(void*)
             last_published_rev = model.revision();
             freescope_amp_set_response(ipc, command.seq, response);
         }
+        (void)stm32_link.pollEvents(model);
+        (void)stm32_link.syncFrontend(model);
         const std::uint64_t start = freescope_timer_cycles();
         const bool newlyCommitted = stepAcquisition(start);
         updateRollOffset(static_cast<std::uint32_t>(start * 1000000u / freescope_timer_hz()));
@@ -2025,6 +2046,20 @@ extern "C" int main(void)
     lv_group_t* group = lv_group_create();
     if (group == nullptr) for (;;) __asm__ volatile("wfi");
     lv_group_set_default(group);
+    lv_indev_t* touch_indev = lv_indev_create();
+    if (touch_indev != nullptr) {
+        lv_indev_set_type(touch_indev, LV_INDEV_TYPE_POINTER);
+        lv_indev_set_read_cb(touch_indev, [](lv_indev_t*, lv_indev_data_t* data) {
+            freescope::amp::Stm32TouchSnapshot t{};
+            if (!stm32_link.popTouch(t)) {
+                t = stm32_link.touch();
+            }
+            data->point.x = static_cast<std::int32_t>(t.x);
+            data->point.y = static_cast<std::int32_t>(t.y);
+            data->state = t.pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+            data->continue_reading = stm32_link.touchPendingCount() > 0u;
+        });
+    }
     model.dispatch(UiAction::ToggleChannel, 3);
     model.dispatch(UiAction::SelectChannel, 0);
     for (std::size_t ch = 0u; ch < 4u; ++ch) (void)model.setChannelVoltsPerDivision(ch, 0.2);

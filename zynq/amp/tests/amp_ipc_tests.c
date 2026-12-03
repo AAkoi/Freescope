@@ -112,6 +112,7 @@ static void test_http_and_websocket_validation(void)
 }
 
 extern int test_amp_bus(void);
+extern int test_amp_link(void);
 
 int main(void)
 {
@@ -119,6 +120,7 @@ int main(void)
     test_response_and_wave_handoff();
     test_http_and_websocket_validation();
     failures += test_amp_bus();
+    failures += test_amp_link();
     if (failures != 0) {
         fprintf(stderr, "%d AMP IPC test(s) failed\n", failures);
         return 1;

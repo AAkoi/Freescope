@@ -14,3 +14,7 @@
 - **主机编译**：MinGW64 GCC `-std=c11 -O2 -Wall -Wextra -Wpedantic -Werror` 零警告通过；
 - **ARM Cortex-A9 交叉编译**：Vitis `arm-none-eabi-gcc -mcpu=cortex-a9 -mfpu=vfpv3 -mfloat-abi=hard -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror` 零警告通过；
 - **1,000,000 帧端到端线序故障注入测试**：覆盖丢包、发送错、噪声+伪 `"FSLK"` 前导、截断帧、CRC 翻转、STM32 复位重同步与 800,000 帧字节流滑窗恢复，0 崩溃、状态 100% 收敛。
+- **波次 2 Zynq AMP 接入（持 `CORE.lock`）**：
+  - 新增 `zynq/amp/cpu0/stm32_link_bridge.{hpp,cpp}`（零动态分配、`-fno-exceptions -fno-rtti`），默认运行于安全空桩模式（零硬件寄存器编造、零阻塞重试，待物理 SPI/I²C 引脚定稿后注入真实 `FsLinkTransport`）；
+  - 接入 `zynq/amp/cpu0/amp_cpu0_main.cpp` 主循环（每帧有界排空最多 4 条事件 + 4 通道前端脏检查同步）、`applyCommand()` 与 `zynq/net/scope_server.c`（透传 `LINK:STAT?` / `LINK:PING` / `LINK:RESYNC` 与 `UI:KEY` / `UI:TOUCH`）；
+  - 新增 `zynq/amp/tests/amp_link_tests.cpp` 挂入 `amp_ipc_tests`：覆盖空桩安全、SPI+IRQ 端到端异步三态前端确认、按键/旋钮/触摸直驱 `ScopeModel`、STM32 异常复位自动全量重同步以及 I²C 双总线可移植性。
