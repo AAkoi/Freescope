@@ -798,6 +798,54 @@ void testBusDecodeAndSearch()
     assert(gAllocationCount == allocations);
 }
 
+void testLiveBusDataRevision()
+{
+    using namespace freescope::dsp;
+    for(const auto protocol : {ProtocolKind::Uart, ProtocolKind::I2c, ProtocolKind::Spi,
+                               ProtocolKind::Can, ProtocolKind::Lin}) {
+        ScopeModel model;
+        model.setBusProtocol(protocol);
+        auto config = model.busConfig();
+        config.enabled = true;
+        config.demo = true;
+        assert(model.configureBus(config));
+        assert(model.setTimebaseSecondsPerDivision(1e-3));
+        auto capture = model.busDemoCapture();
+        config.demo = false;
+        assert(model.configureBus(config));
+        const auto revision = model.revision();
+        const auto initialBusRevision = model.busDataRevision();
+        const auto tickCapture = [&] {
+            ++capture.revision;
+            assert(model.ingestExternalCapture(capture));
+            model.tickBus();
+            assert(model.revision() == revision);
+        };
+
+        const auto allocations = gAllocationCount;
+        gCountAllocations = true;
+        tickCapture();
+        assert(model.busEventCount() != 0u);
+        assert(model.busDataRevision() == initialBusRevision + 1u);
+        for(unsigned frame = 0; frame < 4u; ++frame) {
+            tickCapture();
+            assert(model.busDataRevision() == initialBusRevision + 1u);
+        }
+        gCountAllocations = false;
+        assert(gAllocationCount == allocations);
+
+        model.setBusEventPage(model.busEventPageCount() - 1u);
+        const auto pageRevision = model.revision();
+        model.clearExternalCapture();
+        model.tickBus();
+        assert(model.busEventCount() == 0u && model.busEventPage() == 0u);
+        assert(model.revision() == pageRevision);
+        assert(model.busDataRevision() == initialBusRevision + 2u);
+        model.tickBus();
+        assert(model.busDataRevision() == initialBusRevision + 2u);
+    }
+}
+
 void testMalformedBusCapture()
 {
     ScopeModel model;
@@ -1847,6 +1895,7 @@ int main()
     testCursorAutosetMathAndZoom();
     testSettingsSerializationAndCsv();
     testBusDecodeAndSearch();
+    testLiveBusDataRevision();
     testMalformedBusCapture();
     testBusSettingsVersion();
     testClockedBusSearchAcrossChunks();

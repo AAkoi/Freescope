@@ -73,7 +73,8 @@ struct DiagramGeometry {
 
 class ScopeView {
 public:
-    ScopeView(ScopeModel& model, lv_group_t* inputGroup);
+    ScopeView(ScopeModel& model, lv_group_t* inputGroup,
+              std::uint32_t (*busClockMs)() = nullptr);
     void build();
     void refresh();
     void setMenuVisible(bool visible);
@@ -160,6 +161,7 @@ private:
 
     ScopeModel& model_;
     lv_group_t* inputGroup_;
+    std::uint32_t (*busClockMs_)();
     lv_obj_t* toolbar_ = nullptr;
     lv_obj_t* status_ = nullptr;
     lv_obj_t* diagram_ = nullptr;
@@ -194,7 +196,9 @@ private:
     int sliderDrag_ = -1;
 
     std::uint64_t revision_ = 0;
+    std::uint64_t busDataRevision_ = 0;
     std::uint64_t waveformRevision_ = 0;
+    std::uint32_t busDataTick_ = 0;
     std::uint32_t clockTick_ = 0;
     std::array<int, 4> pressed_{{-1, -1, -1, -1}};
     bool wasDragging_ = false;

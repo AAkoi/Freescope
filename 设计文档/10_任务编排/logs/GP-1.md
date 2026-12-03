@@ -27,3 +27,19 @@ The top-level regression script's existing DSP entry point includes the new test
     - Medium: `simulator/src/core_bus.cpp` `decodeBus()` / `recordTime()` / `indexAt()` lacked null-sample and positive finite `sampleRateHz`/`voltsPerCode` guards. Fixed and covered in `model_tests.cpp`.
     - Low: `zynq/amp/cpu0/bus_scpi.cpp` `BUS:EVENTS?` newline reserve on tight buffers and `span > 0.0` guards in `view_traces.cpp` / `ui_json.cpp`. Fixed and covered in `amp_bus_tests.cpp`.
   - **R2 Verdict**: **PASS (`0 Blocker / 0 High / 0 Medium / 0 Low`)** — independently re-verified `tools/verify_all.ps1` **10/10 PASS in 71.58 s** (Core/DSP purity 0 violations, 38/38 protocol golden, 163/163 IEEE/spectrum golden, `model_tests`, `render_tests`, `pc_host_tests`, `net_proto_tests`, `amp_ipc_tests`, ARM Cortex-A9 `-Werror` AMP build, 0 external CDN URLs). Merged to `main`.
+
+## GP-1C — Live Zynq-7020 Bus Decode Performance Verification (2026-12-03)
+
+- Initial live silicon measurement caught a `90 -> 15 FPS` drop caused by `refreshBusEvents()` calling `markRevisionChanged()` every frame (forcing full `2160x1080` LVGL repaints and 4.67 MB DDR background recaptures).
+- Fixed by separating `busDataRevision()` from structural `revision()`, throttling steady-state CPU0 live decode/strip invalidation/UI JSON publish to `10 Hz` (while active 10 Mpts search still advances every tick), reserving the bus ribbon clip area while enabled, and splitting `restorePrevious()` around the ribbon.
+- Re-verified `tools/verify_all.ps1` **10/10 PASS in 85.33 s** (including ARM `-Werror` AMP build and new `model_tests`/`render_tests` steady-state checks).
+- **Live Zynq-7020 Silicon Results (volatile PS RAM, `BOOT_MODE & 0xF == 0`)**:
+  - Baseline (`BUS:STATE OFF`): **`91 FPS`**, `steady_heap_allocs = 0`, `hw_errors = 0`
+  - `UART`: **`109 FPS`** (`1.198x` baseline), `0 allocs`, `0 hw_err`
+  - `I2C`: **`109 FPS`** (`1.198x` baseline), `0 allocs`, `0 hw_err`
+  - `SPI`: **`107 FPS`** (`1.176x` baseline), `0 allocs`, `0 hw_err`
+  - `CAN`: **`109 FPS`** (`1.198x` baseline), `0 allocs`, `0 hw_err`
+  - `LIN`: **`108 FPS`** (`1.187x` baseline), `0 allocs`, `0 hw_err`
+  - After `BUS:STATE OFF`: **`91 FPS`**, `0 allocs`, `0 hw_err`
+  - Verified clean dual-core teardown: `PASS` (`cpu0_parked=1, cpu1_parked=1, L2=0, TXGO=0, cpu1_state=3, cpu1_error_code=0`).
+- Independent Cross-Audit Verdict: **PASS (`0 Blocker / 0 High / 0 Medium / 0 Low`)**. Merged to `main`.

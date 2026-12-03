@@ -10,6 +10,7 @@ std::uint64_t freescope_timer_cycles() { return 0; }
 std::uint32_t freescope_timer_hz() { return 1; }
 }
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
@@ -29,7 +30,14 @@ void testBusOverlay()
     auto* display = lv_display_create(width, height);
     lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
     lv_display_set_buffers(display, pixels.data(), nullptr, sizeof(pixels), LV_DISPLAY_RENDER_MODE_DIRECT);
-    lv_display_set_flush_cb(display, [](lv_display_t* d, const lv_area_t*, std::uint8_t*) {
+    struct Flushes {
+        std::array<lv_area_t, 4> areas{};
+        std::size_t count = 0;
+    } flushes;
+    lv_display_set_user_data(display, &flushes);
+    lv_display_set_flush_cb(display, [](lv_display_t* d, const lv_area_t* area, std::uint8_t*) {
+        auto& log = *static_cast<Flushes*>(lv_display_get_user_data(d));
+        if(log.count < log.areas.size()) log.areas[log.count++] = *area;
         lv_display_flush_ready(d);
     });
     ScopeModel model;
@@ -96,6 +104,59 @@ void testBusOverlay()
     tap(table.x2 - 122, table.y1 + 12);
     assert(model.busEventPage() == 0u);
 
+    auto capture = model.busDemoCapture();
+    config.demo = false;
+    assert(model.configureBus(config));
+    assert(model.setChannelVoltsPerDivision(0, 0.1));
+    assert(model.ingestExternalCapture(capture));
+    view.refresh();
+    lv_refr_now(display);
+    assert(model.busEventCount() == 0u);
+    const auto emptyRibbon = view.busRibbonArea(view.diagramGeometry());
+    assert(emptyRibbon.x1 == ribbon.x1 && emptyRibbon.x2 == ribbon.x2 &&
+           emptyRibbon.y1 == ribbon.y1 && emptyRibbon.y2 == ribbon.y2);
+    assert(renderer.render(model, view, pixels.data(), background.data(), true).copiedBackground);
+
+    const auto liveRevision = model.revision();
+    const auto liveBusRevision = model.busDataRevision();
+    model.tickBus();
+    assert(model.busEventCount() == 6u);
+    assert(model.revision() == liveRevision);
+    assert(model.busDataRevision() == liveBusRevision + 1u);
+    lv_tick_inc(100U);
+    view.refresh();
+    flushes.count = 0;
+    lv_refr_now(display);
+    assert(flushes.count == 2u);
+    for(const auto& area : {table, ribbon}) {
+        assert(std::any_of(flushes.areas.begin(), flushes.areas.begin() + flushes.count, [&](const lv_area_t& actual) {
+            return actual.x1 == area.x1 && actual.x2 == area.x2 &&
+                   actual.y1 == area.y1 && actual.y2 == area.y2;
+        }));
+    }
+    const auto ribbonPixels = countColor(ribbon, 0xafa6ff);
+    assert(ribbonPixels != 0u);
+    const auto liveStats = renderer.render(model, view, pixels.data(), background.data(), false);
+    assert(!liveStats.copiedBackground && liveStats.drawnPixels != 0u);
+    assert(countColor(ribbon, 0xafa6ff) == ribbonPixels);
+    renderer.render(model, view, pixels.data(), background.data(), false);
+    assert(countColor(ribbon, 0xafa6ff) == ribbonPixels);
+
+    model.clearExternalCapture();
+    model.tickBus();
+    assert(model.revision() == liveRevision);
+    assert(model.busDataRevision() == liveBusRevision + 2u);
+    view.refresh();
+    lv_refr_now(display);
+    assert(countColor(ribbon, 0xafa6ff) == ribbonPixels);
+    lv_tick_inc(100U);
+    view.refresh();
+    lv_refr_now(display);
+    assert(countColor(ribbon, 0xafa6ff) == 0u);
+    assert(!renderer.render(model, view, pixels.data(), background.data(), false).copiedBackground);
+
+    config.demo = true;
+    assert(model.configureBus(config));
     view.setDiagramSetIndex(1);
     model.setHorizontalPositionDivisions(4.0);
     model.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::AddSpectrum));

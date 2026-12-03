@@ -22,20 +22,21 @@ lv_point_t currentPointer(lv_event_t* event)
 
 } // namespace
 
-ScopeView::ScopeView(ScopeModel& model, lv_group_t* inputGroup)
-    : model_(model), inputGroup_(inputGroup)
+ScopeView::ScopeView(ScopeModel& model, lv_group_t* inputGroup, std::uint32_t (*busClockMs)())
+    : model_(model), inputGroup_(inputGroup), busClockMs_(busClockMs)
 {
 }
 
 lv_area_t ScopeView::busTableArea() const
 {
-    const int bottom = kSignalBarY - 1 - (model_.resultTable().visible ? kResultTableH : 0);
+    const int bottom = kSignalBarY - 1 - (model_.resultTableVisible() ? kResultTableH : 0);
     return {0, bottom - kBusTableH + 1, kScreenW - 1, bottom};
 }
 
 lv_area_t ScopeView::busRibbonArea(const DiagramGeometry& geometry) const
 {
-    if(model_.busConfig().enabled && model_.busEventCount() != 0u) {
+    // Keep waveform clipping stable as decoded events appear and disappear.
+    if(model_.busConfig().enabled) {
         const auto bit = 1u << model_.busConfig().sources[0];
         for(int pane = 0; pane < geometry.count; ++pane) {
             const auto slot = static_cast<std::size_t>(pane);
@@ -164,9 +165,12 @@ bool ScopeView::syncMenuVisibility()
 void ScopeView::refresh()
 {
     const auto revision = model_.revision();
+    const auto busDataRevision = model_.busDataRevision();
     const auto waveform = model_.waveformRevision();
     const auto statusHeaderRevision = model_.statusHeaderRevision();
     const bool stateChanged = revision != revision_;
+    const bool busDataChanged = busDataRevision != busDataRevision_ && model_.busConfig().enabled;
+    const bool waveformChanged = waveform != waveformRevision_;
     const bool statusChanged = statusHeaderRevision != statusHeaderRevision_;
     const bool dragging = drag_ != DragNone;
     const auto now = lv_tick_get();
@@ -181,17 +185,33 @@ void ScopeView::refresh()
         const auto clock = ui::pixelArea(kStatusX + 930, 0, kStatusX + 1059, kToolbarH - 1);
         lv_obj_invalidate_area(status_, &clock);
     }
-    if(stateChanged || (!directWaveformMode_ && waveform != waveformRevision_) ||
+    if(stateChanged || (!directWaveformMode_ && (waveformChanged || busDataChanged)) ||
        hostBadge_.revision != hostBadgeRevision_ || dragging || wasDragging_) {
         lv_obj_invalidate(diagram_);
         hostBadgeRevision_ = hostBadge_.revision;
+        busDataRevision_ = busDataRevision;
     }
-    else if(directWaveformMode_ && waveform != waveformRevision_ && model_.resultTable().visible &&
-            clockChanged) {
-        const auto strip = ui::pixelArea(0, kDiagramY + kDiagramH - kResultTableH, kScreenW - 1, kSignalBarY - 1);
-        lv_obj_invalidate_area(diagram_, &strip);
+    else if(directWaveformMode_) {
+        const auto busNow = busDataChanged && busClockMs_ ? busClockMs_() : now;
+        if(busDataChanged && busNow - busDataTick_ >= 100U) {
+            const auto area = busTableArea();
+            const auto table = ui::pixelArea(area.x1, area.y1, area.x2, area.y2);
+            lv_obj_invalidate_area(diagram_, &table);
+            const auto ribbon = busRibbonArea(computeGeometry());
+            if(ribbon.x1 <= ribbon.x2) {
+                const auto strip = ui::pixelArea(ribbon.x1, ribbon.y1, ribbon.x2, ribbon.y2);
+                lv_obj_invalidate_area(diagram_, &strip);
+            }
+            busDataTick_ = busNow;
+            busDataRevision_ = busDataRevision;
+        }
+        if(waveformChanged && clockChanged && model_.resultTableVisible()) {
+            const auto strip = ui::pixelArea(0, kDiagramY + kDiagramH - kResultTableH,
+                                             kScreenW - 1, kSignalBarY - 1);
+            lv_obj_invalidate_area(diagram_, &strip);
+        }
     }
-    if(waveform != waveformRevision_ && model_.menuOpen() && model_.page() == MenuPage::Measurement) {
+    if(waveformChanged && model_.menuOpen() && model_.page() == MenuPage::Measurement) {
         lv_obj_invalidate(dialog_);
     }
     if(stateChanged && keyboardOpen_) lv_obj_invalidate(keyboard_);

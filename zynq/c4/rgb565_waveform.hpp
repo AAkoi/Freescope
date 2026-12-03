@@ -41,7 +41,7 @@ private:
                            const lv_area_t* global_clips, int global_clip_count,
                            WaveformRenderStats& stats);
     void restorePrevious(std::uint16_t* framebuffer, const std::uint16_t* background,
-                         WaveformRenderStats& stats);
+                         const lv_area_t& busRibbon, WaveformRenderStats& stats);
     void drawCurrent(const ScopeModel& model, const ScopeView& view,
                      std::uint16_t* framebuffer, WaveformRenderStats& stats);
     void markDirty(int left, int right, int y);

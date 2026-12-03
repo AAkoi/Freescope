@@ -2278,6 +2278,12 @@ const ResultTableState& ScopeModel::resultTable() const
     return resultTableCache_;
 }
 
+bool ScopeModel::resultTableVisible() const
+{
+    return hasAnalysis(AnalysisKind::Measurement) || cursorsEnabled() ||
+           !settings_.measurementResults.empty();
+}
+
 bool ScopeModel::fftMagnitudes(double* bins, std::size_t capacity, SpectrumAxis& axis) const
 {
     return calculateFft(*this, bins, capacity, axis);

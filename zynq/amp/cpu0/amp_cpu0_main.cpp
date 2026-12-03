@@ -1214,7 +1214,8 @@ void publishUi()
 void publishWave(std::uint32_t timestampUs)
 {
     FreescopeAmpWaveSlot wave{};
-    const auto demo = model.busDemoCapture();
+    const auto demo = model.busConfig().demo && model.busConfig().enabled ?
+        model.busDemoCapture() : ExternalCaptureView{};
     const ExternalCaptureView& captureView = demo.channelCount != 0u ? demo : activeCaptureView();
     wave.seq = ipc->wave_seq + 1u;
     wave.timestamp_us = timestampUs;
@@ -1232,7 +1233,7 @@ void publishWave(std::uint32_t timestampUs)
     wave.menu_open = model.menuOpen() ? 1u : 0u;
     wave.cursor_enabled = model.cursorsEnabled() ? 1u : 0u;
     wave.zoom_active = model.zoomState().active ? 1u : 0u;
-    wave.meas_enabled = model.resultTable().visible ? 1u : 0u;
+    wave.meas_enabled = model.resultTableVisible() ? 1u : 0u;
     wave.point_count = FREESCOPE_AMP_POINTS;
     const double first_time = model.screenTime(0.0);
     const double time_span = model.screenTime(1.0) - first_time;
@@ -1822,9 +1823,12 @@ void scopeUiTask(void*)
     std::uint32_t clock_frames = 0u;
     std::uint64_t last_publish_cycles = 0u;
     std::uint64_t last_ui_cycles = 0u;
+    std::uint64_t last_bus_tick_cycles = 0u;
+    std::uint64_t last_bus_tick_revision = model.revision();
     std::uint64_t last_published_rev = ~std::uint64_t{0};
     const std::uint64_t publish_interval_cycles = freescope_timer_hz() / 100u; /* 100 Hz max IPC wave push (>60 Hz WS) */
     const std::uint64_t ui_refresh_cycles = freescope_timer_hz() / 3u;         /* 3 Hz live measurement/clock UI sync */
+    const std::uint64_t bus_refresh_cycles = freescope_timer_hz() / 10u;      /* 10 Hz live bus decode and UI sync */
     for (;;) {
         beginAllocationTracking();
         FreescopeAmpCommand command{};
@@ -1852,7 +1856,13 @@ void scopeUiTask(void*)
         const std::uint64_t start = freescope_timer_cycles();
         const bool newlyCommitted = stepAcquisition(start);
         updateRollOffset(static_cast<std::uint32_t>(start * 1000000u / freescope_timer_hz()));
-        model.tickBus();
+        if (model.busSearchActive() ||
+            (model.busConfig().enabled && (model.revision() != last_bus_tick_revision ||
+                                          start - last_bus_tick_cycles >= bus_refresh_cycles))) {
+            model.tickBus();
+            last_bus_tick_cycles = start;
+            last_bus_tick_revision = model.revision();
+        }
         if (newlyCommitted && !model.busConfig().enabled) {
             publishUi();
             last_ui_cycles = start;
@@ -1865,13 +1875,13 @@ void scopeUiTask(void*)
             publishWave(static_cast<std::uint32_t>(mid * 1000000u / freescope_timer_hz()));
             last_publish_cycles = mid;
         }
-        if (revChanged || ((model.resultTable().visible || model.xyMode() ||
-                            (model.menuOpen() && model.page() == MenuPage::Measurement)) &&
-                           (mid - last_ui_cycles) >= ui_refresh_cycles)) {
+        const bool busEnabled = model.busConfig().enabled;
+        const auto ui_interval = busEnabled ? bus_refresh_cycles : ui_refresh_cycles;
+        if (revChanged || ((mid - last_ui_cycles) >= ui_interval &&
+                           (busEnabled || model.resultTableVisible() || model.xyMode() ||
+                            (model.menuOpen() && model.page() == MenuPage::Measurement)))) {
             publishUi();
             last_ui_cycles = mid;
-            last_published_rev = model.revision();
-        } else if (revChanged) {
             last_published_rev = model.revision();
         }
         endAllocationTracking();
@@ -2021,7 +2031,10 @@ extern "C" int main(void)
     (void)model.setTimebaseSecondsPerDivision(1.0e-6);
     model.setFixedClock(2026, 12, 1, 12, 0, 0);
     (void)model.ingestExternalCapture(captureSlot(0u).view);
-    view = new ScopeView(model, group);
+    view = new ScopeView(model, group, []() -> std::uint32_t {
+        // CPU0 advances the LVGL clock once per frame.
+        return static_cast<std::uint32_t>(freescope_timer_cycles() / (FREESCOPE_GLOBAL_TIMER_HZ / 1000u));
+    });
     view->setDirectWaveformMode(true);
     view->build();
     renderer.reset();

@@ -289,6 +289,7 @@ public:
     bool menuOpen() const;
     /* Bumped on every user-visible state change (not by the clock or live animation). */
     std::uint64_t revision() const { return revision_; }
+    std::uint64_t busDataRevision() const { return busDataRevision_; }
     std::uint64_t statusHeaderRevision() const { return statusHeaderRevision_; }
     /* Bumped whenever a new waveform frame may have been produced. */
     std::uint64_t waveformRevision() const { return waveformRevision_; }
@@ -297,6 +298,7 @@ public:
         return externalCaptureActive_ ? &externalCapture_ : nullptr;
     }
     const ResultTableState& resultTable() const;
+    bool resultTableVisible() const;
     const ZoomState& zoomState() const;
     bool fftMagnitudes(double* bins, std::size_t capacity, SpectrumAxis& axis) const;
 
@@ -494,6 +496,7 @@ private:
     MenuPage page_ = MenuPage::Vertical;
     bool menuOpen_ = false;
     std::uint64_t revision_ = 1;
+    std::uint64_t busDataRevision_ = 0;
     std::uint64_t waveformRevision_ = 1;
     std::uint64_t statusHeaderRevision_ = 1;
     bool fixedClockEnabled_ = false;

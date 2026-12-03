@@ -106,7 +106,7 @@ int collectGlobalClips(const ScopeModel& model, const ScopeView& view,
         constexpr int th = 48;
         const int tx = (ui::kScreenW - tw) / 2;
         const int bottomLimit = model.busConfig().enabled ? view.busTableArea().y1 :
-            (model.resultTable().visible ? ui::kSignalBarY - ui::kResultTableH : ui::kSignalBarY);
+            (model.resultTableVisible() ? ui::kSignalBarY - ui::kResultTableH : ui::kSignalBarY);
         const int ty = bottomLimit - th - 14;
         push(ui::pixelArea(tx, ty, tx + tw - 1, ty + th - 1));
     }
@@ -411,6 +411,7 @@ void Rgb565WaveformRenderer::compositePhosphor(std::uint16_t* framebuffer,
 
 void Rgb565WaveformRenderer::restorePrevious(std::uint16_t* framebuffer,
                                              const std::uint16_t* background,
+                                             const lv_area_t& busRibbon,
                                              WaveformRenderStats& stats)
 {
     for(std::size_t channel = 0; channel < 4; ++channel) {
@@ -421,12 +422,22 @@ void Rgb565WaveformRenderer::restorePrevious(std::uint16_t* framebuffer,
                 if(span.first < 0) {
                     continue;
                 }
-                for(int y = span.first; y <= span.last; ++y) {
-                    const auto index = static_cast<std::size_t>(y) * kWidth +
-                                       static_cast<std::size_t>(x);
-                    framebuffer[index] = background[index];
-                    markDirty(x, x, y);
-                    ++stats.restoredPixels;
+                const auto restore = [&](int first, int last) {
+                    for(int y = first; y <= last; ++y) {
+                        const auto index = static_cast<std::size_t>(y) * kWidth +
+                                           static_cast<std::size_t>(x);
+                        framebuffer[index] = background[index];
+                        markDirty(x, x, y);
+                        ++stats.restoredPixels;
+                    }
+                };
+                // A previous trace span can cross the ribbon without writing inside it.
+                if(x >= busRibbon.x1 && x <= busRibbon.x2 &&
+                   span.last >= busRibbon.y1 && span.first <= busRibbon.y2) {
+                    restore(span.first, busRibbon.y1 - 1);
+                    restore(busRibbon.y2 + 1, span.last);
+                } else {
+                    restore(span.first, span.last);
                 }
             }
         }
@@ -437,7 +448,8 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
                                           std::uint16_t* framebuffer,
                                           WaveformRenderStats& stats)
 {
-    const auto demo = model.busDemoCapture();
+    const auto demo = model.busConfig().demo && model.busConfig().enabled ?
+        model.busDemoCapture() : ExternalCaptureView{};
     const ExternalCaptureView* capture = demo.channelCount != 0u ? &demo : model.externalCapture();
     pane_count_ = 0;
     if(capture == nullptr) {
@@ -852,7 +864,10 @@ WaveformRenderStats Rgb565WaveformRenderer::render(const ScopeModel& model, cons
             compositePhosphor(framebuffer, global_clips, global_clip_count, stats);
         }
     } else if(!phosphorActive) {
-        restorePrevious(framebuffer, background, stats);
+        const auto ribbon = view.busRibbonArea(geometry);
+        const auto busRibbon = ribbon.x1 <= ribbon.x2 ?
+            ui::pixelArea(ribbon.x1, ribbon.y1, ribbon.x2, ribbon.y2) : ribbon;
+        restorePrevious(framebuffer, background, busRibbon, stats);
     } else if(disp.persistence == PersistenceMode::Short && waveformChanged) {
         rebuildPhosphorLut(std::clamp(disp.intensity, 0, 100));
         decayPhosphor(framebuffer, background, global_clips, global_clip_count, stats);

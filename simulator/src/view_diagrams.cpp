@@ -82,7 +82,7 @@ FixedString<63> formatResultMetric(MeasurementType type, double value)
 
 int ScopeView::resultTableHeight() const
 {
-    return (model_.resultTable().visible ? kResultTableH : 0) +
+    return (model_.resultTableVisible() ? kResultTableH : 0) +
         (model_.busConfig().enabled ? kBusTableH : 0);
 }
 

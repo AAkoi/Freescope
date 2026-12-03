@@ -422,6 +422,7 @@ void ScopeModel::resetBus()
     busSearchExhausted_ = false;
     busCaptureRevision_ = 0;
     busWindowEnd_ = busWindowStart_;
+    if(busEventCount_ != 0u) ++busDataRevision_;
     busEventCount_ = 0;
     busEventPage_ = 0;
     ++waveformRevision_;
@@ -441,12 +442,12 @@ void ScopeModel::refreshBusEvents()
     const auto first = windowFirst > context ? windowFirst - context : 0u;
     const auto end = std::min({first + kBusSearchSamplesPerTick, channel.sampleCount, windowLast + context});
     struct Output {
-        ScopeModel& model;
         SampleIndex first;
         SampleIndex windowFirst;
         SampleIndex windowLast;
         std::size_t count = 0;
-    } out{*this, static_cast<SampleIndex>(first), static_cast<SampleIndex>(windowFirst),
+        std::array<ProtocolEvent, kBusEventCapacity> events{};
+    } out{static_cast<SampleIndex>(first), static_cast<SampleIndex>(windowFirst),
           static_cast<SampleIndex>(windowLast)};
     decodeBus(capture, first, end - first, {[](void* contextPtr, const ProtocolEvent& event) {
         auto& state = *static_cast<Output*>(contextPtr);
@@ -455,12 +456,22 @@ void ScopeModel::refreshBusEvents()
         absolute.endSample += state.first;
         if(absolute.endSample < state.windowFirst || absolute.startSample > state.windowLast ||
            state.count == kBusEventCapacity) return;
-        state.model.busEvents_[state.count++] = absolute;
+        state.events[state.count++] = absolute;
     }, &out});
-    if(busSearchMatch_ && out.count == 0u) busEvents_[out.count++] = *busSearchMatch_;
+    if(busSearchMatch_ && out.count == 0u) out.events[out.count++] = *busSearchMatch_;
+    const auto eventEqual = [](const ProtocolEvent& left, const ProtocolEvent& right) {
+        return left.startSample == right.startSample && left.endSample == right.endSample &&
+               left.type == right.type && left.protocol == right.protocol &&
+               left.value == right.value && left.aux == right.aux && left.id == right.id &&
+               left.dlc == right.dlc && left.errorFlags == right.errorFlags;
+    };
+    const auto endEvents = out.events.begin() + out.count;
+    if(busEventCount_ == out.count &&
+       std::equal(out.events.begin(), endEvents, busEvents_.begin(), eventEqual)) return;
+    std::copy(out.events.begin(), endEvents, busEvents_.begin());
     busEventCount_ = out.count;
     busEventPage_ = std::min(busEventPage_, busEventPageCount() - 1u);
-    markRevisionChanged();
+    ++busDataRevision_;
 }
 
 bool ScopeModel::startBusSearch()
@@ -491,14 +502,16 @@ void ScopeModel::tickBus()
     const auto& capture = demo.channelCount != 0u ? demo : externalCapture_;
     const auto source = settings_.bus.sources[0];
     if(source >= capture.channelCount) {
-        if(busSearch_.active || busEventCount_ != 0u) {
+        const bool searchChanged = busSearch_.active || busSearchMatch_ || busSearchExhausted_;
+        if(searchChanged || busEventCount_ != 0u) {
             resetBus();
-            markRevisionChanged();
+            if(searchChanged) markRevisionChanged();
         }
         return;
     }
     const auto size = capture.channels[source].sampleCount;
     if(capture.revision != busCaptureRevision_ || size != busCaptureSize_) {
+        const bool searchChanged = busSearch_.active || busSearchMatch_ || busSearchExhausted_;
         busSearch_ = {};
         busI2cSearch_ = I2cDecodeState();
         busSpiSearch_ = SpiDecodeState();
@@ -511,6 +524,7 @@ void ScopeModel::tickBus()
             busPanSeconds_ = 0.0;
             ++waveformRevision_;
         }
+        if(searchChanged) markRevisionChanged();
     }
     if(busSearch_.active) {
         const bool i2c = settings_.bus.protocol == ProtocolKind::I2c;
