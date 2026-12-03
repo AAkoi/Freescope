@@ -1,4 +1,14 @@
 #include "waveform_raster.hpp"
+#include "../../zynq/c4/rgb565_waveform.hpp"
+
+extern "C" {
+#include "cache.h"
+#include "timer.h"
+
+void freescope_cache_clean_ranges(const FreescopeCacheRange*, std::size_t) {}
+std::uint64_t freescope_timer_cycles() { return 0; }
+std::uint32_t freescope_timer_hz() { return 1; }
+}
 
 #include <array>
 #include <cassert>
@@ -7,6 +17,133 @@
 #include <limits>
 
 using namespace freescope::waveform;
+
+void testBusOverlay()
+{
+    using namespace freescope;
+    constexpr auto width = ui::kScreenW;
+    constexpr auto height = ui::kScreenH;
+    alignas(64) static std::array<std::uint16_t, width * height> pixels{};
+    alignas(64) static std::array<std::uint16_t, width * height> background{};
+    lv_init();
+    auto* display = lv_display_create(width, height);
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(display, pixels.data(), nullptr, sizeof(pixels), LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_display_set_flush_cb(display, [](lv_display_t* d, const lv_area_t*, std::uint8_t*) {
+        lv_display_flush_ready(d);
+    });
+    ScopeModel model;
+    ScopeView view(model, nullptr);
+    view.setDirectWaveformMode(true);
+    view.build();
+    model.setBusProtocol(dsp::ProtocolKind::I2c);
+    auto config = model.busConfig();
+    config.enabled = true;
+    config.demo = true;
+    assert(model.configureBus(config));
+    assert(model.setTimebaseSecondsPerDivision(50e-6));
+    model.tickBus();
+    assert(model.busEventCount() == 6);
+    const auto geometry = view.diagramGeometry();
+    const auto table = view.busTableArea();
+    const auto ribbon = view.busRibbonArea(geometry);
+    assert(geometry.bounds.y2 + 1 == table.y1);
+    assert(ribbon.x2 >= ribbon.x1 && ribbon.y2 < table.y1);
+    view.refresh();
+    lv_refr_now(display);
+    const auto at = [&](int x, int y) { return pixels[static_cast<std::size_t>(y * width + x)]; };
+    const auto countColor = [&](lv_area_t area, std::uint32_t color) {
+        const auto packed = static_cast<std::uint16_t>(((color >> 8) & 0xf800u) |
+            ((color >> 5) & 0x07e0u) | ((color >> 3) & 0x001fu));
+        std::size_t count = 0;
+        for(int y = area.y1; y <= area.y2; ++y)
+            for(int x = area.x1; x <= area.x2; ++x) count += at(x, y) == packed;
+        return count;
+    };
+    assert(countColor(ribbon, 0xf37676) != 0u);
+    assert(countColor(ribbon, 0xafa6ff) != 0u);
+    assert(countColor(table, 0xf37676) == 0u);
+    auto* pointer = lv_indev_create();
+    lv_indev_set_type(pointer, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_mode(pointer, LV_INDEV_MODE_EVENT);
+    lv_indev_data_t input{};
+    lv_indev_set_user_data(pointer, &input);
+    lv_indev_set_read_cb(pointer, [](lv_indev_t* device, lv_indev_data_t* reading) {
+        *reading = *static_cast<lv_indev_data_t*>(lv_indev_get_user_data(device));
+    });
+    const auto tap = [&](int x, int y) {
+        input.point = {x, y};
+        input.state = LV_INDEV_STATE_PRESSED;
+        lv_indev_read(pointer);
+        input.state = LV_INDEV_STATE_RELEASED;
+        lv_indev_read(pointer);
+        lv_refr_now(display);
+    };
+    tap(table.x2 - 22, table.y1 + 12);
+    assert(model.busEventPage() == 1u);
+    lv_refr_now(display);
+    assert(countColor(table, 0xf37676) != 0u);
+    static c4::Rgb565WaveformRenderer renderer;
+    const auto stats = renderer.render(model, view, pixels.data(), background.data(), true);
+    assert(stats.drawnPixels != 0u);
+    for(const auto area : {ribbon, table}) {
+        for(int y = area.y1; y <= area.y2; ++y) {
+            for(int x = area.x1; x <= area.x2; ++x) {
+                assert(at(x, y) == background[static_cast<std::size_t>(y * width + x)]);
+            }
+        }
+    }
+    tap(table.x2 - 122, table.y1 + 12);
+    assert(model.busEventPage() == 0u);
+
+    view.setDiagramSetIndex(1);
+    model.setHorizontalPositionDivisions(4.0);
+    model.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::AddSpectrum));
+    model.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::Zoom));
+    model.showInfoToast("Overlay clipping");
+    model.tickBus();
+    view.setMenuVisible(true);
+    lv_refr_now(display);
+    tap(ui::kStatusX + 880, ui::kToolbarH / 2);
+    tap(ui::kNavArea.x1 + 40, ui::kNavArea.y2 - 56);
+
+    const auto combinedGeometry = view.diagramGeometry();
+    const auto combinedRibbon = view.busRibbonArea(combinedGeometry);
+    assert(combinedGeometry.count == 1 && combinedRibbon.x1 <= combinedRibbon.x2);
+    assert(model.menuOpen() && model.busConfig().enabled && model.toastState().visible);
+    assert(view.notificationsOpen() && view.keyboardOpen());
+    assert(model.spectrumEnabled() && model.zoomState().active);
+
+    const auto pane = combinedGeometry.areas[0];
+    // Sample the XY inset below the bus ribbon, clear of the other overlays.
+    const lv_area_t xyInterior{pane.x1 + 120, combinedRibbon.y2 + 1, pane.x1 + 440, pane.y1 + 430};
+    const auto changedPixels = [&](lv_area_t area) {
+        std::size_t changed = 0;
+        for(int y = area.y1; y <= area.y2; ++y) {
+            for(int x = area.x1; x <= area.x2; ++x) {
+                changed += at(x, y) != background[static_cast<std::size_t>(y * width + x)];
+            }
+        }
+        return changed;
+    };
+    const auto render = [&] {
+        view.refresh();
+        view.invalidateDiagram();
+        lv_refr_now(display);
+        return renderer.render(model, view, pixels.data(), background.data(), true);
+    };
+    assert(render().drawnPixels != 0u && changedPixels(xyInterior) != 0u);
+    model.setXyMode(true);
+    assert(model.xyMode());
+    assert(render().drawnPixels != 0u);
+    assert(changedPixels(xyInterior) == 0u);
+    assert(changedPixels(combinedRibbon) == 0u);
+    assert(changedPixels(view.busTableArea()) == 0u);
+
+    lv_indev_delete(pointer);
+    lv_display_delete(display);
+    lv_deinit();
+}
 
 int main()
 {
@@ -53,5 +190,6 @@ int main()
     rasterize(shortBuffer, [](const void*, double) { return 4.0; }, nullptr, ink, 2);
     assert(pixels == before);
     assert(pixels.front() == guard && pixels.back() == guard);
+    testBusOverlay();
     std::puts("Render tests passed");
 }

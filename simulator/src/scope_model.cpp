@@ -43,12 +43,12 @@ constexpr int kHorizontalDivisions = 10;
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kTau = 2.0 * kPi;
 
-constexpr std::array<std::pair<MenuPage, std::string_view>, 10> kPages{{
+constexpr std::array<std::pair<MenuPage, std::string_view>, 11> kPages{{
     {MenuPage::Vertical, "Vertical"}, {MenuPage::Horizontal, "Horizontal"},
     {MenuPage::Trigger, "Trigger"}, {MenuPage::Acquisition, "Acquisition"},
     {MenuPage::Measurement, "Measurement"}, {MenuPage::Cursor, "Cursor"},
     {MenuPage::Spectrum, "Spectrum"}, {MenuPage::Math, "Math"},
-    {MenuPage::Settings, "Settings"}, {MenuPage::SaveRecall, "Save/Recall"},
+    {MenuPage::Bus, "Bus"}, {MenuPage::Settings, "Settings"}, {MenuPage::SaveRecall, "Save/Recall"},
 }};
 
 int nearestTimebaseIndex(double seconds)
@@ -226,7 +226,7 @@ bool ScopeModel::Settings::operator==(const Settings& other) const
                  pulseWidthSeconds, triggerNoiseReject, measurementResults, measurementSource,
                  measurementType, cursorTrackWaveform, cursorTrackChannel, mathEnabled, mathOperation,
                  mathSourceA, mathSourceB, zoomTimebaseIndex, memoryDepth, spectrumFftSize,
-                 spectrumAvgMode, triggerUpperLevel, triggerLowerLevel, xyMode, refEnabled, display) ==
+                 spectrumAvgMode, triggerUpperLevel, triggerLowerLevel, xyMode, refEnabled, display, bus) ==
         std::tie(other.channels, other.captureMode, other.running, other.triggerSource,
                  other.triggerRising, other.triggerLevel, other.triggerDelay, other.triggerHoldoff,
                  other.timebaseIndex, other.horizontalPosition, other.horizontalReference,
@@ -242,7 +242,7 @@ bool ScopeModel::Settings::operator==(const Settings& other) const
                  other.mathEnabled, other.mathOperation, other.mathSourceA, other.mathSourceB,
                  other.zoomTimebaseIndex, other.memoryDepth, other.spectrumFftSize,
                  other.spectrumAvgMode, other.triggerUpperLevel, other.triggerLowerLevel,
-                 other.xyMode, other.refEnabled, other.display);
+                 other.xyMode, other.refEnabled, other.display, other.bus);
 }
 
 ScopeModel::ScopeModel()
@@ -502,7 +502,7 @@ const ZoomState& ScopeModel::zoomState() const { return settings_.zoom; }
 double ScopeModel::screenTime(double fraction) const
 {
     return ((fraction * kHorizontalDivisions - kHorizontalDivisions / 2) +
-            horizontalPositionDivisions()) * secondsPerDivision() + triggerDelaySeconds();
+            horizontalPositionDivisions()) * secondsPerDivision() + triggerDelaySeconds() + busPanSeconds_;
 }
 
 double ScopeModel::sampleVoltage(std::size_t ch, double t) const
@@ -607,6 +607,13 @@ double ScopeModel::sampleAnalogVoltage(std::size_t ch, double t) const
     const auto& channel = channels()[ch];
     constexpr std::array<double, 4> kProbeScales{1.0, 10.0, 100.0, 1000.0};
     const double probe = kProbeScales[static_cast<std::size_t>(std::clamp(channel.probeRatioIndex, 0, 3))];
+    if(settings_.bus.enabled && settings_.bus.demo) {
+        const auto demo = busDemoCapture();
+        const auto& line = demo.channels[ch];
+        const double sample = std::floor((demo.triggerTimeSeconds + t) * line.sampleRateHz);
+        if(sample < 0.0 || sample >= static_cast<double>(line.sampleCount)) return 0.0;
+        return static_cast<double>(line.samples[static_cast<std::size_t>(sample)]) / 16384.0;
+    }
     if(externalCaptureActive_ && ch < externalCapture_.channelCount) {
         if(channel.coupling == Coupling::GND) {
             return 0.0;
@@ -995,6 +1002,7 @@ void ScopeModel::advance(double elapsedSeconds)
     if(!std::isfinite(elapsedSeconds) || elapsedSeconds <= 0.0) {
         return;
     }
+    tickBus();
     elapsedSeconds_ += elapsedSeconds;
     if(toastState_.visible) {
         toastState_.remainingSeconds = std::max(0.0, toastState_.remainingSeconds - elapsedSeconds);
@@ -2321,6 +2329,7 @@ void ScopeModel::commit(Settings previous)
     }
     lastEditGroup_ = EditGroup::None;
     lastEditTarget_ = -1;
+    if(!(previous.bus == settings_.bus)) resetBus();
     refreshTriggerState(previous);
     if(undo_.full()) {
         undo_.erase(std::size_t{0});
@@ -2371,6 +2380,7 @@ void ScopeModel::restore(StaticVector<Settings, kUndoCapacity>& from,
     to.push_back(std::move(settings_));
     settings_ = std::move(from.back());
     from.pop_back();
+    if(!(to.back().bus == settings_.bus)) resetBus();
     refreshTriggerState(to.back());
     markRevisionChanged();
 }
@@ -3083,12 +3093,13 @@ void ScopeModel::dispatch(UiAction action, int index, int direction)
             }
             break;
         case UiAction::SelectPage:
-            if(index >= 0 && index <= static_cast<int>(MenuPage::Math)) {
+            if(index >= 0 && index <= static_cast<int>(MenuPage::Bus)) {
                 selectPage(static_cast<MenuPage>(index));
             }
             break;
         case UiAction::SelectSection:
-            if(page_ == MenuPage::Vertical && index >= 0 && index < 5) {
+            if(index >= 0 && ((page_ == MenuPage::Vertical && index < 5) ||
+                              (page_ == MenuPage::Bus && index < 3))) {
                 section_ = index;
                 activeTile_ = 0;
             }

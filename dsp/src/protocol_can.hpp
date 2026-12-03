@@ -18,7 +18,7 @@ public:
     // The sliced signal is low for dominant and high for recessive.
     // An optional synchronized transmitter trace enables arbitration-loss reporting.
     ProtocolDecodeResult decode(const ProtocolWaveform& waveform, ProtocolEventSpan output,
-                                Span<const std::int16_t> transmit = {}) const;
+                                Span<const std::int16_t> transmit = {}, ProtocolEventSink sink = {}) const;
 
 private:
     CanConfig config_;

@@ -126,6 +126,33 @@ bool readString(Reader& reader, FixedString<N>& value)
     return true;
 }
 
+bool writeBus(Writer& writer, const BusConfig& bus)
+{
+    const auto flags = static_cast<std::uint8_t>((bus.enabled ? 1u : 0u) |
+        (bus.autoBaud ? 2u : 0u) | (bus.demo ? 4u : 0u));
+    return writer.value(flags) && writer.value(bus.protocol) &&
+        writer.bytes(bus.sources.data(), bus.sources.size()) && writer.value(bus.thresholdMv) &&
+        writer.value(bus.hysteresisMv) && writer.value(bus.baudRate) && writer.value(bus.bitOrder) &&
+        writer.value(bus.polarity) && writer.value(bus.samplePoint) && writer.value(bus.displayFormat) &&
+        writer.value(bus.searchMode) && writer.value(bus.searchValue) && writer.value(bus.sourceCount) &&
+        writer.value(bus.linLength);
+}
+
+bool readBus(Reader& reader, BusConfig& bus)
+{
+    std::uint8_t flags = 0;
+    if(!reader.value(flags) || flags > 7u || !reader.value(bus.protocol) ||
+       !reader.bytes(bus.sources.data(), bus.sources.size()) || !reader.value(bus.thresholdMv) ||
+       !reader.value(bus.hysteresisMv) || !reader.value(bus.baudRate) || !reader.value(bus.bitOrder) ||
+       !reader.value(bus.polarity) || !reader.value(bus.samplePoint) || !reader.value(bus.displayFormat) ||
+       !reader.value(bus.searchMode) || !reader.value(bus.searchValue) || !reader.value(bus.sourceCount) ||
+       !reader.value(bus.linLength)) return false;
+    bus.enabled = (flags & 1u) != 0u;
+    bus.autoBaud = (flags & 2u) != 0u;
+    bus.demo = (flags & 4u) != 0u;
+    return bus.valid();
+}
+
 } // namespace
 
 std::size_t ScopeModel::encodeSettingsSnapshot(const Settings& snapshot, std::uint8_t* buffer,
@@ -228,7 +255,7 @@ std::size_t ScopeModel::encodeSettingsSnapshot(const Settings& snapshot, std::ui
             return 0;
         }
     }
-    return writer.size();
+    return writeBus(writer, snapshot.bus) ? writer.size() : 0u;
 }
 
 bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* buffer,
@@ -397,6 +424,7 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
         }
         snapshot.analysis.push_back(item);
     }
+    if(version == 5U && reader.position() < size && !readBus(reader, snapshot.bus)) return false;
     if(reader.position() != size || snapshot.activeDiagramSet >= snapshot.diagramSets.size() ||
        snapshot.timebaseIndex < 0 || static_cast<std::size_t>(snapshot.timebaseIndex) >= kSerializedTimebases.size() ||
        snapshot.zoomTimebaseIndex < 0 || static_cast<std::size_t>(snapshot.zoomTimebaseIndex) >= kSerializedTimebases.size() ||
@@ -552,6 +580,7 @@ std::size_t ScopeModel::saveSettings(std::uint8_t* buffer, std::size_t capacity)
             return 0;
         }
     }
+    if(!writeBus(writer, settings_.bus)) return 0;
     const std::uint32_t checksum = crc32(buffer, writer.size());
     std::memcpy(buffer + writer.size(), &checksum, sizeof(checksum));
     return writer.size() + sizeof(checksum);
@@ -636,7 +665,8 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
     bool hadRedo = false;
     bool hasHistoryFrame = false;
     std::size_t traceCount = 0;
-    if(!readSize(reader, restoredSelectedChannel) || !readEnum(restoredPage, static_cast<int>(MenuPage::Math)) ||
+    if(!readSize(reader, restoredSelectedChannel) || !readEnum(restoredPage, static_cast<int>(
+           version == 5U ? MenuPage::Bus : MenuPage::Math)) ||
        !readBool(restoredMenuOpen) || !reader.value(restoredSection) || !reader.value(restoredActiveTile) ||
        !readEnum(restoredTriggerState, 3) || !reader.value(restoredAutoTime) ||
        !reader.value(restoredTriggerElapsed) || !readBool(hadUndo) || !readBool(hadRedo) ||
@@ -871,6 +901,7 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
         }
         restored.analysis.push_back(item);
     }
+    if(version == 5U && reader.position() < size - sizeof(expected) && !readBus(reader, restored.bus)) return false;
     if(reader.position() != size - sizeof(expected)) {
         return false;
     }
@@ -926,6 +957,7 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
         kSerializedTimebases[static_cast<std::size_t>(restored.timebaseIndex)];
     auto previous = settings_;
     settings_ = restored;
+    resetBus();
     refValid_ = restoredRefValid;
     refChannel_ = restoredRefChannel;
     refVoltsPerDiv_ = restoredRefVoltsPerDiv;

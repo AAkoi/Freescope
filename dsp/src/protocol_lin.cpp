@@ -27,7 +27,7 @@ double syncPeriod(Line line, double nominal)
 
 } // namespace
 
-ProtocolDecodeResult LinDecoder::decode(const ProtocolWaveform& waveform, ProtocolEventSpan output) const
+ProtocolDecodeResult LinDecoder::decode(const ProtocolWaveform& waveform, ProtocolEventSpan output, ProtocolEventSink sink) const
 {
     const double nominal = waveform.sampleRateHz / config_.baudRate;
     if (!validLine(waveform.samples, waveform.slicer) || !(waveform.sampleRateHz > 0.0) ||
@@ -35,7 +35,7 @@ ProtocolDecodeResult LinDecoder::decode(const ProtocolWaveform& waveform, Protoc
         config_.dataLength < 1u || config_.dataLength > 8u) return {};
 
     Line line(waveform.samples, waveform.slicer);
-    Events events(output);
+    Events events(output, sink);
     constexpr auto bus = ProtocolKind::Lin;
     if (!config_.autoBaud) events.result.estimatedBaud = config_.baudRate;
     line.advance();

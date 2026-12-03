@@ -25,16 +25,24 @@ else()
     target_compile_options(amp_ipc_tests PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Werror)
 endif()
 
-add_executable(deep_memory_tests
-    tests/deep_memory_tests.cpp
-    "${FREESCOPE_ROOT}/zynq/c4/deep_memory.cpp"
+file(GLOB AMP_PROTOCOL_SOURCES CONFIGURE_DEPENDS "${FREESCOPE_ROOT}/dsp/src/protocol_*.cpp")
+
+set(AMP_HOST_CORE
     "${FREESCOPE_ROOT}/simulator/src/scope_model.cpp"
     "${FREESCOPE_ROOT}/simulator/src/scope_dialog.cpp"
     "${FREESCOPE_ROOT}/simulator/src/scope_format.cpp"
     "${FREESCOPE_ROOT}/simulator/src/core_fft.cpp"
-    "${FREESCOPE_ROOT}/simulator/src/core_storage.cpp")
+    "${FREESCOPE_ROOT}/simulator/src/core_storage.cpp"
+    "${FREESCOPE_ROOT}/simulator/src/core_bus.cpp"
+    ${AMP_PROTOCOL_SOURCES})
+target_sources(amp_ipc_tests PRIVATE tests/amp_bus_tests.cpp cpu0/bus_scpi.cpp cpu0/ui_json.cpp ${AMP_HOST_CORE})
+target_include_directories(amp_ipc_tests PRIVATE cpu0 "${FREESCOPE_ROOT}/simulator/src" "${FREESCOPE_ROOT}/dsp/src")
+
+add_executable(deep_memory_tests
+    tests/deep_memory_tests.cpp
+    "${FREESCOPE_ROOT}/zynq/c4/deep_memory.cpp" ${AMP_HOST_CORE})
 target_include_directories(deep_memory_tests PRIVATE
-    "${FREESCOPE_ROOT}/zynq/c4" "${FREESCOPE_ROOT}/simulator/src")
+    "${FREESCOPE_ROOT}/zynq/c4" "${FREESCOPE_ROOT}/simulator/src" "${FREESCOPE_ROOT}/dsp/src")
 if(MSVC)
     target_compile_options(deep_memory_tests PRIVATE /W4 /WX)
 else()
@@ -81,7 +89,7 @@ if(AMP_BUILD_ARM)
     file(GLOB AMP_DSP_SOURCES CONFIGURE_DEPENDS "${FREESCOPE_ROOT}/dsp/src/*.cpp")
 
     set(AMP_CPU0_SOURCES
-        cpu0/amp_cpu0_main.cpp cpu0/ui_json.cpp amp_ipc.c
+        cpu0/amp_cpu0_main.cpp cpu0/ui_json.cpp cpu0/bus_scpi.cpp amp_ipc.c
         "${FREESCOPE_ROOT}/zynq/c4/capture_pipeline.cpp"
         "${FREESCOPE_ROOT}/zynq/c4/deep_memory.cpp"
         "${FREESCOPE_ROOT}/zynq/c4/c4_port.cpp"

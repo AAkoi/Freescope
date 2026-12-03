@@ -83,6 +83,33 @@ std::uint64_t computeTraceAxisHash(const ScopeModel& model, const DiagramGeometr
 
 } // namespace
 
+void ScopeView::drawBusRibbon(lv_layer_t* layer, const lv_area_t& area)
+{
+    if(area.x2 < area.x1) return;
+    fillRect(layer, area.x1, area.y1, area.x2, area.y2, hex(0x10191e));
+    const double first = model_.screenTime(0.0);
+    const double span = model_.screenTime(1.0) - first;
+    if(!(span > 0.0)) return;
+    const double width = area.x2 - area.x1;
+    for(std::size_t i = 0; i < model_.busEventCount(); ++i) {
+        const auto& event = model_.busEvents()[i];
+        const double start = (model_.busEventTime(event.startSample) - first) / span;
+        const double end = (model_.busEventTime(event.endSample) - first) / span;
+        if(end < 0.0 || start > 1.0 || end < start) continue;
+        const int x1 = area.x1 + static_cast<int>(std::lround(std::max(0.0, start) * width));
+        const int x2 = std::min(static_cast<int>(area.x2), std::max(x1 + 2, static_cast<int>(area.x1) +
+            static_cast<int>(std::lround(std::min(1.0, end) * width))));
+        const auto ink = hex(busEventColor(event));
+        fillRect(layer, x1, area.y1 + 1, x2, area.y2 - 1, hex(0x16262d));
+        strokeRect(layer, x1, area.y1 + 1, x2, area.y2 - 1, ink, 1);
+        const auto label = busEventLabel(event, model_.busConfig().displayFormat);
+        if(x2 - x1 >= 10 * static_cast<int>(label.size())) {
+            drawText(layer, label, x1, area.y1 + 2, x2 - x1 + 1, font(FontSize::Tiny), ink,
+                     LV_TEXT_ALIGN_CENTER);
+        }
+    }
+}
+
 void ScopeView::prepareTraces(const DiagramGeometry& geometry)
 {
     const auto& disp = model_.displaySettings();

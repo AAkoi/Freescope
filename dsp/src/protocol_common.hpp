@@ -16,7 +16,8 @@ bool validTiming(double period, double samplePoint);
 
 class Events {
 public:
-    explicit Events(ProtocolEventSpan output) : output_(output) { result.validInput = true; }
+    explicit Events(ProtocolEventSpan output, ProtocolEventSink sink = {})
+        : output_(output), sink_(sink) { result.validInput = true; }
     void push(ProtocolKind protocol, ProtocolEventType type, std::size_t start, std::size_t end,
               std::uint32_t value = 0, std::uint32_t aux = 0, std::uint32_t id = 0,
               std::uint8_t dlc = 0, std::uint32_t errors = 0);
@@ -25,6 +26,7 @@ public:
 
 private:
     ProtocolEventSpan output_;
+    ProtocolEventSink sink_;
 };
 
 // Sequential sampling preserves Schmitt state even between bit centers.

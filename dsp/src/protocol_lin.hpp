@@ -16,7 +16,7 @@ struct LinConfig {
 class LinDecoder {
 public:
     explicit LinDecoder(LinConfig config = {}) : config_(config) {}
-    ProtocolDecodeResult decode(const ProtocolWaveform& waveform, ProtocolEventSpan output) const;
+    ProtocolDecodeResult decode(const ProtocolWaveform& waveform, ProtocolEventSpan output, ProtocolEventSink sink = {}) const;
 
 private:
     LinConfig config_;

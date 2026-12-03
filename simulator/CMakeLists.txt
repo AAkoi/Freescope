@@ -58,10 +58,30 @@ file(GENERATE OUTPUT "${FONT_DATA_CPP}" CONTENT "${FONT_DATA_CONTENT}")
 
 file(GLOB FREESCOPE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/pc_host/*.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/pc_host/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dsp/src/protocol_*.cpp")
 add_executable(freescope_simulator ${FREESCOPE_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/../ch32/src/ch32_bridge.c" "${FONT_DATA_CPP}")
-target_include_directories(freescope_simulator PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}/../ch32/src")
+target_include_directories(freescope_simulator PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}/../ch32/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dsp/src")
 target_link_libraries(freescope_simulator PRIVATE lvgl::lvgl SDL2::SDL2-static)
+
+file(GLOB FREESCOPE_RENDER_TEST_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/core_*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/scope_*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui_*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/view_*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/waveform_*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dsp/src/protocol_*.cpp")
+add_executable(render_tests tests/render_tests.cpp ${FREESCOPE_RENDER_TEST_SOURCES} "${FONT_DATA_CPP}")
+target_sources(render_tests PRIVATE ../zynq/c4/rgb565_waveform.cpp ../zynq/c4/deep_memory.cpp
+    ../dsp/src/display_dsp.cpp)
+target_include_directories(render_tests PRIVATE src ../dsp/src ../zynq/bsp)
+target_link_libraries(render_tests PRIVATE lvgl::lvgl SDL2::SDL2-static)
+if(MSVC)
+    target_compile_options(render_tests PRIVATE /UNDEBUG)
+else()
+    target_compile_options(render_tests PRIVATE -UNDEBUG)
+endif()
 if(WIN32)
     target_link_libraries(freescope_simulator PRIVATE dwmapi psapi ws2_32)
 else()
@@ -82,8 +102,16 @@ add_executable(pc_host_tests
     src/scope_format.cpp
     src/core_fft.cpp
     src/core_storage.cpp
+    src/core_bus.cpp
+    ../dsp/src/protocol_common.cpp
+    ../dsp/src/protocol_uart.cpp
+    ../dsp/src/protocol_i2c.cpp
+    ../dsp/src/protocol_spi.cpp
+    ../dsp/src/protocol_can.cpp
+    ../dsp/src/protocol_lin.cpp
 )
-target_include_directories(pc_host_tests PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}/../ch32/src")
+target_include_directories(pc_host_tests PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}/../ch32/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dsp/src")
 if(WIN32)
     target_link_libraries(pc_host_tests PRIVATE ws2_32)
 else()

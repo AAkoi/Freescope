@@ -230,6 +230,14 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
                 refresh();
                 return;
             }
+            if(hit->kind == HitBusPrev || hit->kind == HitBusNext) {
+                const auto page = model_.busEventPage();
+                if(hit->kind == HitBusNext) model_.setBusEventPage(page + 1u);
+                else if(page > 0u) model_.setBusEventPage(page - 1u);
+                refresh();
+                return;
+            }
+            if(hit->kind == HitBusTable) return;
             if(hit->kind == HitStatsNext) {
                 const int maxPage = std::max(0, static_cast<int>((model_.measurementResults().size() + 1U) / 2U) - 1);
                 if(statsPage_ < maxPage) ++statsPage_;

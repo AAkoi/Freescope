@@ -5,7 +5,16 @@ using namespace protocol_detail;
 
 ProtocolDecodeResult SpiDecoder::decode(Span<const std::int16_t> clk, Span<const std::int16_t> mosi,
                                         Span<const std::int16_t> miso, Span<const std::int16_t> cs,
-                                        ProtocolEventSpan output) const
+                                        ProtocolEventSpan output, ProtocolEventSink sink) const
+{
+    SpiDecodeState state;
+    return step(state, clk, mosi, miso, cs, true, output, sink);
+}
+
+ProtocolDecodeResult SpiDecoder::step(SpiDecodeState& state, Span<const std::int16_t> clk,
+                                      Span<const std::int16_t> mosi, Span<const std::int16_t> miso,
+                                      Span<const std::int16_t> cs, bool final, ProtocolEventSpan output,
+                                      ProtocolEventSink sink) const
 {
     const bool hasMiso = !miso.empty();
     const bool hasCs = !cs.empty();
@@ -13,33 +22,37 @@ ProtocolDecodeResult SpiDecoder::decode(Span<const std::int16_t> clk, Span<const
         clk.size != mosi.size || !validLine(clk, config_.clock) || !validLine(mosi, config_.mosi) ||
         (hasMiso && (miso.size != clk.size || !validLine(miso, config_.miso))) ||
         (hasCs && (cs.size != clk.size || !validLine(cs, config_.cs)))) return {};
-    Line clock(clk, config_.clock), tx(mosi, config_.mosi), rx(miso, config_.miso), select(cs, config_.cs);
-    Events events(output);
+    Events events(output, sink);
     const bool idleClock = (config_.mode & 2u) != 0u;
     const bool trailing = (config_.mode & 1u) != 0u;
-    clock.advance();
-    tx.advance();
-    rx.advance();
-    select.advance();
-    bool previousClock = clock.level();
-    bool selected = !hasCs || select.level() == config_.csActiveHigh;
-    bool leadingSeen = false;
-    unsigned bits = 0;
-    std::uint32_t sent = 0, received = 0;
-    std::size_t start = 0, lastEdge = 0;
+    auto& [clock, tx, rx, select, next, start, lastEdge, sent, received, bits, selected, leadingSeen] = state;
+    if (next == 0u) {
+        clock = SchmittSlicer(config_.clock);
+        tx = SchmittSlicer(config_.mosi);
+        rx = SchmittSlicer(config_.miso);
+        select = SchmittSlicer(config_.cs);
+        clock.push(static_cast<float>(clk[0]));
+        tx.push(static_cast<float>(mosi[0]));
+        if (hasMiso) rx.push(static_cast<float>(miso[0]));
+        if (hasCs) select.push(static_cast<float>(cs[0]));
+        selected = !hasCs || select.level() == config_.csActiveHigh;
+    }
     const auto emit = [&](ProtocolEventType type, std::size_t end, std::uint32_t errors) {
         events.push(ProtocolKind::Spi, type, start, end, sent, received, 0,
                     static_cast<std::uint8_t>(bits), errors);
         sent = received = 0;
         bits = 0;
     };
-    while (clock.advance()) {
-        tx.advance();
-        rx.advance();
-        select.advance();
-        const auto i = clock.index();
+    std::size_t sample = next == 0u ? 1u : 0u;
+    for (; sample < clk.size; ++sample) {
+        const auto i = next + sample;
+        const bool previousClock = clock.level();
+        const bool clockLevel = clock.push(static_cast<float>(clk[sample]));
+        tx.push(static_cast<float>(mosi[sample]));
+        if (hasMiso) rx.push(static_cast<float>(miso[sample]));
+        if (hasCs) select.push(static_cast<float>(cs[sample]));
         const bool active = !hasCs || select.level() == config_.csActiveHigh;
-        const bool edge = clock.level() != previousClock;
+        const bool edge = clockLevel != previousClock;
         if (bits != 0u) {
             if (!active) {
                 emit(ProtocolEventType::Error, i, IncompleteWordError | CsAbortError);
@@ -51,7 +64,7 @@ ProtocolDecodeResult SpiDecoder::decode(Span<const std::int16_t> clk, Span<const
         if (!active || !selected) leadingSeen = false;
         if (active && edge) {
             lastEdge = i;
-            const bool leading = clock.level() != idleClock;
+            const bool leading = clockLevel != idleClock;
             if (leading) leadingSeen = true;
             if ((leading || leadingSeen) && leading != trailing) {
                 if (bits == 0u) start = i;
@@ -63,9 +76,9 @@ ProtocolDecodeResult SpiDecoder::decode(Span<const std::int16_t> clk, Span<const
             if (!leading) leadingSeen = false;
         }
         selected = active;
-        previousClock = clock.level();
     }
-    if (bits != 0u) emit(ProtocolEventType::Error, clk.size - 1u, IncompleteWordError);
+    next += clk.size;
+    if (final && bits != 0u) emit(ProtocolEventType::Error, next - 1u, IncompleteWordError);
     return events.result;
 }
 

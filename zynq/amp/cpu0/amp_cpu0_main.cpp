@@ -1,4 +1,5 @@
 #include "amp_ipc.h"
+#include "bus_scpi.hpp"
 #include "capture_pipeline.hpp"
 #include "c4_port.hpp"
 #include "core_fft.hpp"
@@ -737,6 +738,9 @@ bool setVerticalInvert(std::size_t ch, bool requested)
 
 bool applyCommand(const char* command, char* response, std::size_t capacity)
 {
+    if (std::strncmp(command, "BUS:", 4u) == 0) {
+        return freescope::amp::applyBusCommand(model, command, response, capacity);
+    }
     unsigned channel = 0u;
     double value = 0.0;
     char word[24]{};
@@ -917,7 +921,7 @@ bool applyCommand(const char* command, char* response, std::size_t capacity)
         return true;
     }
     if (std::sscanf(command, "UI:PAGE %u%n", &channel, &consumed) == 1 &&
-        command[consumed] == '\0' && channel < 10u) {
+        command[consumed] == '\0' && channel <= static_cast<unsigned>(MenuPage::Bus)) {
         model.dispatch(UiAction::SelectPage, static_cast<int>(channel));
         return true;
     }
@@ -1210,7 +1214,8 @@ void publishUi()
 void publishWave(std::uint32_t timestampUs)
 {
     FreescopeAmpWaveSlot wave{};
-    const ExternalCaptureView& captureView = activeCaptureView();
+    const auto demo = model.busDemoCapture();
+    const ExternalCaptureView& captureView = demo.channelCount != 0u ? demo : activeCaptureView();
     wave.seq = ipc->wave_seq + 1u;
     wave.timestamp_us = timestampUs;
     wave.model_revision = static_cast<std::uint32_t>(model.revision());
@@ -1847,7 +1852,8 @@ void scopeUiTask(void*)
         const std::uint64_t start = freescope_timer_cycles();
         const bool newlyCommitted = stepAcquisition(start);
         updateRollOffset(static_cast<std::uint32_t>(start * 1000000u / freescope_timer_hz()));
-        if (newlyCommitted) {
+        model.tickBus();
+        if (newlyCommitted && !model.busConfig().enabled) {
             publishUi();
             last_ui_cycles = start;
         }

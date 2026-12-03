@@ -81,22 +81,19 @@ try {
     $simSrc = Join-Path $simulator 'src'
     $raster = Join-Path $simSrc 'waveform_raster.cpp'
     $coreFlags = @('-std=c++17', '-O2', '-Wall', '-Wextra', '-Wpedantic', '-Werror',
-        '-fno-exceptions', '-fno-rtti', '-UNDEBUG', '-I', $simSrc)
+        '-fno-exceptions', '-fno-rtti', '-UNDEBUG', '-I', $simSrc,
+        '-I', (Join-Path $root 'dsp/src'))
     Invoke-Step 'model_tests' {
         $sources = @('scope_model.cpp', 'scope_dialog.cpp', 'scope_format.cpp' | ForEach-Object { Join-Path $simSrc $_ })
         $sources += @(Get-ChildItem -LiteralPath $simSrc -Filter 'core_*.cpp' -File | Sort-Object Name |
             ForEach-Object FullName)
+        $sources += @(Get-ChildItem -LiteralPath (Join-Path $root 'dsp/src') -Filter 'protocol_*.cpp' -File |
+            Sort-Object Name | ForEach-Object FullName)
         $output = Join-Path $build "model_tests$exeSuffix"
         Invoke-Checked $cxx ($coreFlags + $sources + @($raster,
             (Join-Path $simulator 'tests/model_tests.cpp'), '-o', $output))
         Invoke-Checked $output @()
     }
-    Invoke-Step 'render_tests' {
-        $output = Join-Path $build "render_tests$exeSuffix"
-        Invoke-Checked $cxx ($coreFlags + @($raster, (Join-Path $simulator 'tests/render_tests.cpp'), '-o', $output))
-        Invoke-Checked $output @()
-    }
-
     $simBuild = Join-Path $build 'simulator'
     $lvglSource = Join-Path $simBuild '_deps/lvgl-src'
     Invoke-Step 'pc_host_tests' {
@@ -109,6 +106,11 @@ try {
             }
         }
         Invoke-CMakeTests $simulator $simBuild @('pc_host_tests') $options
+    }
+
+    Invoke-Step 'render_tests' {
+        Invoke-Checked cmake @('--build', $simBuild, '--target', 'render_tests', '--parallel', '8')
+        Invoke-Checked (Join-Path $simBuild "render_tests$exeSuffix") @()
     }
 
     $zynq = Join-Path $root 'zynq'

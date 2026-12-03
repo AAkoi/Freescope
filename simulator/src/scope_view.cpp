@@ -27,6 +27,26 @@ ScopeView::ScopeView(ScopeModel& model, lv_group_t* inputGroup)
 {
 }
 
+lv_area_t ScopeView::busTableArea() const
+{
+    const int bottom = kSignalBarY - 1 - (model_.resultTable().visible ? kResultTableH : 0);
+    return {0, bottom - kBusTableH + 1, kScreenW - 1, bottom};
+}
+
+lv_area_t ScopeView::busRibbonArea(const DiagramGeometry& geometry) const
+{
+    if(model_.busConfig().enabled && model_.busEventCount() != 0u) {
+        const auto bit = 1u << model_.busConfig().sources[0];
+        for(int pane = 0; pane < geometry.count; ++pane) {
+            const auto slot = static_cast<std::size_t>(pane);
+            if((geometry.masks[slot] & bit) == 0) continue;
+            const auto& area = geometry.areas[slot];
+            return {area.x1, area.y1 + kTabH + 8, area.x2, area.y1 + kTabH + 34};
+        }
+    }
+    return {0, 0, -1, -1};
+}
+
 template<void (ScopeView::*Draw)(lv_layer_t*)>
 void ScopeView::drawSurface(lv_event_t* event)
 {
@@ -72,7 +92,7 @@ lv_obj_t* ScopeView::createSurface(int x, int y, int w, int h, lv_event_cb_t dra
 void ScopeView::build()
 {
     toolbarHits_.reserve(16);
-    diagramHits_.reserve(kDiagramSetCapacity * 4 + kNotificationCapacity * 2 + 8);
+    diagramHits_.reserve(kDiagramSetCapacity * 4 + kNotificationCapacity * 2 + 11);
     signalHits_.reserve(kTraceCount + kChannelCount + kActivatorCapacity + 1);
     navHits_.reserve(kNavItemCapacity + 2);
     dialogHits_.reserve(kDialogTileCapacity * 3 + kDialogSectionCapacity +

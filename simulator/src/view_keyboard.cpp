@@ -194,7 +194,7 @@ bool matchNavSearchPage(std::string_view query, MenuPage& outPage)
         {"measurement", MenuPage::Measurement}, {"freq", MenuPage::Measurement}, {"vpp", MenuPage::Measurement},
         {"cursor", MenuPage::Cursor}, {"delta", MenuPage::Cursor},
         {"spectrum", MenuPage::Spectrum}, {"fft", MenuPage::Spectrum}, {"span", MenuPage::Spectrum},
-        {"math", MenuPage::Math},
+        {"math", MenuPage::Math}, {"bus", MenuPage::Bus},
         {"settings", MenuPage::Settings}, {"display", MenuPage::Settings}, {"persist", MenuPage::Settings},
         {"save", MenuPage::SaveRecall}, {"recall", MenuPage::SaveRecall}, {"slot", MenuPage::SaveRecall},
     };

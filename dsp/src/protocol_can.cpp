@@ -113,7 +113,7 @@ void skipToIdle(Line& line, std::size_t lastDominant, double period)
 } // namespace
 
 ProtocolDecodeResult CanDecoder::decode(const ProtocolWaveform& waveform, ProtocolEventSpan output,
-                                        Span<const std::int16_t> transmit) const
+                                        Span<const std::int16_t> transmit, ProtocolEventSink sink) const
 {
     const double period = waveform.sampleRateHz / config_.bitRate;
     if (!validLine(waveform.samples, waveform.slicer) || !(waveform.sampleRateHz > 0.0) ||
@@ -122,7 +122,7 @@ ProtocolDecodeResult CanDecoder::decode(const ProtocolWaveform& waveform, Protoc
                                !validLine(transmit, config_.transmitSlicer)))) return {};
     Line line(waveform.samples, waveform.slicer);
     Line tx(transmit, config_.transmitSlicer);
-    Events events(output);
+    Events events(output, sink);
     constexpr auto bus = ProtocolKind::Can;
     events.result.estimatedBaud = config_.bitRate;
     line.advance();

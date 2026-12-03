@@ -47,6 +47,7 @@ constexpr int kStatusX = 1020;
 
 /* Result table strip under the diagrams (44 px touch-friendly tab strip). */
 constexpr int kResultTableH = 114;
+constexpr int kBusTableH = 114;
 constexpr int kResultTabH = 44;
 constexpr int kResultTab1W = 240;
 constexpr int kResultTab2W = 200;

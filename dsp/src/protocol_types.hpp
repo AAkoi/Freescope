@@ -45,6 +45,16 @@ struct ProtocolEvent {
 
 using ProtocolEventSpan = Span<ProtocolEvent>;
 
+struct ProtocolEventSink {
+    void (*emit)(void*, const ProtocolEvent&) = nullptr;
+    void* context = nullptr;
+};
+
+struct ProtocolSearchCursor {
+    std::size_t next = 0;
+    bool active = false;
+};
+
 struct ProtocolDecodeResult {
     // Borrows the populated prefix of the caller's output buffer.
     Span<const ProtocolEvent> events{};

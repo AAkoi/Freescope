@@ -2,6 +2,8 @@
 
 #include "scope_ui_state.hpp"
 #include "scope_limits.hpp"
+#include "protocol_i2c.hpp"
+#include "protocol_spi.hpp"
 
 #include <array>
 #include <cstdint>
@@ -20,7 +22,7 @@ enum class ValueUnitKind { None, Voltage, Time, Divisions, Frequency, Percent, I
 
 enum class CaptureMode { Auto, Normal, Single };
 enum class MenuPage { Vertical, Horizontal, Trigger, Acquisition, Measurement, Cursor,
-                      Spectrum, SaveRecall, Settings, Math };
+                      Spectrum, SaveRecall, Settings, Math, Bus };
 enum class Waveform { Sine, Square, Triangle, Pulse };
 enum class Coupling { DC, AC, GND };
 enum class Bandwidth { Full, Limit20MHz, Limit200MHz };
@@ -37,6 +39,38 @@ enum class SpectrumAvgMode : std::uint8_t { Off, Rms, MaxHold, MinHold };
 enum class MathOperation { Add, Subtract, Multiply, Invert, Fft, Divide, Abs, Sqrt, Differentiate, Integrate };
 enum class PersistenceMode { Off, Short, Infinite };
 enum class TraceStyle { Dots, Vectors };
+
+enum class BusSearchMode : std::uint8_t { Any, Error, ValueOrId };
+
+struct BusConfig {
+    bool enabled = false;
+    freescope::dsp::ProtocolKind protocol = freescope::dsp::ProtocolKind::Uart;
+    std::array<std::uint8_t, 3> sources{{0, 1, 2}};
+    float thresholdMv = 0.0f;
+    float hysteresisMv = 20.0f;
+    std::uint32_t baudRate = 115200;
+    bool autoBaud = false;
+    freescope::dsp::BitOrder bitOrder = freescope::dsp::BitOrder::LsbFirst;
+    std::uint8_t polarity = 0;
+    float samplePoint = 0.5f;
+    std::uint8_t displayFormat = 0;
+    BusSearchMode searchMode = BusSearchMode::Any;
+    std::uint32_t searchValue = 0;
+    bool demo = false;
+    std::uint8_t sourceCount = 2;
+    std::uint8_t linLength = 8;
+
+    bool operator==(const BusConfig& other) const;
+    bool valid() const;
+};
+
+constexpr std::size_t kBusEventCapacity = 32;
+constexpr std::size_t kBusEventPageSize = 4;
+constexpr std::size_t kBusSearchSamplesPerTick = 65536;
+
+std::string_view busProtocolName(dsp::ProtocolKind protocol);
+Text32 busEventLabel(const dsp::ProtocolEvent& event, std::uint8_t displayFormat);
+std::uint32_t busEventColor(const dsp::ProtocolEvent& event);
 
 struct SpectrumAxis {
     double startHz = 0.0;
@@ -214,6 +248,22 @@ public:
     double zoomSecondsPerDivision() const;
     double zoomScreenTime(double fraction) const;
     const DisplaySettingsState& displaySettings() const;
+    const BusConfig& busConfig() const;
+    const std::array<freescope::dsp::ProtocolEvent, kBusEventCapacity>& busEvents() const;
+    std::size_t busEventCount() const;
+    std::size_t busEventPage() const;
+    bool configureBus(const BusConfig& config);
+    void setBusProtocol(dsp::ProtocolKind protocol);
+    void setBusEventPage(std::size_t page);
+    std::size_t busEventPageCount() const;
+    double busEventTime(dsp::SampleIndex sample) const;
+    bool busSearchActive() const { return busSearch_.active; }
+    bool busSearchExhausted() const { return busSearchExhausted_; }
+    std::size_t busSearchPosition() const { return busSearch_.next; }
+    const std::optional<dsp::ProtocolEvent>& busSearchMatch() const { return busSearchMatch_; }
+    bool startBusSearch();
+    void tickBus();
+    ExternalCaptureView busDemoCapture() const;
 
     double screenTime(double fraction) const;
     double sampleVoltage(std::size_t ch, double t) const;
@@ -380,6 +430,7 @@ private:
         bool xyMode = false;
         bool refEnabled = false;
         DisplaySettingsState display;
+        BusConfig bus;
     };
 
     struct Trace {
@@ -477,6 +528,25 @@ private:
     double triggerElapsed_ = 0.0;
     StaticVector<Trace, kHistoryCapacity> traces_;
     std::uint64_t nextTraceIndex_ = 1;
+    void resetBus();
+    void refreshBusEvents();
+    dsp::ProtocolDecodeResult decodeBus(const ExternalCaptureView& capture, std::size_t first,
+                                        std::size_t count, dsp::ProtocolEventSink sink,
+                                        dsp::I2cDecodeState* i2c = nullptr,
+                                        dsp::SpiDecodeState* spi = nullptr) const;
+    std::array<freescope::dsp::ProtocolEvent, kBusEventCapacity> busEvents_{};
+    std::size_t busEventCount_ = 0;
+    std::size_t busEventPage_ = 0;
+    dsp::ProtocolSearchCursor busSearch_;
+    dsp::I2cDecodeState busI2cSearch_;
+    dsp::SpiDecodeState busSpiSearch_;
+    std::optional<dsp::ProtocolEvent> busSearchMatch_;
+    std::uint64_t busCaptureRevision_ = 0;
+    double busWindowStart_ = 0.0;
+    double busWindowEnd_ = 0.0;
+    double busPanSeconds_ = 0.0;
+    std::size_t busCaptureSize_ = 0;
+    bool busSearchExhausted_ = false;
 
     mutable std::uint64_t cachedRevision_ = 0;
     mutable std::uint64_t cachedWaveformRevision_ = 0;

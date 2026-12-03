@@ -413,7 +413,7 @@ void testAxisAndOtherPages()
     assert(header.recordLength == "2.5 kpts" && header.sampleRate == "12.5 GSa/s");
     assert(header.date.size() == 10 && header.time.size() == 8);
     const auto nav = model.navItems();
-    assert(nav.size() == 10 && !nav[7].enabled && nav[1].selected);
+    assert(nav.size() == 11 && !nav[7].enabled && nav[1].selected && nav[8].label == "Bus");
 
     toolbar(model, ToolbarCommand::Settings);
     assert(model.dialog().tiles.size() == 5);
@@ -702,6 +702,248 @@ void testCursorAutosetMathAndZoom()
     edit(model, "Timebase", 1);
     assert(near(model.zoomScreenTime(1.0) - model.zoomScreenTime(0.0),
                 10.0 * model.zoomState().widthFraction * model.secondsPerDivision()));
+}
+
+void testBusDecodeAndSearch()
+{
+    using namespace freescope::dsp;
+    ScopeModel model;
+    const double defaultSample = model.sampleVoltage(0, 0.13e-6);
+    assert(!model.busConfig().enabled);
+    model.tickBus();
+    assert(model.sampleVoltage(0, 0.13e-6) == defaultSample);
+    struct Expected {
+        ProtocolKind protocol;
+        ProtocolEventType event;
+        std::uint32_t value;
+        std::uint32_t id;
+    };
+    constexpr std::array<Expected, 5> cases{{
+        {ProtocolKind::Uart, ProtocolEventType::Data, 0xa6, 0},
+        {ProtocolKind::I2c, ProtocolEventType::Address, 0x50, 0x50},
+        {ProtocolKind::Spi, ProtocolEventType::Word, 0x96, 0},
+        {ProtocolKind::Can, ProtocolEventType::Frame, 0x96a5, 0x123},
+        {ProtocolKind::Lin, ProtocolEventType::Frame, 0x30313233, 0x12},
+    }};
+    for(const auto& expected : cases) {
+        model.setBusProtocol(expected.protocol);
+        auto config = model.busConfig();
+        config.enabled = true;
+        config.demo = true;
+        config.autoBaud = expected.protocol == ProtocolKind::Uart || expected.protocol == ProtocolKind::Lin;
+        assert(model.configureBus(config));
+        assert(model.setTimebaseSecondsPerDivision(1e-3));
+        model.tickBus();
+        const auto* begin = model.busEvents().data();
+        const auto* end = begin + model.busEventCount();
+        const auto* found = std::find_if(begin, end, [&](const ProtocolEvent& event) {
+            return event.type == expected.event && event.value == expected.value && event.id == expected.id;
+        });
+        assert(found != end && found->errorFlags == 0);
+        assert(model.busEventTime(found->endSample) >= model.busEventTime(found->startSample));
+        model.setBusEventPage(1000u);
+        assert(model.busEventPage() + 1u == model.busEventPageCount());
+    }
+
+    ScopeModel deep;
+    auto config = deep.busConfig();
+    config.enabled = true;
+    config.baudRate = 100000;
+    config.searchMode = BusSearchMode::ValueOrId;
+    config.searchValue = 0xa6;
+    assert(deep.configureBus(config));
+    constexpr std::size_t points = 10000000;
+    static std::array<std::int16_t, points> samples;
+    samples.fill(8192);
+    constexpr std::size_t bitSamples = 16;
+    const auto uart = [&](std::size_t start, unsigned value, bool goodStop) {
+        for(unsigned bit = 0; bit < 10u; ++bit) {
+            const bool high = bit == 0u ? false : bit == 9u ? goodStop : ((value >> (bit - 1u)) & 1u) != 0u;
+            std::fill_n(samples.begin() + start + bitSamples * bit, bitSamples, high ? 8192 : -8192);
+        }
+    };
+    constexpr std::size_t match = points - 800;
+    constexpr std::size_t error = points - 400;
+    uart(match, 0xa6, true);
+    uart(error, 0x31, false);
+    ExternalCaptureView capture;
+    capture.channelCount = 1;
+    capture.revision = 1;
+    capture.channels[0] = {samples.data(), nullptr, points, 0, 1.6e6, 1.0 / 64.0, 0.0, {0, 1.0, 0.5, 0.5}};
+    assert(deep.ingestExternalCapture(capture));
+    const auto scan = [&] {
+        assert(deep.startBusSearch());
+        std::size_t ticks = 0;
+        assert(!deep.busSearchMatch());
+        while(deep.busSearchActive()) {
+            const auto before = deep.busSearchPosition();
+            deep.tickBus();
+            assert(deep.busSearchPosition() > before);
+            assert(deep.busSearchPosition() <= before + kBusSearchSamplesPerTick);
+            assert(++ticks <= points / (kBusSearchSamplesPerTick / 2u) + 2u);
+        }
+        assert(ticks >= points / kBusSearchSamplesPerTick);
+    };
+    const auto allocations = gAllocationCount;
+    gCountAllocations = true;
+    scan();
+    assert(deep.busSearchMatch() && deep.busSearchMatch()->startSample == static_cast<SampleIndex>(match));
+    assert(near(deep.screenTime(0.5), deep.busEventTime(static_cast<SampleIndex>(match))));
+    config.searchMode = BusSearchMode::Error;
+    assert(deep.configureBus(config));
+    scan();
+    assert(deep.busSearchMatch() && deep.busSearchMatch()->startSample == static_cast<SampleIndex>(error));
+    assert(deep.busSearchMatch()->errorFlags == FramingError);
+    gCountAllocations = false;
+    assert(gAllocationCount == allocations);
+}
+
+void testMalformedBusCapture()
+{
+    ScopeModel model;
+    model.setBusProtocol(dsp::ProtocolKind::I2c);
+    auto config = model.busConfig();
+    config.enabled = true;
+    config.demo = true;
+    assert(model.configureBus(config));
+    auto capture = model.busDemoCapture();
+    config.demo = false;
+    assert(model.configureBus(config));
+    assert(model.setTimebaseSecondsPerDivision(50e-6));
+
+    const auto check = [&](const ExternalCaptureView& malformed) {
+        assert(!model.ingestExternalCapture(malformed));
+        assert(model.ingestExternalCapture(capture));
+        model.tickBus();
+        assert(model.busEventCount() != 0u);
+
+        // Force malformed metadata past ingestion to exercise the decoder's own checks.
+        auto& stored = const_cast<ExternalCaptureView&>(*model.externalCapture());
+        stored = malformed;
+        stored.revision = ++capture.revision;
+        model.tickBus();
+        assert(model.busEventCount() == 0u);
+        assert(model.startBusSearch());
+        model.tickBus();
+        assert(model.busSearchExhausted() && !model.busSearchMatch() && model.busEventCount() == 0u);
+        ++capture.revision;
+    };
+
+    auto malformed = capture;
+    malformed.channels[0].samples = nullptr;
+    check(malformed);
+    malformed = capture;
+    malformed.channels[1].samples = nullptr;
+    check(malformed);
+    for(double invalid : {0.0, -1.0, std::numeric_limits<double>::infinity(),
+                          std::numeric_limits<double>::quiet_NaN()}) {
+        malformed = capture;
+        malformed.channels[0].sampleRateHz = malformed.channels[1].sampleRateHz = invalid;
+        check(malformed);
+        assert(model.busEventTime(1) == 0.0);
+        malformed = capture;
+        malformed.channels[1].voltsPerCode = invalid;
+        check(malformed);
+    }
+}
+
+void testBusSettingsVersion()
+{
+    ScopeModel model;
+    BusConfig config;
+    config.enabled = true;
+    config.protocol = dsp::ProtocolKind::Spi;
+    config.sources = {3, 0, 2};
+    config.sourceCount = 3;
+    config.baudRate = 2000000;
+    config.thresholdMv = 35.0f;
+    config.hysteresisMv = 15.0f;
+    config.samplePoint = 0.7f;
+    config.polarity = 3;
+    config.bitOrder = dsp::BitOrder::MsbFirst;
+    config.displayFormat = 1;
+    config.searchMode = BusSearchMode::ValueOrId;
+    config.searchValue = 0x1a;
+    config.autoBaud = true;
+    config.demo = true;
+    config.linLength = 3;
+    assert(model.configureBus(config));
+    model.setTriggerWindowLevels(-0.13, 0.17);
+    std::array<std::uint8_t, kSettingsBufferCapacity> blob{};
+    const auto size = model.saveSettings(blob.data(), blob.size());
+    assert(size > 0 && blob[0] == 5);
+    ScopeModel restored;
+    assert(restored.loadSettings(blob.data(), size));
+    assert(restored.busConfig() == config);
+
+    // With no reference or analysis, the final prefix ends with the v5
+    // reference metadata, analysis count, and then the new bus fields.
+    constexpr std::size_t busBytes = 31;
+    constexpr std::size_t refV5Extension = 3 * sizeof(double) + 2;
+    const auto setCrc = [&](std::size_t payloadSize) {
+        std::uint32_t crc = 0xffffffffu;
+        for(std::size_t i = 0; i < payloadSize; ++i) {
+            crc ^= blob[i];
+            for(unsigned bit = 0; bit < 8; ++bit) crc = (crc >> 1u) ^ ((crc & 1u) ? 0xedb88320u : 0u);
+        }
+        crc = ~crc;
+        std::memcpy(blob.data() + payloadSize, &crc, sizeof(crc));
+    };
+    const auto oldV5Payload = size - sizeof(std::uint32_t) - busBytes;
+    setCrc(oldV5Payload);
+    assert(restored.loadSettings(blob.data(), oldV5Payload + sizeof(std::uint32_t)));
+    assert(restored.busConfig() == BusConfig{});
+    const auto analysisOffset = oldV5Payload - sizeof(std::uint32_t);
+    std::memmove(blob.data() + analysisOffset - refV5Extension, blob.data() + analysisOffset, sizeof(std::uint32_t));
+    blob[0] = 4;
+    const auto v4Payload = oldV5Payload - refV5Extension;
+    setCrc(v4Payload);
+    assert(restored.loadSettings(blob.data(), v4Payload + sizeof(std::uint32_t)));
+    assert(restored.busConfig() == BusConfig{});
+    assert(std::abs(restored.triggerLowerLevelVolts() - (-0.13)) < 1e-6);
+}
+
+void testClockedBusSearchAcrossChunks()
+{
+    using namespace freescope::dsp;
+    for(const auto protocol : {ProtocolKind::I2c, ProtocolKind::Spi}) {
+        ScopeModel model;
+        model.setBusProtocol(protocol);
+        auto config = model.busConfig();
+        config.enabled = true;
+        config.demo = true;
+        assert(model.configureBus(config));
+        const auto demo = model.busDemoCapture();
+        constexpr auto chunk = kBusSearchSamplesPerTick;
+        constexpr auto start = chunk - 96u;
+        constexpr auto points = chunk + 1024u;
+        static std::array<std::array<std::int16_t, points>, 2> lines;
+        ExternalCaptureView capture;
+        capture.channelCount = 2;
+        capture.revision = 1;
+        for(std::size_t role = 0; role < lines.size(); ++role) {
+            const auto& line = demo.channels[role];
+            lines[role].fill(line.samples[0]);
+            std::copy_n(line.samples, line.sampleCount, lines[role].begin() + start);
+            capture.channels[role] = line;
+            capture.channels[role].samples = lines[role].data();
+            capture.channels[role].sampleCount = points;
+        }
+        config.demo = false;
+        config.searchValue = protocol == ProtocolKind::I2c ? 0x50u : 0x96u;
+        config.searchMode = BusSearchMode::ValueOrId;
+        assert(model.configureBus(config));
+        assert(model.ingestExternalCapture(capture));
+        assert(model.startBusSearch());
+        model.tickBus();
+        assert(model.busSearchActive() && model.busSearchPosition() == chunk);
+        model.tickBus();
+        assert(model.busSearchMatch() && model.busSearchMatch()->value == config.searchValue);
+        assert(model.busSearchMatch()->startSample < static_cast<SampleIndex>(chunk));
+        assert(model.startBusSearch());
+        model.tickBus();
+        assert(model.busSearchExhausted());
+    }
 }
 
 void testSettingsSerializationAndCsv()
@@ -1604,6 +1846,10 @@ int main()
     testAcquisitionAndMeasurementFeatures();
     testCursorAutosetMathAndZoom();
     testSettingsSerializationAndCsv();
+    testBusDecodeAndSearch();
+    testMalformedBusCapture();
+    testBusSettingsVersion();
+    testClockedBusSearchAcrossChunks();
     testNotificationsToastAndSaveRecallSlots();
     testZeroAllocationsAndModelSize();
     testUiAuditRegressions();

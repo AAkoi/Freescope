@@ -84,7 +84,8 @@ static int is_amp_scope_command(const char *line)
     return strncmp(line, "ACQ:", 4u) == 0 || strncmp(line, "CH", 2u) == 0 ||
            strncmp(line, "TIM:", 4u) == 0 || strncmp(line, "TRIG:", 5u) == 0 ||
            strncmp(line, "UI:", 3u) == 0 || strncmp(line, "WAVES:", 6u) == 0 ||
-           strncmp(line, "DISP:", 5u) == 0 || strncmp(line, "SPEC:", 5u) == 0;
+           strncmp(line, "DISP:", 5u) == 0 || strncmp(line, "SPEC:", 5u) == 0 ||
+           strncmp(line, "BUS:", 4u) == 0;
 }
 
 static size_t append_amp_text(char *out, size_t cap, size_t pos, const char *text)

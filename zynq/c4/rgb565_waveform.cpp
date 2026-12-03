@@ -22,6 +22,7 @@ namespace {
 
 constexpr int kWidth = 2160;
 constexpr int kHeight = 1080;
+constexpr int kMaxGlobalClips = 12;
 constexpr std::size_t kFrameBytes = static_cast<std::size_t>(kWidth) * kHeight * sizeof(std::uint16_t);
 constexpr std::uint8_t kPhosphorHitBoost = 22U;
 constexpr std::uint8_t kPhosphorDecayStep = 5U;
@@ -85,35 +86,43 @@ std::uint64_t computeAxisHash(const ScopeModel& model, const DiagramGeometry& g)
 }
 
 int collectGlobalClips(const ScopeModel& model, const ScopeView& view,
-                       const DiagramGeometry& geometry, lv_area_t out[8])
+                       const DiagramGeometry& geometry, lv_area_t (&out)[kMaxGlobalClips])
 {
     int count = 0;
+    const auto push = [&](lv_area_t area) {
+        if(count < kMaxGlobalClips) out[count++] = area;
+    };
     if(model.menuOpen()) {
-        out[count++] = ui::pixelArea(
-            ui::kDialogArea.x1, ui::kDialogArea.y1, ui::kNavArea.x2, ui::kNavArea.y2);
+        push(ui::pixelArea(ui::kDialogArea.x1, ui::kDialogArea.y1, ui::kNavArea.x2, ui::kNavArea.y2));
+    }
+    if(model.busConfig().enabled) {
+        const auto table = view.busTableArea();
+        push(ui::pixelArea(table.x1, table.y1, table.x2, table.y2));
+        const auto ribbon = view.busRibbonArea(geometry);
+        if(ribbon.x1 <= ribbon.x2) push(ui::pixelArea(ribbon.x1, ribbon.y1, ribbon.x2, ribbon.y2));
     }
     if(model.toastState().visible) {
         constexpr int tw = 560;
         constexpr int th = 48;
         const int tx = (ui::kScreenW - tw) / 2;
-        const int bottomLimit = model.resultTable().visible
-            ? (ui::kSignalBarY - ui::kResultTableH) : ui::kSignalBarY;
+        const int bottomLimit = model.busConfig().enabled ? view.busTableArea().y1 :
+            (model.resultTable().visible ? ui::kSignalBarY - ui::kResultTableH : ui::kSignalBarY);
         const int ty = bottomLimit - th - 14;
-        out[count++] = ui::pixelArea(tx, ty, tx + tw - 1, ty + th - 1);
+        push(ui::pixelArea(tx, ty, tx + tw - 1, ty + th - 1));
     }
     if(view.notificationsOpen()) {
         constexpr int nw = 420;
         constexpr int nh = 42 + 6 * 48;
         const int nx = ui::kStatusX + 330 + 170 + 330 + 100 - nw;
         const int ny = ui::kDiagramY;
-        out[count++] = ui::pixelArea(nx, ny, nx + nw - 1, ny + nh - 1);
+        push(ui::pixelArea(nx, ny, nx + nw - 1, ny + nh - 1));
     }
     if(view.keyboardOpen()) {
         constexpr int kw = 1760;
         constexpr int kh = 216;
         const int kx = (ui::kScreenW - kw) / 2;
         const int ky = ui::kSignalBarY - kh;
-        out[count++] = ui::pixelArea(kx, ky, kx + kw - 1, ui::kSignalBarY - 1);
+        push(ui::pixelArea(kx, ky, kx + kw - 1, ui::kSignalBarY - 1));
     }
     if(model.spectrumEnabled() && geometry.count > 0) {
         int specPane = 0;
@@ -131,13 +140,13 @@ int collectGlobalClips(const ScopeModel& model, const ScopeView& view,
         const int ih = (area.y2 - area.y1) * 38 / 100;
         const int s_right = area.x2 - 12;
         const int s_top = area.y1 + 14;
-        out[count++] = lv_area_t{s_right - iw, s_top, s_right, s_top + ih};
+        push({s_right - iw, s_top, s_right, s_top + ih});
     }
     if(model.zoomState().active && geometry.count > 0) {
         const auto area = ui::pixelArea(geometry.areas[0].x1, geometry.areas[0].y1,
                                         geometry.areas[0].x2, geometry.areas[0].y2);
         const int zTop = area.y2 - (area.y2 - area.y1) * 30 / 100;
-        out[count++] = lv_area_t{area.x1, zTop, area.x2, area.y2};
+        push({area.x1, zTop, area.x2, area.y2});
     }
     if(model.xyMode() && geometry.count > 0) {
         int xyPane = 0;
@@ -159,7 +168,7 @@ int collectGlobalClips(const ScopeModel& model, const ScopeView& view,
             ? (area.x2 - 12 - (area.x2 - area.x1) * 48 / 100 - 8) : (area.x2 - 22);
         const int sz = std::min<int>({static_cast<int>((area.x2 - area.x1) * 38 / 100), yLim - yt, xLim - xl});
         if(sz >= 72) {
-            out[count++] = lv_area_t{xl, yt, xl + sz, yt + sz};
+            push({xl, yt, xl + sz, yt + sz});
         }
     }
     return count;
@@ -428,7 +437,8 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
                                           std::uint16_t* framebuffer,
                                           WaveformRenderStats& stats)
 {
-    const ExternalCaptureView* capture = model.externalCapture();
+    const auto demo = model.busDemoCapture();
+    const ExternalCaptureView* capture = demo.channelCount != 0u ? &demo : model.externalCapture();
     pane_count_ = 0;
     if(capture == nullptr) {
         return;
@@ -463,7 +473,7 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
         colors[channel] = rgb565(ui::channelColorValue(channel), intensity);
     }
 
-    lv_area_t global_clips[8]{};
+    lv_area_t global_clips[kMaxGlobalClips]{};
     const int global_clip_count = collectGlobalClips(model, view, geometry, global_clips);
 
     for(int pane = 0; pane < geometry.count; ++pane) {
@@ -475,9 +485,9 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
         const int height = lv_area_get_height(&area);
         const int center_y = area.y1 + height / 2;
         const std::uint32_t mask = geometry.masks[static_cast<std::size_t>(pane)];
-        lv_area_t pane_clips[8]{};
+        lv_area_t pane_clips[kMaxGlobalClips]{};
         int pane_clip_count = 0;
-        for(int ci = 0; ci < global_clip_count && pane_clip_count < 8; ++ci) {
+        for(int ci = 0; ci < global_clip_count && pane_clip_count < kMaxGlobalClips; ++ci) {
             const auto& r = global_clips[ci];
             if(r.x2 >= area.x1 && r.x1 <= area.x2 && r.y2 >= area.y1 && r.y1 <= area.y2) {
                 pane_clips[pane_clip_count++] = r;
@@ -831,7 +841,7 @@ WaveformRenderStats Rgb565WaveformRenderer::render(const ScopeModel& model, cons
         phosphor_generation_ = model.persistenceGeneration();
     }
 
-    lv_area_t global_clips[8]{};
+    lv_area_t global_clips[kMaxGlobalClips]{};
     const int global_clip_count = collectGlobalClips(model, view, geometry, global_clips);
     const bool waveformChanged = (model.waveformRevision() != waveform_revision_);
     if(bgChanged) {

@@ -46,12 +46,14 @@ void Events::push(ProtocolKind protocol, ProtocolEventType type, std::size_t sta
                   std::uint8_t dlc, std::uint32_t errors)
 {
     result.errorFlags |= errors;
+    const ProtocolEvent event{static_cast<SampleIndex>(start), static_cast<SampleIndex>(end),
+                              type, protocol, value, aux, id, dlc, errors};
+    if (sink_.emit) sink_.emit(sink_.context, event);
     if (!output_.data || result.events.size == output_.size) {
         ++result.droppedEvents;
         return;
     }
-    output_[result.events.size] = {static_cast<SampleIndex>(start), static_cast<SampleIndex>(end),
-                                   type, protocol, value, aux, id, dlc, errors};
+    output_[result.events.size] = event;
     result.events = {output_.data, result.events.size + 1u};
 }
 

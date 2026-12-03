@@ -20,6 +20,7 @@ Icon iconFor(std::string_view label)
     if(label == "Cursor") return Icon::Cursor;
     if(label == "Spectrum") return Icon::Spectrum;
     if(label == "Math") return Icon::Math;
+    if(label == "Bus") return Icon::Trigger;
     if(label == "Settings") return Icon::Settings;
     return Icon::SaveRecall;
 }

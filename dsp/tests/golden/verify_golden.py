@@ -31,6 +31,8 @@ def build_eval() -> None:
         str(ROOT / "simulator" / "src" / "scope_format.cpp"),
         str(ROOT / "simulator" / "src" / "core_fft.cpp"),
         str(ROOT / "simulator" / "src" / "core_storage.cpp"),
+        str(ROOT / "simulator" / "src" / "core_bus.cpp"),
+        *(str(path) for path in sorted((ROOT / "dsp" / "src").glob("protocol_*.cpp"))),
         "-o", str(EXE),
     ]
     subprocess.run(cmd, check=True)

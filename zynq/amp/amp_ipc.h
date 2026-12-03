@@ -128,7 +128,8 @@ typedef struct {
     volatile uint32_t wave_seq;
     volatile uint32_t wave_generation[FREESCOPE_AMP_WAVE_SLOTS];
     FreescopeAmpWaveSlot waves[FREESCOPE_AMP_WAVE_SLOTS];
-    /* Model-driven UI view-model (JSON) published by CPU0 for the Web client.  ui_gen is a seqlock:
+    /* Model-driven UI view-model (JSON), including serial bus settings and event pages.
+       Published by CPU0 for the Web client. ui_gen is a seqlock:
        odd while CPU0 is writing, even and non-zero when ui_json[0..ui_len) is stable. */
     volatile uint32_t ui_gen;
     volatile uint32_t ui_len;

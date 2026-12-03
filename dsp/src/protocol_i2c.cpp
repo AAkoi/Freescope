@@ -4,35 +4,35 @@ namespace freescope::dsp {
 using namespace protocol_detail;
 
 ProtocolDecodeResult I2cDecoder::decode(Span<const std::int16_t> sda, Span<const std::int16_t> scl,
-                                       ProtocolEventSpan output) const
+                                       ProtocolEventSpan output, ProtocolEventSink sink) const
+{
+    I2cDecodeState state;
+    return step(state, sda, scl, true, output, sink);
+}
+
+ProtocolDecodeResult I2cDecoder::step(I2cDecodeState& state, Span<const std::int16_t> sda,
+                                     Span<const std::int16_t> scl, bool final,
+                                     ProtocolEventSpan output, ProtocolEventSink sink) const
 {
     if (sda.size != scl.size || !validLine(sda, config_.sda) || !validLine(scl, config_.scl)) return {};
-    Line data(sda, config_.sda), clock(scl, config_.scl);
-    Events events(output);
+    Events events(output, sink);
     constexpr auto bus = ProtocolKind::I2c;
-    enum class Field { Header, LowAddress, Payload };
-    Field field = Field::Header;
-    std::uint32_t address = 0;
-    std::uint32_t tenBitAddress = 0;
-    std::uint32_t direction = 0;
-    bool haveTenBitAddress = false;
-    bool active = false;
-    bool haveHeader = false;
-    unsigned bits = 0;
-    bool bitClockEnded = false;
-    std::uint32_t value = 0;
-    std::size_t byteStart = 0;
-    std::size_t byteEnd = 0;
-    std::size_t transactionStart = 0;
-    data.advance();
-    clock.advance();
-    bool previousData = data.level();
-    bool previousClock = clock.level();
-
-    while (data.advance() && clock.advance()) {
-        const auto i = data.index();
-        const bool sdaHigh = data.level();
-        const bool sclHigh = clock.level();
+    using Field = I2cDecodeState::Field;
+    auto& [field, data, clock, address, tenBitAddress, direction, value, byteStart, byteEnd,
+           transactionStart, next, bits, haveTenBitAddress, active, haveHeader, bitClockEnded] = state;
+    if (next == 0u) {
+        data = SchmittSlicer(config_.sda);
+        clock = SchmittSlicer(config_.scl);
+        data.push(static_cast<float>(sda[0]));
+        clock.push(static_cast<float>(scl[0]));
+    }
+    std::size_t sample = next == 0u ? 1u : 0u;
+    for (; sample < sda.size; ++sample) {
+        const auto i = next + sample;
+        const bool previousData = data.level();
+        const bool previousClock = clock.level();
+        const bool sdaHigh = data.push(static_cast<float>(sda[sample]));
+        const bool sclHigh = clock.push(static_cast<float>(scl[sample]));
         if (previousClock && sclHigh && sdaHigh != previousData) {
             if (!sdaHigh) {
                 // Raising SCL to set up a repeated START may contribute one
@@ -109,11 +109,10 @@ ProtocolDecodeResult I2cDecoder::decode(Span<const std::int16_t> sda, Span<const
         } else if (active && previousClock && !sclHigh && bits != 0u) {
             bitClockEnded = true;
         }
-        previousData = sdaHigh;
-        previousClock = sclHigh;
     }
-    if (active) {
-        events.push(bus, ProtocolEventType::Error, transactionStart, sda.size - 1u, 0, 0,
+    next += sda.size;
+    if (final && active) {
+        events.push(bus, ProtocolEventType::Error, transactionStart, next - 1u, 0, 0,
                     address, 0, MissingStopError);
     }
     return events.result;

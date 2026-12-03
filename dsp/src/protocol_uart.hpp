@@ -22,7 +22,7 @@ struct UartConfig {
 class UartDecoder {
 public:
     explicit UartDecoder(UartConfig config = {}) : config_(config) {}
-    ProtocolDecodeResult decode(const ProtocolWaveform& waveform, ProtocolEventSpan output) const;
+    ProtocolDecodeResult decode(const ProtocolWaveform& waveform, ProtocolEventSpan output, ProtocolEventSink sink = {}) const;
 
 private:
     UartConfig config_;

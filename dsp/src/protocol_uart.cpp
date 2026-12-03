@@ -5,7 +5,7 @@
 namespace freescope::dsp {
 using namespace protocol_detail;
 
-ProtocolDecodeResult UartDecoder::decode(const ProtocolWaveform& waveform, ProtocolEventSpan output) const
+ProtocolDecodeResult UartDecoder::decode(const ProtocolWaveform& waveform, ProtocolEventSpan output, ProtocolEventSink sink) const
 {
     auto slicer = waveform.slicer;
     slicer.inverted = slicer.inverted != !config_.idleHigh;
@@ -15,7 +15,7 @@ ProtocolDecodeResult UartDecoder::decode(const ProtocolWaveform& waveform, Proto
         config_.parity > UartParity::Space || config_.stopBits > UartStopBits::Two) return {};
 
     Line line(waveform.samples, slicer);
-    Events events(output);
+    Events events(output, sink);
     double period = waveform.sampleRateHz / config_.baudRate;
     if (config_.autoBaud) period = static_cast<double>(shortestPulse(line, config_.minimumPulseSamples));
     if (!validTiming(period, config_.samplePoint)) {

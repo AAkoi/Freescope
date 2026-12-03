@@ -27,7 +27,8 @@ enum DiagramHitKind { HitDiagramSelect = 1, HitDiagramClose = 2, HitDiagramAdd =
                       HitHostPanel = 22, HitHostPanelClose = 23, HitHostMode = 24,
                       HitHostIpEdit = 25, HitHostIpPreset = 26,
                       HitHostReconnect = 27, HitHostFallbackSim = 28,
-                      HitStatsPrev = 30, HitStatsNext = 31 };
+                      HitStatsPrev = 30, HitStatsNext = 31,
+                      HitBusPrev = 32, HitBusNext = 33, HitBusTable = 34 };
 
 enum class HostUiEvent {
     ToggleLiveMode,
@@ -84,6 +85,8 @@ public:
     DiagramGeometry diagramGeometry() const;
     bool notificationsOpen() const { return infoOpen_; }
     bool keyboardOpen() const { return keyboardOpen_; }
+    lv_area_t busTableArea() const;
+    lv_area_t busRibbonArea(const DiagramGeometry& geometry) const;
     void setHostBadge(const HostBadgeState& badge);
     void setHostActionHandler(HostActionHandler handler, void* context);
 
@@ -116,11 +119,13 @@ private:
     void drawDiagramPane(lv_layer_t* layer, const DiagramGeometry& geometry, int slot);
     void prepareTraces(const DiagramGeometry& geometry);
     void drawTraces(lv_layer_t* layer, int slot);
+    void drawBusRibbon(lv_layer_t* layer, const lv_area_t& area);
     void drawMarkers(lv_layer_t* layer, const lv_area_t& area, std::uint32_t mask);
     void drawOverlays(lv_layer_t* layer, const DiagramGeometry& geometry);
     void drawSpectrumPane(lv_layer_t* layer, const lv_area_t& area);
     void drawTabs(lv_layer_t* layer, const DiagramGeometry& geometry);
     void drawResultTable(lv_layer_t* layer);
+    void drawBusTable(lv_layer_t* layer);
     void drawNotificationPopover(lv_layer_t* layer);
     void drawHostConnectionPopover(lv_layer_t* layer);
     void drawToast(lv_layer_t* layer);

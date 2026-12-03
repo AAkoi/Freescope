@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <charconv>
 #include <limits>
 
 namespace freescope {
@@ -105,6 +106,9 @@ enum class ScopeModel::TileControl {
     ZoomEnable, ZoomWindow, QuickAddRipple, QuickAddPwm, MemoryDepth,
     SpectrumFftSize, SpectrumAvgMode, ResetSpectrumAvg,
     TriggerUpperLevel, TriggerLowerLevel, XyMode, CaptureRef, ClearRef,
+    BusEnable, BusType, BusSource1, BusSource2, BusSource3, BusBaud, BusThreshold,
+    BusDemo, BusSearchMode, BusSearchValue, BusSearchError, BusSearchNext,
+    BusAuto, BusHysteresis, BusOrder, BusPolarity, BusSample, BusFormat, BusLinLength,
 };
 
 DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacity>* controls) const
@@ -341,6 +345,60 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
                     break;
             }
             info(mathOperation() == MathOperation::Fft ? "FFT" : "Formula", mathInfo, 2, 2);
+            break;
+        }
+        case MenuPage::Bus: {
+            const auto& bus = busConfig();
+            using dsp::ProtocolKind;
+            state.sections.push_back("Setup");
+            state.sections.push_back("Timing");
+            state.sections.push_back("Search");
+            state.activeSection = section_;
+            if(section_ == 0) {
+                toggle(Control::BusEnable, "Decode", bus.enabled, 0, 0);
+                add(Control::BusType, "Protocol", busProtocolName(bus.protocol), Kind::Dropdown, 1, 0);
+                const bool clocked = bus.protocol == ProtocolKind::I2c || bus.protocol == ProtocolKind::Spi;
+                add(Control::BusSource1, bus.protocol == ProtocolKind::Spi ? "Clock" :
+                    bus.protocol == ProtocolKind::I2c ? "SDA" : "Source",
+                    channelLabel(bus.sources[0]), Kind::Dropdown, 0, 1);
+                if(clocked) add(Control::BusSource2, bus.protocol == ProtocolKind::I2c ? "SCL" : "MOSI",
+                    channelLabel(bus.sources[1]), Kind::Dropdown, 1, 1);
+                if(bus.protocol == ProtocolKind::Spi) add(Control::BusSource3, "Chip select",
+                    bus.sourceCount >= 3u ? channelLabel(bus.sources[2]) : Text8("Off"), Kind::Dropdown, 0, 2);
+                toggle(Control::BusDemo, "Demo signal", bus.demo, 1, 2);
+                add(Control::BusFormat, "Display", bus.displayFormat == 0 ? "Hex" : "Decimal",
+                    Kind::Dropdown, 0, 3);
+            } else if(section_ == 1) {
+                add(Control::BusBaud, "Bit rate", format::frequency(bus.baudRate), Kind::Value, 0, 0);
+                const bool autoSupported = bus.protocol == ProtocolKind::Uart || bus.protocol == ProtocolKind::Lin;
+                if(autoSupported) toggle(Control::BusAuto, "Auto baud", bus.autoBaud, 1, 0);
+                add(Control::BusThreshold, "Threshold", format::voltage(static_cast<double>(bus.thresholdMv) * 1e-3),
+                    Kind::Value, 0, 1);
+                add(Control::BusHysteresis, "Hysteresis", format::voltage(static_cast<double>(bus.hysteresisMv) * 1e-3),
+                    Kind::Value, 1, 1);
+                const bool spi = bus.protocol == ProtocolKind::Spi;
+                if(spi || bus.protocol == ProtocolKind::Uart) add(Control::BusOrder, "Bit order",
+                    bus.bitOrder == dsp::BitOrder::LsbFirst ? "LSB first" : "MSB first", Kind::Dropdown, 0, 2);
+                add(Control::BusPolarity, spi ? "SPI mode" : "Polarity", spi ? numberText(bus.polarity) :
+                    FixedString<63>(bus.polarity == 0 ? "Normal" : "Inverted"), Kind::Dropdown, 1, 2);
+                if(bus.protocol == ProtocolKind::Can || bus.protocol == ProtocolKind::Uart)
+                    add(Control::BusSample, "Sample point", numberText(static_cast<unsigned>(std::lround(bus.samplePoint * 100.0f))),
+                        Kind::Value, 0, 3);
+                if(bus.protocol == ProtocolKind::Lin)
+                    add(Control::BusLinLength, "Response bytes", numberText(bus.linLength), Kind::Value, 0, 3);
+            } else {
+                constexpr std::array<std::string_view, 3> filters{"Any", "Error", "Value or ID"};
+                add(Control::BusSearchMode, "Filter", filters[static_cast<std::size_t>(bus.searchMode)],
+                    Kind::Dropdown, 0, 0);
+                FixedString<16> value;
+                value.format("%X", static_cast<unsigned>(bus.searchValue));
+                add(Control::BusSearchValue, "Hex value or ID", value.view(), Kind::Text, 1, 0, 1, false,
+                    bus.searchMode == BusSearchMode::ValueOrId);
+                action(Control::BusSearchError, "Search Error", 0, 1, bus.enabled && !busSearchActive());
+                action(Control::BusSearchNext, "Next Match", 1, 1, bus.enabled && !busSearchActive());
+                info("Status", busSearchActive() ? "Searching" : busSearchMatch() ? "Match found" :
+                     busSearchExhausted_ ? "No more matches" : "Ready", 2, 2);
+            }
             break;
         }
         case MenuPage::Settings: {
@@ -794,6 +852,92 @@ void ScopeModel::editTile(int index, int steps)
             settings_.zoom.centerFraction = std::clamp(settings_.zoom.centerFraction,
                 settings_.zoom.widthFraction * 0.5, 1.0 - settings_.zoom.widthFraction * 0.5);
             break;
+        case Control::BusEnable: settings_.bus.enabled = !settings_.bus.enabled; break;
+        case Control::BusDemo: {
+            auto& bus = settings_.bus;
+            bus.demo = !bus.demo;
+            if(bus.demo) {
+                bus.enabled = true;
+                const auto capture = busDemoCapture();
+                settings_.timebaseIndex = 0;
+                const double duration = static_cast<double>(capture.channels[0].sampleCount) /
+                    capture.channels[0].sampleRateHz;
+                while(static_cast<std::size_t>(settings_.timebaseIndex + 1) < kDialogTimebases.size() &&
+                      10.0 * kDialogTimebases[static_cast<std::size_t>(settings_.timebaseIndex)] < duration) {
+                    ++settings_.timebaseIndex;
+                }
+                settings_.horizontalPosition = 0.0;
+                settings_.triggerDelay = 0.0;
+                settings_.zoom.secondsPerDivision = settings_.zoom.widthFraction * secondsPerDivision();
+                for(std::size_t role = 0; role < (bus.protocol == dsp::ProtocolKind::Spi ? bus.sourceCount :
+                    bus.protocol == dsp::ProtocolKind::I2c ? 2u : 1u); ++role) {
+                    const auto source = bus.sources[role];
+                    if(!settings_.channels[source].enabled) toggleChannel(source);
+                }
+            }
+            break;
+        }
+        case Control::BusType:
+            setBusProtocol(static_cast<dsp::ProtocolKind>(cycleIndex(static_cast<int>(settings_.bus.protocol), steps, 5)));
+            return;
+        case Control::BusSource1:
+        case Control::BusSource2: {
+            auto& source = settings_.bus.sources[controls[static_cast<std::size_t>(index)] == Control::BusSource1 ? 0 : 1];
+            source = static_cast<std::uint8_t>(cycleIndex(source, steps, 4));
+            break;
+        }
+        case Control::BusSource3: {
+            auto& bus = settings_.bus;
+            const int selected = cycleIndex(bus.sourceCount >= 3 ? bus.sources[2] + 1 : 0, steps, 5);
+            bus.sourceCount = selected == 0 ? 2 : 3;
+            if(selected != 0) bus.sources[2] = static_cast<std::uint8_t>(selected - 1);
+            break;
+        }
+        case Control::BusBaud:
+            settings_.bus.baudRate = static_cast<std::uint32_t>(std::clamp(
+                static_cast<double>(settings_.bus.baudRate) + 100.0 * steps, 1.0, 1e9));
+            break;
+        case Control::BusThreshold:
+            settings_.bus.thresholdMv = std::clamp(settings_.bus.thresholdMv + 10.0f * static_cast<float>(steps),
+                -1e6f, 1e6f);
+            break;
+        case Control::BusHysteresis:
+            settings_.bus.hysteresisMv = std::clamp(settings_.bus.hysteresisMv + 5.0f * static_cast<float>(steps),
+                0.001f, 1e6f);
+            break;
+        case Control::BusSample:
+            settings_.bus.samplePoint = std::clamp(settings_.bus.samplePoint + 0.01f * static_cast<float>(steps),
+                0.01f, 0.99f);
+            break;
+        case Control::BusLinLength:
+            settings_.bus.linLength = static_cast<std::uint8_t>(std::clamp(settings_.bus.linLength + steps, 1, 8));
+            break;
+        case Control::BusAuto: settings_.bus.autoBaud = !settings_.bus.autoBaud; break;
+        case Control::BusOrder:
+            settings_.bus.bitOrder = static_cast<dsp::BitOrder>(cycleIndex(static_cast<int>(settings_.bus.bitOrder), steps, 2));
+            break;
+        case Control::BusPolarity:
+            settings_.bus.polarity = static_cast<std::uint8_t>(cycleIndex(settings_.bus.polarity, steps,
+                settings_.bus.protocol == dsp::ProtocolKind::Spi ? 4 : 2));
+            break;
+        case Control::BusFormat:
+            settings_.bus.displayFormat = static_cast<std::uint8_t>(cycleIndex(settings_.bus.displayFormat, steps, 2));
+            break;
+        case Control::BusSearchMode:
+            settings_.bus.searchMode = static_cast<BusSearchMode>(cycleIndex(
+                static_cast<int>(settings_.bus.searchMode), steps, 3));
+            break;
+        case Control::BusSearchError: {
+            auto bus = settings_.bus;
+            bus.searchMode = BusSearchMode::Error;
+            configureBus(bus);
+            startBusSearch();
+            return;
+        }
+        case Control::BusSearchNext:
+            startBusSearch();
+            break;
+        case Control::BusSearchValue: break;
         case Control::None:
         case Control::Label:
         case Control::Language:
@@ -830,6 +974,15 @@ void ScopeModel::setTileText(int index, std::string_view value)
     switch(controls[static_cast<std::size_t>(index)]) {
         case TileControl::Label: settings_.channels[selectedChannel_].label = value; break;
         case TileControl::Language: settings_.language = value; break;
+        case TileControl::BusSearchValue: {
+            if(value.substr(0, 2) == "0x" || value.substr(0, 2) == "0X") value.remove_prefix(2);
+            if(value.empty()) return;
+            std::uint32_t parsed = 0;
+            const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed, 16);
+            if(result.ec != std::errc{} || result.ptr != value.data() + value.size()) return;
+            settings_.bus.searchValue = parsed;
+            break;
+        }
         default: return;
     }
     commit(std::move(previous));
@@ -945,6 +1098,41 @@ DropdownOptionList ScopeModel::dropdownOptions(int tileIndex) const
             push("Vectors"); push("Dots");
             list.selected = displaySettings().traceStyle == TraceStyle::Dots ? 1 : 0;
             break;
+        case TileControl::BusType:
+            for(std::size_t i = 0; i < 5; ++i) push(busProtocolName(static_cast<dsp::ProtocolKind>(i)));
+            list.selected = static_cast<int>(settings_.bus.protocol);
+            break;
+        case TileControl::BusSource1:
+        case TileControl::BusSource2:
+        case TileControl::BusSource3: {
+            const auto role = static_cast<std::size_t>(static_cast<int>(controls[idx]) -
+                static_cast<int>(TileControl::BusSource1));
+            if(role == 2) push("Off");
+            push("C1"); push("C2"); push("C3"); push("C4");
+            list.selected = role == 2 ? (settings_.bus.sourceCount >= 3 ? settings_.bus.sources[2] + 1 : 0) :
+                settings_.bus.sources[role];
+            break;
+        }
+        case TileControl::BusOrder:
+            push("LSB first"); push("MSB first");
+            list.selected = static_cast<int>(settings_.bus.bitOrder);
+            break;
+        case TileControl::BusPolarity:
+            if(settings_.bus.protocol == dsp::ProtocolKind::Spi) {
+                push("0"); push("1"); push("2"); push("3");
+            } else {
+                push("Normal"); push("Inverted");
+            }
+            list.selected = settings_.bus.polarity;
+            break;
+        case TileControl::BusFormat:
+            push("Hex"); push("Decimal");
+            list.selected = settings_.bus.displayFormat;
+            break;
+        case TileControl::BusSearchMode:
+            push("Any"); push("Error"); push("Value or ID");
+            list.selected = static_cast<int>(settings_.bus.searchMode);
+            break;
         case TileControl::MemoryDepth:
             for(const auto m : kMemoryDepthNames) push(m);
             list.selected = static_cast<int>(memoryDepth());
@@ -981,6 +1169,11 @@ ValueUnitKind ScopeModel::tileUnitKind(int tileIndex) const
         return ValueUnitKind::None;
     }
     switch(controls[static_cast<std::size_t>(tileIndex)]) {
+        case TileControl::BusBaud: return ValueUnitKind::Frequency;
+        case TileControl::BusThreshold:
+        case TileControl::BusHysteresis: return ValueUnitKind::Voltage;
+        case TileControl::BusSample:
+        case TileControl::BusLinLength: return ValueUnitKind::Integer;
         case TileControl::Scale:
         case TileControl::Offset:
         case TileControl::Level:
@@ -1030,6 +1223,26 @@ bool ScopeModel::setTileNumericValue(int tileIndex, double siValue)
     ChannelState& ch = settings_.channels[selectedChannel_];
     const double chProbe = kProbeMult[std::clamp(ch.probeRatioIndex, 0, 3)];
     switch(controls[static_cast<std::size_t>(tileIndex)]) {
+        case TileControl::BusBaud:
+            if(siValue < 1.0 || siValue > 1e9) return false;
+            settings_.bus.baudRate = static_cast<std::uint32_t>(std::round(siValue));
+            break;
+        case TileControl::BusThreshold:
+            if(std::abs(siValue) > 1000.0) return false;
+            settings_.bus.thresholdMv = static_cast<float>(siValue * 1000.0);
+            break;
+        case TileControl::BusHysteresis:
+            if(siValue < 1e-6 || siValue > 1000.0) return false;
+            settings_.bus.hysteresisMv = static_cast<float>(siValue * 1000.0);
+            break;
+        case TileControl::BusSample:
+            if(siValue < 1.0 || siValue > 99.0) return false;
+            settings_.bus.samplePoint = static_cast<float>(siValue * 0.01);
+            break;
+        case TileControl::BusLinLength:
+            if(siValue < 1.0 || siValue > 8.0 || std::floor(siValue) != siValue) return false;
+            settings_.bus.linLength = static_cast<std::uint8_t>(siValue);
+            break;
         case TileControl::Scale: {
             static constexpr double kScales[] = {0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0};
             const double rawV = std::max(1e-6, std::abs(siValue) / chProbe);

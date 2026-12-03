@@ -82,7 +82,8 @@ FixedString<63> formatResultMetric(MeasurementType type, double value)
 
 int ScopeView::resultTableHeight() const
 {
-    return model_.resultTable().visible ? kResultTableH : 0;
+    return (model_.resultTable().visible ? kResultTableH : 0) +
+        (model_.busConfig().enabled ? kBusTableH : 0);
 }
 
 DiagramGeometry ScopeView::computeGeometry() const
@@ -133,9 +134,11 @@ void ScopeView::drawDiagrams(lv_layer_t* layer)
         drawDiagramPane(layer, g, slot);
     }
     drawOverlays(layer, g);
+    drawBusRibbon(layer, busRibbonArea(g));
     drawTabs(layer, g);
     drawDropPreview(layer, g);
     drawResultTable(layer);
+    drawBusTable(layer);
     drawToast(layer);
     drawNotificationPopover(layer);
     drawHostConnectionPopover(layer);
@@ -148,7 +151,7 @@ void ScopeView::drawToast(lv_layer_t* layer)
     constexpr int width = 560;
     constexpr int height = 48;
     const int x = (kScreenW - width) / 2;
-    const int bottomLimit = model_.resultTable().visible ? (kSignalBarY - kResultTableH) : kSignalBarY;
+    const int bottomLimit = kSignalBarY - resultTableHeight();
     const int y = bottomLimit - height - 14;
     fillRect(layer, x, y, x + width - 1, y + height - 1, deepSlate());
     fillRect(layer, x, y, x + 5, y + height - 1, accent());

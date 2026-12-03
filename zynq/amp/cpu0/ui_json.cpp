@@ -413,6 +413,55 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
             o.str(m.toastState().text.view());
         }
 
+        const auto& bus = m.busConfig();
+        o.key("bus"); o.open('{');
+        o.key("on"); o.boolean(bus.enabled);
+        o.key("type"); o.str(busProtocolName(bus.protocol));
+        o.key("src"); o.open('[');
+        for(std::size_t i = 0; i < bus.sourceCount; ++i) {
+            o.item(); o.num(bus.sources[i] + 1);
+        }
+        o.close(']');
+        o.key("baud"); o.num(bus.baudRate);
+        o.key("mv"); o.real(static_cast<double>(bus.thresholdMv), 3);
+        o.key("hys"); o.real(static_cast<double>(bus.hysteresisMv), 3);
+        o.key("auto"); o.boolean(bus.autoBaud);
+        o.key("order"); o.num(static_cast<int>(bus.bitOrder));
+        o.key("pol"); o.num(bus.polarity);
+        o.key("sample"); o.real(static_cast<double>(bus.samplePoint), 4);
+        o.key("fmt"); o.num(bus.displayFormat);
+        o.key("mode"); o.num(static_cast<int>(bus.searchMode));
+        o.key("value"); o.num(bus.searchValue);
+        o.key("demo"); o.boolean(bus.demo);
+        o.key("length"); o.num(bus.linLength);
+        o.key("page"); o.num(static_cast<long long>(m.busEventPage() + 1u));
+        o.key("pages"); o.num(static_cast<long long>(m.busEventPageCount()));
+        o.key("busy"); o.boolean(m.busSearchActive());
+        o.key("exhausted"); o.boolean(m.busSearchExhausted());
+        if(m.busSearchMatch()) {
+            o.key("match"); o.num(m.busSearchMatch()->startSample);
+        }
+        o.key("events"); o.open('[');
+        const double firstTime = m.screenTime(0.0);
+        const double screenSpan = m.screenTime(1.0) - firstTime;
+        const auto pageFirst = m.busEventPage() * kBusEventPageSize;
+        for(std::size_t i = 0; i < m.busEventCount(); ++i) {
+            const auto& event = m.busEvents()[i];
+            const double start = m.busEventTime(event.startSample);
+            const double end = m.busEventTime(event.endSample);
+            o.item(); o.open('[');
+            o.real(screenSpan > 0.0 ? (start - firstTime) / screenSpan : -1.0, 6);
+            o.item(); o.real(screenSpan > 0.0 ? (end - firstTime) / screenSpan : -1.0, 6);
+            o.item(); o.str(busEventLabel(event, bus.displayFormat).view());
+            o.item(); o.num(busEventColor(event));
+            if(i >= pageFirst && i < pageFirst + kBusEventPageSize) {
+                o.item(); o.str(format::time(start).view());
+                o.item(); o.num(event.errorFlags);
+            }
+            o.close(']');
+        }
+        o.close(']'); o.close('}');
+
         const ResultTableState& rt = m.resultTable();
         o.key("rv"); o.boolean(rt.visible);
         o.key("cursor"); o.boolean(m.cursorsEnabled());

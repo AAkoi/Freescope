@@ -25,6 +25,7 @@ const char* helpTextForPage(MenuPage page)
         case MenuPage::Cursor: return "Cursor: Drag X1/X2 and Y1/Y2 lines directly on grid";
         case MenuPage::Spectrum: return "Spectrum: 1024-pt FFT in dBV; adjust Span & Window";
         case MenuPage::Math: return "Math: Configure M1 Add/Sub/Mul/Inv/FFT from C1-C4";
+        case MenuPage::Bus: return "Bus: Choose decoder and sources, or enable the demo signal";
         case MenuPage::Settings: return "Settings: Adjust intensity, persistence, and trace style";
         case MenuPage::SaveRecall: return "Save/Recall: Store up to 3 complete instrument setups";
     }

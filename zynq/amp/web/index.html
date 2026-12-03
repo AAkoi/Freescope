@@ -57,6 +57,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--b);outline-offs
 .infopop .ih{display:flex;justify-content:space-between;align-items:center;padding:5px 8px;background:var(--s);font-size:11px;font-weight:700}
 .infopop .ib{overflow:auto;padding:6px;display:flex;flex-direction:column;gap:4px;font-size:11px}
 .infopop .ni{padding:4px 6px;background:var(--i);border-left:3px solid var(--b)}
+#busTable .mgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
 .rtbl{min-height:96px;background:#090d10;border-top:2px solid #2b3842;display:none;flex-direction:column;flex:none;width:100%;overflow:hidden}
 .rtabs{min-height:32px;display:flex;align-items:center;background:var(--k);border-bottom:1px solid #253036}
 .rtabs button{min-height:32px;border:0;border-right:1px solid #253036;padding:0 16px;font-size:11px;font-weight:600;background:transparent;color:var(--mu)}
@@ -179,6 +180,12 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--b);outline-offs
   </div>
   <div class="toast" id="toast"></div>
   <div class="infopop" id="ipop"><div class="ih"><span>Notifications</span><div><button onclick="cmd('UI:INFO CLEAR')">Clear all</button> <button onclick="toggleInfo(0)">×</button></div></div><div class="ib" id="ibody"></div></div>
+  <div class="rtbl" id="busTable">
+    <div class="rtabs"><button class="on" onclick="cmd('UI:PAGE 10')">Bus Events</button>
+      <div class="rpager"><button id="busPrev" aria-label="Previous bus event page" onclick="cmd('BUS:PAGE PREV')">&lt;</button><span id="busPage">1/1</span><button id="busNext" aria-label="Next bus event page" onclick="cmd('BUS:PAGE NEXT')">&gt;</button></div>
+    </div>
+    <div class="mgrid" id="busRows"></div>
+  </div>
   <div class="rtbl" id="rtbl">
     <div class="rtabs">
       <button id="rtM" class="on" onclick="rtTab=0;rRes()">Measure</button>
@@ -310,6 +317,41 @@ function rRes(){
     if(mr.length){mr.forEach(r=>cs.push([(r.s<4?'C'+(r.s+1):'M1')+' '+(MN[r.t]||''),r.v?fmtM(r.t,r.c):'---',CC[r.s]||CC[4]]));if(ui.cursor)rt.forEach(([k,v])=>{if(/^(X1|X2|Y1|Y2|Δx|1\/Δx|Δy)$/.test(k))cs.push([k,v,'#a9c7e8']);});}
     else rt.forEach(([k,v])=>cs.push([k,v,'#a8b6bf']));
     bd.innerHTML='<div class="mgrid">'+cs.slice(0,8).map(([k,v,c])=>`<div class="mitem" style="border-left-color:${c}"><span style="color:${c};font-weight:700">${esc(k)}</span><b>${esc(v==='Invalid'?'---':v)}</b></div>`).join('')+'</div>';
+  }
+}
+
+function renderBusTable(){
+  const bus=ui.bus, table=$('busTable'), shown=table.classList.contains('show');
+  table.classList.toggle('show',!!(bus&&bus.on));
+  if(shown!==!!(bus&&bus.on))requestAnimationFrame(rsz);
+  if(!bus||!bus.on)return;
+  const overlayWidth=ui.menu?($('ov').getBoundingClientRect().width||Math.min(680,innerWidth*.65)):0;
+  table.style.width=overlayWidth?'calc(100% - '+Math.round(overlayWidth)+'px)':'100%';
+  $('busPage').textContent=bus.page+'/'+bus.pages;
+  $('busPrev').disabled=bus.page<=1;
+  $('busNext').disabled=bus.page>=bus.pages;
+  const rows=bus.events.filter(event=>event.length>4);
+  const body=$('busRows');
+  body.innerHTML=bus.busy?'Searching':!rows.length?'No events':rows.map(event=>{
+    const color='#'+event[3].toString(16).padStart(6,'0');
+    return '<div class="mitem" style="border-left-color:'+color+'"><span>'+esc(event[4])+
+      '</span><b style="color:'+color+'">'+esc(event[2])+'</b></div>';
+  }).join('');
+}
+function drawBusRibbon(g,w,d,bus){
+  if(!bus.events.length)return;
+  const top=12*d,height=20*d;
+  g.fillStyle='#10191e';g.fillRect(0,top,w,height);
+  g.font='600 '+Math.round(11*d)+'px ui-monospace,monospace';
+  g.textAlign='center';g.textBaseline='middle';g.lineWidth=1;
+  for(const [start,end,label,color] of bus.events){
+    if(end<0||start>1||end<start)continue;
+    const left=cl(start,0,1)*(w-1),right=Math.min(w-1,Math.max(left+2,cl(end,0,1)*(w-1)));
+    g.fillStyle='#16262d';g.fillRect(left,top+1,right-left,height-2);
+    g.strokeStyle='#'+color.toString(16).padStart(6,'0');g.strokeRect(left,top+1,right-left,height-2);
+    if(right-left>=g.measureText(label).width+4*d){
+      g.fillStyle=g.strokeStyle;g.fillText(label,(left+right)/2,top+height/2);
+    }
   }
 }
 
@@ -635,6 +677,8 @@ function drawW(){
         if((ui&&ui.menu&&ui.page===2)||(dg&&dg.k==='tr')){g.strokeStyle='#14C8F0';g.setLineDash([7*d,5*d]);g.lineWidth=1.2*d;g.beginPath();g.moveTo(0,ty);g.lineTo(w,ty);g.stroke();g.setLineDash([]);}
         flg(g,w-10*d,ty,0,'T','#14C8F0',d);
       }
+      const bus=ui&&ui.bus, source=bus&&bus.src[0];
+      if(bus&&bus.on&&pi===ms.findIndex(mask=>mask&(1<<(source-1))))drawBusRibbon(g,w,d,bus);
       const f0=.5-(ui?(ui.hpos||0)/1e4:0);if(f0>=0&&f0<=1){g.fillStyle='#14C8F0';g.beginPath();g.moveTo(f0*w-8*d,1);g.lineTo(f0*w+8*d,1);g.lineTo(f0*w,12*d);g.fill();}
       if(ui&&ui.xy&&pi===cs){
         const sx1=chSl(lf,lm.mask,0,n),sy2=chSl(lf,lm.mask,1,n),xyd=ui.xyd,xl=56*d,yt=12*d;
@@ -717,6 +761,7 @@ function syncDom(){
   const ks=JSON.stringify([ui.cards,ui.act,ui.menu,ron]);if(ks!==kSig){kSig=ks;rSig();}
   const km=JSON.stringify([ui.menu,ui.dlg,ui.nav,ui.run,$('nsrc').value]);if(km!==kMen){kMen=km;rMenu();}
   rRes();
+  renderBusTable();
   if(iopen)rInfo();
 }
 function applyUi(nx){

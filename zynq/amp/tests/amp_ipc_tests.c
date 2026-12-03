@@ -111,11 +111,14 @@ static void test_http_and_websocket_validation(void)
           "completed HTTP parser rejects trailing bytes");
 }
 
+extern int test_amp_bus(void);
+
 int main(void)
 {
     test_command_ring();
     test_response_and_wave_handoff();
     test_http_and_websocket_validation();
+    failures += test_amp_bus();
     if (failures != 0) {
         fprintf(stderr, "%d AMP IPC test(s) failed\n", failures);
         return 1;
