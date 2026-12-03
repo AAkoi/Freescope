@@ -289,26 +289,21 @@ void ScopeView::drawMarkers(lv_layer_t* layer, const lv_area_t& a, std::uint32_t
 
 void ScopeView::drawOverlays(lv_layer_t* layer, const DiagramGeometry& g)
 {
-    int pane = 0;
-    for(int slot = 0; slot < g.count; ++slot) {
-        if((g.masks[static_cast<std::size_t>(slot)] & (1U << model_.selectedChannelIndex())) != 0U) {
-            pane = slot;
-            break;
-        }
-    }
+    const int pane = selectedPaneSlot(g);
     const lv_area_t& a = g.areas[static_cast<std::size_t>(pane)];
     const int w = a.x2 - a.x1;
+    const bool paneTouchesTop = (a.y1 == g.bounds.y1);
 
     if(model_.cursorsEnabled()) {
         const double fractions[2] = {model_.cursorOneFraction(), model_.cursorTwoFraction()};
-        const bool zActive = model_.zoomState().active && pane == 0;
+        const bool zActive = model_.zoomState().active;
         const int zTop = zActive ? (a.y2 - (a.y2 - a.y1) * 30 / 100) : a.y2;
         const double z0 = zActive ? std::clamp(model_.zoomState().centerFraction - model_.zoomState().widthFraction * 0.5, 0.0, 1.0) : 0.0;
         const double z1 = zActive ? std::clamp(model_.zoomState().centerFraction + model_.zoomState().widthFraction * 0.5, 0.0, 1.0) : 1.0;
         for(int i = 0; i < 2; ++i) {
             const int x = a.x1 + static_cast<int>(fractions[i] * w);
             drawLine(layer, x, a.y1, x, zTop, cursorSteel(), 2, LV_OPA_COVER, 10, 8);
-            drawText(layer, i == 0 ? "X1" : "X2", x + 6, a.y1 + 40, 40, font(FontSize::Tiny), cursorSteel());
+            drawText(layer, i == 0 ? "X1" : "X2", x + 6, a.y1 + (paneTouchesTop ? (kTabH + 12) : 14), 40, font(FontSize::Tiny), cursorSteel());
             if(zActive && z1 > z0 && fractions[i] >= z0 && fractions[i] <= z1) {
                 const int zx = a.x1 + static_cast<int>(((fractions[i] - z0) / (z1 - z0)) * w);
                 drawLine(layer, zx, zTop + 2, zx, a.y2, cursorSteel(), 2, LV_OPA_COVER, 8, 5);
@@ -390,14 +385,15 @@ void ScopeView::drawOverlays(lv_layer_t* layer, const DiagramGeometry& g)
         } else {
             std::snprintf(refTag, sizeof(refTag), "REF C%u %s/", static_cast<unsigned>(refCh + 1), tbTxt.c_str());
         }
-        drawText(layer, refTag, ra.x2 - 170, ra.y1 + 6, 158, font(FontSize::Tiny), refCol, LV_TEXT_ALIGN_RIGHT);
+        const int refTagY = ra.y1 + ((ra.y1 == g.bounds.y1) ? (kTabH + 10) : 6);
+        drawText(layer, refTag, ra.x2 - 170, refTagY, 158, font(FontSize::Tiny), refCol, LV_TEXT_ALIGN_RIGHT);
     }
 
     if(model_.xyMode()) {
         const int xl = a.x1 + 92;
-        const int yt = a.y1 + 14;
-        const int yLim = (pane == 0 && model_.zoomState().active)
-            ? (a.y2 - (a.y2 - a.y1) * 30 / 100 - 8) : (a.y2 - 22);
+        const int yt = a.y1 + (paneTouchesTop ? (kTabH + 10) : 14);
+        const int yLim = model_.zoomState().active
+            ? (a.y2 - (a.y2 - a.y1) * 30 / 100 - 8) : (a.y2 - 26);
         const int xLim = model_.spectrumEnabled()
             ? (a.x2 - 12 - (a.x2 - a.x1) * 48 / 100 - 8) : (a.x2 - 22);
         const int sz = std::min<int>({static_cast<int>((a.x2 - a.x1) * 38 / 100), yLim - yt, xLim - xl});
@@ -411,32 +407,57 @@ void ScopeView::drawOverlays(lv_layer_t* layer, const DiagramGeometry& g)
             drawLine(layer, xl, cy, xr, cy, gridDot(), 1, LV_OPA_70);
             drawLine(layer, cx, yt, cx, yb, gridDot(), 1, LV_OPA_70);
             drawText(layer, "XY (C1 vs C2)", xl + 6, yt + 3, sz - 12, font(FontSize::Tiny), triggerCyan());
+            static constexpr double kProbeMult[4] = {1.0, 10.0, 100.0, 1000.0};
+            const auto& ch1 = model_.channels()[0];
+            const auto& ch2 = model_.channels()[1];
+            const auto xScaleTxt = format::voltage(ch1.voltsPerDivision * kProbeMult[std::clamp(ch1.probeRatioIndex, 0, 3)]);
+            const auto yScaleTxt = format::voltage(ch2.voltsPerDivision * kProbeMult[std::clamp(ch2.probeRatioIndex, 0, 3)]);
+            char yLbl[32];
+            char xLbl[32];
+            std::snprintf(yLbl, sizeof(yLbl), "Y:C2 %s/", yScaleTxt.c_str());
+            std::snprintf(xLbl, sizeof(xLbl), "X:C1 %s/", xScaleTxt.c_str());
+            drawText(layer, yLbl, xl + 6, yt + 19, sz - 12, font(FontSize::Tiny), channelColor(1));
+            drawText(layer, xLbl, xl + 6, yb - 18, sz - 12, font(FontSize::Tiny), channelColor(0), LV_TEXT_ALIGN_RIGHT);
             const double t0 = model_.screenTime(0.0);
             const double span = model_.screenTime(1.0) - t0;
-            constexpr int kXyPts = 192;
+            /* Offline sim: cap XY sweep to 4 us (full 4:3 Lissajous period) at 512 pts so slow
+               timebases never undersample/alias into jagged chord polygons. */
+            const bool offlineSim = (model_.externalCapture() == nullptr);
+            const double xySpan = offlineSim ? std::min(span, 4.0e-6) : span;
+            const double xyT0 = (offlineSim && xySpan < span)
+                                    ? (model_.screenTime(0.5) - 0.5 * xySpan)
+                                    : t0;
+            constexpr int kXyPts = 512;
             int ox = cx, oy = cy;
             for(int i = 0; i < kXyPts; ++i) {
-                const double t = t0 + (static_cast<double>(i) / static_cast<double>(kXyPts - 1)) * span;
-                const double dx = std::clamp(model_.displayDivisions(0, model_.sampleVoltage(0, t)) / 5.0, -0.96, 0.96);
-                const double dy = std::clamp(model_.displayDivisions(1, model_.sampleVoltage(1, t)) / 5.0, -0.96, 0.96);
-                const int nx = cx + static_cast<int>(std::lround(dx * (sz * 0.45)));
-                const int ny = cy - static_cast<int>(std::lround(dy * (sz * 0.45)));
+                const double t = xyT0 + (static_cast<double>(i) / static_cast<double>(kXyPts - 1)) * xySpan;
+                const double vx = ch1.enabled ? model_.sampleVoltage(0, t) : 0.0;
+                const double vy = ch2.enabled ? model_.sampleVoltage(1, t) : 0.0;
+                const double dx = std::clamp(model_.displayDivisions(0, vx) / 5.0, -0.94, 0.94);
+                const double dy = std::clamp(model_.displayDivisions(1, vy) / 5.0, -0.94, 0.94);
+                const int nx = cx + static_cast<int>(std::lround(dx * (sz * 0.44)));
+                const int ny = cy - static_cast<int>(std::lround(dy * (sz * 0.44)));
                 if(i > 0) drawLine(layer, ox, oy, nx, ny, triggerCyan(), 1, LV_OPA_COVER);
                 ox = nx;
                 oy = ny;
             }
+            if(!ch1.enabled || !ch2.enabled) {
+                drawText(layer, !ch1.enabled && !ch2.enabled ? "C1/C2 Off" : (!ch1.enabled ? "C1 Off" : "C2 Off"),
+                         xl + 6, cy - 8, sz - 12, font(FontSize::Tiny), textSecondary(), LV_TEXT_ALIGN_CENTER);
+            }
+            diagramHits_.push_back({{xl, yt, xr, yb}, HitOverlayPassive, 0, 0});
         }
     }
 
     if(model_.spectrumEnabled()) {
-        drawSpectrumPane(layer, a);
+        drawSpectrumPane(layer, a, paneTouchesTop, model_.zoomState().active);
     }
 }
 
 /* Spectrum inset: unified high-precision FFT from calculateSpectrumAnalysis(),
-   dBV vertical axis, linear frequency scaled by spectrumSpanHz(), Top-5 harmonic peak markers,
-   RBW, and ENBW-calibrated THD/SNR/SFDR/ENOB metrics. */
-void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
+   dBV vertical axis, linear frequency X-axis ticks & vertical grid scaled by spectrumSpanHz(),
+   Top-5 harmonic peak markers, RBW, and ENBW-calibrated THD/SNR/SFDR/ENOB metrics. */
+void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a, bool belowTopStrip, bool zoomActive)
 {
     static SpectrumAnalysisResult spec{};
     if(!calculateSpectrumAnalysis(model_, spec) || !spec.valid || spec.displayCount < 2) {
@@ -444,34 +465,94 @@ void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
     }
 
     const int iw = (a.x2 - a.x1) * 48 / 100;
-    const int ih = (a.y2 - a.y1) * 38 / 100;
+    const lv_area_t ribbon = busRibbonArea(computeGeometry());
+    const bool hasRibbonInPane = (ribbon.x2 >= ribbon.x1 && ribbon.y1 >= a.y1 && ribbon.y1 <= a.y2 &&
+                                  ribbon.x1 >= a.x1 && ribbon.x2 <= a.x2);
+    const int topClearance = std::max<int>(belowTopStrip ? (kTabH + 10) : 14,
+                                           hasRibbonInPane ? (ribbon.y2 - a.y1 + 6) : 14);
+    int top = a.y1 + topClearance;
+    const int yMax = zoomActive ? (a.y2 - (a.y2 - a.y1) * 30 / 100 - 8) : (a.y2 - 26);
+    int availH = yMax - top;
+    if(availH < 72 && hasRibbonInPane) {
+        /* Fallback in ultra-short split panes: align to top clearance so Spectrum stays visible. */
+        top = a.y1 + (belowTopStrip ? (kTabH + 6) : 4);
+        availH = yMax - top;
+    }
+    if(availH < 44 || iw < 200) {
+        return;
+    }
+    const int ih = std::min<int>(availH, std::max<int>(160, static_cast<int>((a.y2 - a.y1) * 40 / 100)));
+    const bool compact = (ih < 120);
+    const bool ultraCompact = (ih < 72);
     const int right = a.x2 - 12;
-    const int top = a.y1 + 14;
     const int left = right - iw;
     fillRect(layer, left, top, right, top + ih, resultBlack(), LV_OPA_90);
     strokeRect(layer, left, top, right, top + ih, seam(), 1);
+    diagramHits_.push_back({{left, top, right, top + ih}, HitOverlayPassive, 0, 0});
 
     constexpr double kTopDb = 0.0;
     constexpr double kBottomDb = -140.0;
-    const auto width = static_cast<double>(iw);
-    const int plotTop = top + 34;
-    const int plotBottom = top + ih - 22;
+    const int plotLeft = left + 36;
+    const int plotRight = right - 8;
+    const auto plotW = static_cast<double>(std::max(1, plotRight - plotLeft));
+    const int plotTop = top + (compact ? 18 : 36);
+    const int plotBottom = top + ih - (ultraCompact ? 4 : 22);
     const auto dbToY = [&](double db) {
         const double t = (db - kBottomDb) / (kTopDb - kBottomDb);
-        return plotBottom - static_cast<int>(std::clamp(t, 0.0, 1.0) * (plotBottom - plotTop));
+        return plotBottom - static_cast<int>(std::clamp(t, 0.0, 1.0) * std::max(1, plotBottom - plotTop));
     };
 
-    /* Dotted horizontal grid every 20 dBV, labelled on the left. */
-    for(int db = -20; db > -140; db -= 20) {
-        const int y = dbToY(static_cast<double>(db));
-        for(int x = left + 4; x < right - 4; x += 8) {
-            fillRect(layer, x, y, x + 2, y, gridDot());
+    /* Dotted horizontal grid every 20 dBV, labelled in left axis gutter. */
+    if(!ultraCompact) {
+        for(int db = -20; db > -140; db -= 20) {
+            const int y = dbToY(static_cast<double>(db));
+            for(int x = plotLeft; x < plotRight; x += 8) {
+                fillRect(layer, x, y, x + 2, y, gridDot());
+            }
+            char level_label[16]{};
+            const auto level_text = std::to_chars(level_label, level_label + sizeof(level_label), db);
+            drawText(layer, std::string_view(level_label,
+                     static_cast<std::size_t>(level_text.ptr - level_label)), left + 2, y - 9,
+                     32, font(FontSize::Tiny), textDisabled(), LV_TEXT_ALIGN_RIGHT);
         }
-        char level_label[16]{};
-        const auto level_text = std::to_chars(level_label, level_label + sizeof(level_label), db);
-        drawText(layer, std::string_view(level_label,
-                 static_cast<std::size_t>(level_text.ptr - level_label)), left + 4, y - 11,
-                 40, font(FontSize::Tiny), textDisabled());
+    }
+
+    /* Dotted vertical frequency grid & X-axis frequency tick labels (0, 25%, 50%, 75%, 100%). */
+    const auto formatFreqTick = [](double hz, char* buf, std::size_t cap) {
+        if(hz < 1.0) {
+            std::snprintf(buf, cap, "0 Hz");
+        } else if(hz >= 1e6) {
+            const double m = hz / 1e6;
+            if(m >= 10.0) std::snprintf(buf, cap, "%.1fM", m);
+            else std::snprintf(buf, cap, "%.2fM", m);
+        } else if(hz >= 1e3) {
+            const double k = hz / 1e3;
+            if(k >= 100.0) std::snprintf(buf, cap, "%.0fk", k);
+            else if(k >= 10.0) std::snprintf(buf, cap, "%.1fk", k);
+            else std::snprintf(buf, cap, "%.2fk", k);
+        } else {
+            std::snprintf(buf, cap, "%.0fHz", hz);
+        }
+    };
+    drawLine(layer, plotLeft, plotBottom, plotRight, plotBottom, gridAxis(), 1, LV_OPA_70);
+    if(!ultraCompact) {
+        for(int tick = 0; tick <= 4; ++tick) {
+            const double frac = static_cast<double>(tick) * 0.25;
+            const int tx = plotLeft + static_cast<int>(std::lround(frac * plotW));
+            if(tick > 0 && tick < 4) {
+                for(int y = plotTop; y < plotBottom; y += 8) {
+                    fillRect(layer, tx, y, tx, y + 2, gridDot());
+                }
+            }
+            drawLine(layer, tx, plotBottom, tx, plotBottom + 4, gridAxis(), 1);
+            char fLbl[20]{};
+            formatFreqTick(frac * spec.maxShownHz, fLbl, sizeof(fLbl));
+            const int lblW = 64;
+            const lv_text_align_t align = tick == 0 ? LV_TEXT_ALIGN_LEFT
+                                                    : (tick == 4 ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_CENTER);
+            const int lx = tick == 0 ? plotLeft : (tick == 4 ? (plotRight - lblW) : (tx - lblW / 2));
+            drawText(layer, fLbl, lx, plotBottom + 5, lblW, font(FontSize::Tiny), textSecondary(), align);
+        }
     }
 
     const lv_color_t ink = channelColor(spec.sourceChannel);
@@ -479,7 +560,7 @@ void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
     int previousX = -1;
     int previousY = 0;
     for(std::size_t i = 0; i < spec.displayCount; ++i) {
-        const int x = left + static_cast<int>((static_cast<double>(i) / xDen) * width);
+        const int x = plotLeft + static_cast<int>((static_cast<double>(i) / xDen) * plotW);
         const int y = dbToY(static_cast<double>(spec.displayDbv[i]));
         fillRect(layer, x, y, x + 1, plotBottom, ink, LV_OPA_30);
         if(previousX >= 0) {
@@ -493,7 +574,7 @@ void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
     for(std::size_t p = 0; p < spec.peakCount; ++p) {
         const auto& pk = spec.peaks[p];
         if(!pk.valid) continue;
-        const int px = left + static_cast<int>(pk.displayFrac * width);
+        const int px = plotLeft + static_cast<int>(pk.displayFrac * plotW);
         const int py = dbToY(pk.dbv);
         const lv_color_t badgeCol = pk.harmonicOrder == 1 ? accent()
                                     : (pk.harmonicOrder >= 2 ? hex(0xF5B700) : cursorSteel());
@@ -501,7 +582,7 @@ void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
         char tag[8];
         if(pk.harmonicOrder >= 1) std::snprintf(tag, sizeof(tag), "H%u", static_cast<unsigned>(pk.harmonicOrder));
         else std::snprintf(tag, sizeof(tag), "S%u", static_cast<unsigned>(p + 1));
-        drawText(layer, tag, std::clamp(px - 10, left + 2, right - 26), std::max(plotTop, py - 24),
+        drawText(layer, tag, std::clamp(px - 13, plotLeft, plotRight - 26), std::max(plotTop, py - 24),
                  26, font(FontSize::Tiny), badgeCol, LV_TEXT_ALIGN_CENTER);
     }
 
@@ -514,17 +595,14 @@ void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
                   static_cast<unsigned>(spec.sourceChannel + 1), kWinNames[winIdx],
                   static_cast<unsigned>(spec.fftSize), kAvgNames[avgIdx]);
     const int innerW = std::max(40, iw - 12);
-    const int leftW = std::min(210, innerW / 2);
+    const int leftW = std::min(220, innerW * 52 / 100);
     drawText(layer, hdr, left + 6, top + 2, leftW, font(FontSize::Tiny), textSecondary());
 
     char line1[64];
     char line2[96];
     if(spec.metricsValid) {
-        if(spec.fundHz >= 1e6) {
-            std::snprintf(line1, sizeof(line1), "f1 %.3f MHz  %.1f dBV", spec.fundHz / 1e6, spec.fundDbv);
-        } else {
-            std::snprintf(line1, sizeof(line1), "f1 %.3g kHz  %.1f dBV", spec.fundHz / 1e3, spec.fundDbv);
-        }
+        const auto f1Txt = format::frequency(spec.fundHz);
+        std::snprintf(line1, sizeof(line1), "f1 %s  %.1f dBV", f1Txt.c_str(), spec.fundDbv);
         std::snprintf(line2, sizeof(line2), "THD %.1f dB  SNR %.1f  SFDR %.1f  ENOB %.1f",
                       spec.thdDb, spec.snrDb, spec.sfdrDb, spec.enob);
     } else {
@@ -533,25 +611,19 @@ void ScopeView::drawSpectrumPane(lv_layer_t* layer, const lv_area_t& a)
     }
     drawText(layer, line1, left + 6 + leftW, top + 2, std::max(20, innerW - leftW),
              font(FontSize::Tiny), textPrimary(), LV_TEXT_ALIGN_RIGHT);
-    if(line2[0] != '\0') {
-        drawText(layer, line2, left + 6, top + 18, innerW,
-                 font(FontSize::Tiny), textSecondary(), LV_TEXT_ALIGN_RIGHT);
-    }
 
-    char rbwLabel[40];
-    if(spec.rbwHz >= 1e6) std::snprintf(rbwLabel, sizeof(rbwLabel), "RBW %.2f MHz", spec.rbwHz / 1e6);
-    else if(spec.rbwHz >= 1e3) std::snprintf(rbwLabel, sizeof(rbwLabel), "RBW %.2f kHz", spec.rbwHz / 1e3);
-    else std::snprintf(rbwLabel, sizeof(rbwLabel), "RBW %.1f Hz", spec.rbwHz);
-    drawText(layer, rbwLabel, left + 6, plotBottom + 2, 136, font(FontSize::Tiny), textSecondary());
-
-    char spanLabel[40];
-    if(spec.maxShownHz >= 1e6) {
-        std::snprintf(spanLabel, sizeof(spanLabel), "0 .. %.2f MHz", spec.maxShownHz / 1e6);
-    } else {
-        std::snprintf(spanLabel, sizeof(spanLabel), "0 .. %.0f kHz", spec.maxShownHz / 1e3);
+    if(!compact) {
+        char rbwLabel[40];
+        if(spec.rbwHz >= 1e6) std::snprintf(rbwLabel, sizeof(rbwLabel), "RBW %.2f MHz", spec.rbwHz / 1e6);
+        else if(spec.rbwHz >= 1e3) std::snprintf(rbwLabel, sizeof(rbwLabel), "RBW %.2f kHz", spec.rbwHz / 1e3);
+        else std::snprintf(rbwLabel, sizeof(rbwLabel), "RBW %.1f Hz", spec.rbwHz);
+        const int rbwW = std::min(130, innerW * 34 / 100);
+        drawText(layer, rbwLabel, left + 6, top + 18, rbwW, font(FontSize::Tiny), textSecondary());
+        if(line2[0] != '\0') {
+            drawText(layer, line2, left + 6 + rbwW, top + 18, std::max(20, innerW - rbwW),
+                     font(FontSize::Tiny), textSecondary(), LV_TEXT_ALIGN_RIGHT);
+        }
     }
-    drawText(layer, spanLabel, right - 150, plotBottom + 2, 144, font(FontSize::Tiny), textSecondary(),
-             LV_TEXT_ALIGN_RIGHT);
 }
 
 void ScopeView::drawDropPreview(lv_layer_t* layer, const DiagramGeometry& g)

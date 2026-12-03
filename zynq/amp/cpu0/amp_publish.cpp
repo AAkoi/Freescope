@@ -518,7 +518,7 @@ void publishWave(std::uint32_t timestampUs)
                           (model.triggerSlope() == TriggerSlope::Both ? "BOTH" : "RISE");
     const auto& disp = model.displaySettings();
     std::snprintf(wave.state_json, sizeof(wave.state_json),
-        "{\"tb_ns\":%lu,\"rate\":%llu,\"hpos\":%ld,\"mdepth\":%u,\"atype\":%u,\"ttype\":%u,\"xy\":%u,\"ref\":%u,\"rval\":%u,\"rgen\":%lu,\"rch\":%u,\"rsrc\":%u,\"math\":%u,\"mop\":%u,\"lang\":%u,"
+        "{\"tb_ns\":%lu,\"rate\":%llu,\"hpos\":%ld,\"mdepth\":%u,\"srate\":%u,\"spts\":%u,\"swin\":%u,\"savg\":%u,\"sspan\":%u,\"atype\":%u,\"ttype\":%u,\"xy\":%u,\"ref\":%u,\"rval\":%u,\"rgen\":%lu,\"rch\":%u,\"rsrc\":%u,\"math\":%u,\"mop\":%u,\"lang\":%u,"
         "\"acq\":\"%s\",\"trig_src\":%u,\"trig_edge\":\"%s\",\"trig_mv\":%ld,\"model_revision\":%lu,"
         "\"pane_count\":%u,\"panes\":[%lu,%lu,%lu,%lu],\"cursor\":%u,\"menu\":%u,\"zoom\":%u,\"meas_on\":%u,\"sel\":%u,"
         "\"arr\":\"%s\",\"curx\":[%u,%u],\"pers\":%u,\"style\":%u,\"int\":%d,\"pgen\":%lu,\"ch\":["
@@ -531,6 +531,11 @@ void publishWave(std::uint32_t timestampUs)
         static_cast<unsigned long long>(wave.sample_rate_hz),
         static_cast<long>(std::lround(model.horizontalPositionDivisions() * 1000.0)),
         static_cast<unsigned>(model.memoryDepth()),
+        static_cast<unsigned>(model.manualSampleRateIndex()),
+        static_cast<unsigned>(model.spectrumFftSize()),
+        static_cast<unsigned>(model.spectrumWindow()),
+        static_cast<unsigned>(model.spectrumAvgMode()),
+        static_cast<unsigned>(model.spectrumSpanIndex()),
         static_cast<unsigned>(model.acquisitionMode()),
         static_cast<unsigned>(model.triggerType()),
         model.xyMode() ? 1u : 0u,

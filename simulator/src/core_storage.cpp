@@ -10,7 +10,7 @@
 namespace freescope {
 namespace {
 
-constexpr std::uint8_t kSettingsVersion = 5;
+constexpr std::uint8_t kSettingsVersion = 6;
 constexpr std::uint32_t kCrcPolynomial = 0xEDB88320U;
 constexpr std::array<double, kTimebaseCount> kSerializedTimebases{
     20e-9, 50e-9, 100e-9, 200e-9, 500e-9, 1e-6, 2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 100e-6,
@@ -255,7 +255,9 @@ std::size_t ScopeModel::encodeSettingsSnapshot(const Settings& snapshot, std::ui
             return 0;
         }
     }
-    return writeBus(writer, snapshot.bus) ? writer.size() : 0u;
+    if(!writeBus(writer, snapshot.bus)) return 0u;
+    if(!writer.value(snapshot.manualSampleRateIndex)) return 0u;
+    return writer.size();
 }
 
 bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* buffer,
@@ -424,10 +426,19 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
         }
         snapshot.analysis.push_back(item);
     }
-    if(version == 5U && reader.position() < size && !readBus(reader, snapshot.bus)) return false;
+    if(version >= 5U && reader.position() < size && !readBus(reader, snapshot.bus)) return false;
+    if(version >= 6U && reader.position() < size) {
+        if(!reader.value(snapshot.manualSampleRateIndex) || snapshot.manualSampleRateIndex >= 12U) {
+            return false;
+        }
+    }
+    else {
+        snapshot.manualSampleRateIndex = 0U;
+    }
     if(reader.position() != size || snapshot.activeDiagramSet >= snapshot.diagramSets.size() ||
        snapshot.timebaseIndex < 0 || static_cast<std::size_t>(snapshot.timebaseIndex) >= kSerializedTimebases.size() ||
        snapshot.zoomTimebaseIndex < 0 || static_cast<std::size_t>(snapshot.zoomTimebaseIndex) >= kSerializedTimebases.size() ||
+       snapshot.spectrumSpanIndex < 0 || static_cast<std::size_t>(snapshot.spectrumSpanIndex) >= 10U ||
        snapshot.zoom.widthFraction <= 0.0 || snapshot.zoom.widthFraction > 1.0 ||
        snapshot.zoom.centerFraction < 0.0 || snapshot.zoom.centerFraction > 1.0) {
         return false;
@@ -581,6 +592,7 @@ std::size_t ScopeModel::saveSettings(std::uint8_t* buffer, std::size_t capacity)
         }
     }
     if(!writeBus(writer, settings_.bus)) return 0;
+    if(!writer.value(settings_.manualSampleRateIndex)) return 0;
     const std::uint32_t checksum = crc32(buffer, writer.size());
     std::memcpy(buffer + writer.size(), &checksum, sizeof(checksum));
     return writer.size() + sizeof(checksum);
@@ -666,7 +678,7 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
     bool hasHistoryFrame = false;
     std::size_t traceCount = 0;
     if(!readSize(reader, restoredSelectedChannel) || !readEnum(restoredPage, static_cast<int>(
-           version == 5U ? MenuPage::Bus : MenuPage::Math)) ||
+           version >= 5U ? MenuPage::Bus : MenuPage::Math)) ||
        !readBool(restoredMenuOpen) || !reader.value(restoredSection) || !reader.value(restoredActiveTile) ||
        !readEnum(restoredTriggerState, 3) || !reader.value(restoredAutoTime) ||
        !reader.value(restoredTriggerElapsed) || !readBool(hadUndo) || !readBool(hadRedo) ||
@@ -901,7 +913,15 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
         }
         restored.analysis.push_back(item);
     }
-    if(version == 5U && reader.position() < size - sizeof(expected) && !readBus(reader, restored.bus)) return false;
+    if(version >= 5U && reader.position() < size - sizeof(expected) && !readBus(reader, restored.bus)) return false;
+    if(version >= 6U && reader.position() < size - sizeof(expected)) {
+        if(!reader.value(restored.manualSampleRateIndex) || restored.manualSampleRateIndex >= 12U) {
+            return false;
+        }
+    }
+    else {
+        restored.manualSampleRateIndex = 0U;
+    }
     if(reader.position() != size - sizeof(expected)) {
         return false;
     }
@@ -927,7 +947,7 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
         (*restored.historyFrame < restoredTraces.front().index || *restored.historyFrame > restoredTraces.back().index)) ||
        static_cast<std::size_t>(restored.presetSlot) >= kSettingsSlotCount || restored.presetSlot < 0 ||
        restored.horizontalReference < 0 || restored.horizontalReference > 2 ||
-       restored.spectrumSpanIndex < 0 || static_cast<std::size_t>(restored.spectrumSpanIndex) >= 7U) {
+       restored.spectrumSpanIndex < 0 || static_cast<std::size_t>(restored.spectrumSpanIndex) >= 10U) {
         return false;
     }
     for(const auto& channel : restored.channels) {

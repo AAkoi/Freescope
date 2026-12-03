@@ -86,7 +86,9 @@ void ScopeView::drawToolbar(lv_layer_t* layer)
             iconColor = running ? runGreen() : stopRed();
         }
         drawIcon(layer, icon, x + kToolButtonW / 2, 22, iconColor);
-        drawText(layer, i18n::tr(tool.caption, model_.isChinese()), x, tool.twoLines ? 42 : 61,
+        const std::string_view capText = i18n::tr(tool.caption, model_.isChinese());
+        const bool isTwoLines = tool.twoLines || (capText.find('\n') != std::string_view::npos);
+        drawText(layer, capText, x, isTwoLines ? 42 : 61,
                  kToolButtonW - 1, caption, ink, LV_TEXT_ALIGN_CENTER);
         toolbarHits_.push_back({{x, 0, x + kToolButtonW - 1, kToolbarH - 1},
                                 hitId, state.enabled ? 1 : 0, 0});

@@ -163,6 +163,11 @@ HostController::ControlSnapshot HostController::captureSnapshot(const ScopeModel
     snap.triggerSlope = model.triggerSlope();
     snap.triggerType = model.triggerType();
     snap.memoryDepth = model.memoryDepth();
+    snap.manualSampleRateIndex = model.manualSampleRateIndex();
+    snap.spectrumFftSize = model.spectrumFftSize();
+    snap.spectrumWindow = model.spectrumWindow();
+    snap.spectrumAvgMode = model.spectrumAvgMode();
+    snap.spectrumSpanIndex = model.spectrumSpanIndex();
     snap.acqMode = model.acquisitionMode();
     snap.persistence = model.displaySettings().persistence;
     snap.traceStyle = model.displaySettings().traceStyle;
@@ -556,6 +561,33 @@ void HostController::applyRemoteStateToModel(ScopeModel& model, const RemoteScop
         if(model.memoryDepth() != wantDepth) {
             model.setMemoryDepth(wantDepth);
         }
+        if(remote.hasManualSampleRate && model.manualSampleRateIndex() != remote.manualSampleRateIndex) {
+            model.setManualSampleRateIndex(remote.manualSampleRateIndex);
+        }
+        if(remote.hasSpecPoints) {
+            const auto wantFft = static_cast<SpectrumFftSize>(std::min<unsigned>(remote.spectrumFftSize, 2U));
+            if(model.spectrumFftSize() != wantFft) {
+                model.setSpectrumFftSize(wantFft);
+            }
+        }
+        if(remote.hasSpecWin) {
+            const auto wantWin = static_cast<SpectrumWindow>(std::min<unsigned>(remote.spectrumWindow, 6U));
+            if(model.spectrumWindow() != wantWin) {
+                model.setSpectrumWindow(wantWin);
+            }
+        }
+        if(remote.hasSpecAvg) {
+            const auto wantAvg = static_cast<SpectrumAvgMode>(std::min<unsigned>(remote.spectrumAvgMode, 3U));
+            if(model.spectrumAvgMode() != wantAvg) {
+                model.setSpectrumAvgMode(wantAvg);
+            }
+        }
+        if(remote.hasSpecSpan) {
+            const int wantSpan = std::clamp<int>(remote.spectrumSpanIndex, 0, 9);
+            if(model.spectrumSpanIndex() != wantSpan) {
+                model.setSpectrumSpanIndex(wantSpan);
+            }
+        }
         const auto wantAcq = static_cast<AcquisitionMode>(std::min<unsigned>(remote.acqType, 4U));
         if(model.acquisitionMode() != wantAcq) {
             model.setAcquisitionMode(wantAcq, model.averageCount());
@@ -695,6 +727,39 @@ void HostController::syncModelChangesToDevice(const ScopeModel& model)
         static constexpr const char* kDepthCmds[5] = {"AUTO", "4K", "64K", "1M", "10M"};
         transport_->enqueueCommand(
             std::string("ACQ:MDEPTH ") + kDepthCmds[std::clamp(static_cast<int>(cur.memoryDepth), 0, 4)]);
+    }
+
+    if(cur.manualSampleRateIndex != lastSynced_.manualSampleRateIndex) {
+        if(cur.manualSampleRateIndex == 0U) {
+            transport_->enqueueCommand("ACQ:SRATE AUTO");
+        }
+        else {
+            const double hz = model.manualSampleRateHz();
+            transport_->enqueueCommand("ACQ:SRATE " + std::to_string(static_cast<unsigned long long>(std::llround(hz))));
+        }
+    }
+
+    if(cur.spectrumFftSize != lastSynced_.spectrumFftSize) {
+        static constexpr const char* kFftCmds[3] = {"1024", "4096", "16384"};
+        transport_->enqueueCommand(
+            std::string("SPEC:POINTS ") + kFftCmds[std::clamp(static_cast<int>(cur.spectrumFftSize), 0, 2)]);
+    }
+
+    if(cur.spectrumWindow != lastSynced_.spectrumWindow) {
+        static constexpr const char* kWinCmds[7] = {"HANN", "HAMMING", "RECT", "BLACKMAN", "BH4", "FLATTOP", "KAISER"};
+        transport_->enqueueCommand(
+            std::string("SPEC:WIN ") + kWinCmds[std::clamp(static_cast<int>(cur.spectrumWindow), 0, 6)]);
+    }
+
+    if(cur.spectrumAvgMode != lastSynced_.spectrumAvgMode) {
+        static constexpr const char* kAvgCmds[4] = {"OFF", "RMS", "MAX", "MIN"};
+        transport_->enqueueCommand(
+            std::string("SPEC:AVG ") + kAvgCmds[std::clamp(static_cast<int>(cur.spectrumAvgMode), 0, 3)]);
+    }
+
+    if(cur.spectrumSpanIndex != lastSynced_.spectrumSpanIndex) {
+        transport_->enqueueCommand(
+            "SPEC:SPAN " + std::to_string(static_cast<unsigned long long>(std::llround(model.spectrumSpanHz()))));
     }
 
     if(cur.acqMode != lastSynced_.acqMode) {

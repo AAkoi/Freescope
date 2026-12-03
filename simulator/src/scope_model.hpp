@@ -228,6 +228,10 @@ public:
     bool refPeakMode() const { return refPeakMode_; }
     double maxAdcSampleRateHz() const;
     double effectiveSampleRateHz() const;
+    std::uint8_t manualSampleRateIndex() const { return settings_.manualSampleRateIndex; }
+    double manualSampleRateHz() const;
+    void setManualSampleRateIndex(std::uint8_t index);
+    void setManualSampleRateHz(double hz);
     std::uint32_t autoSetGeneration() const { return autoSetGeneration_; }
     std::string_view language() const { return settings_.language.view(); }
     bool isChinese() const;
@@ -241,6 +245,9 @@ public:
     double cursorYVolts(int which) const;
     bool spectrumEnabled() const;
     double spectrumSpanHz() const;
+    int spectrumSpanIndex() const { return settings_.spectrumSpanIndex; }
+    void setSpectrumSpanIndex(int index);
+    void setSpectrumSpanHz(double hz);
     SpectrumWindow spectrumWindow() const;
     SpectrumFftSize spectrumFftSize() const;
     std::size_t spectrumFftPointCount() const;
@@ -489,6 +496,7 @@ private:
         float triggerLowerLevel = -0.25f;
         bool xyMode = false;
         bool refEnabled = false;
+        std::uint8_t manualSampleRateIndex = 0; /* 0 = Auto, 1..11 = HMCAD1511 manual rate ladder */
         DisplaySettingsState display;
         BusConfig bus;
     };

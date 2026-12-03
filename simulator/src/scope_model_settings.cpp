@@ -63,7 +63,8 @@ bool ScopeModel::Settings::operator==(const Settings& other) const
                  pulseWidthSeconds, triggerNoiseReject, measurementResults, measurementSource,
                  measurementType, cursorTrackWaveform, cursorTrackChannel, mathEnabled, mathOperation,
                  mathSourceA, mathSourceB, zoomTimebaseIndex, memoryDepth, spectrumFftSize,
-                 spectrumAvgMode, triggerUpperLevel, triggerLowerLevel, xyMode, refEnabled, display, bus) ==
+                 spectrumAvgMode, triggerUpperLevel, triggerLowerLevel, xyMode, refEnabled,
+                 manualSampleRateIndex, display, bus) ==
         std::tie(other.channels, other.captureMode, other.running, other.triggerSource,
                  other.triggerRising, other.triggerLevel, other.triggerDelay, other.triggerHoldoff,
                  other.timebaseIndex, other.horizontalPosition, other.horizontalReference,
@@ -79,7 +80,7 @@ bool ScopeModel::Settings::operator==(const Settings& other) const
                  other.mathEnabled, other.mathOperation, other.mathSourceA, other.mathSourceB,
                  other.zoomTimebaseIndex, other.memoryDepth, other.spectrumFftSize,
                  other.spectrumAvgMode, other.triggerUpperLevel, other.triggerLowerLevel,
-                 other.xyMode, other.refEnabled, other.display, other.bus);
+                 other.xyMode, other.refEnabled, other.manualSampleRateIndex, other.display, other.bus);
 }
 
 bool ScopeModel::setChannelVoltsPerDivision(std::size_t channel, double voltsPerDivision)
@@ -691,6 +692,64 @@ void ScopeModel::autoset()
     settings_.zoomTimebaseIndex = nearestTimebaseIndex(settings_.zoom.secondsPerDivision);
     ++autoSetGeneration_;
     addNotification(NotificationSeverity::Info, "Autoset complete", true);
+}
+
+void ScopeModel::setSpectrumSpanIndex(int index)
+{
+    const int clamped = std::clamp(index, 0, static_cast<int>(kSimulationSpectrumSpansHz.size()) - 1);
+    if(settings_.spectrumSpanIndex == clamped) {
+        return;
+    }
+    auto previous = settings_;
+    settings_.spectrumSpanIndex = clamped;
+    commit(std::move(previous));
+}
+
+void ScopeModel::setSpectrumSpanHz(double hz)
+{
+    if(!std::isfinite(hz) || hz <= 0.0) {
+        return;
+    }
+    int bestIdx = 0;
+    double bestErr = std::numeric_limits<double>::infinity();
+    for(std::size_t i = 0; i < kSimulationSpectrumSpansHz.size(); ++i) {
+        const double err = std::abs(std::log(kSimulationSpectrumSpansHz[i] / hz));
+        if(err < bestErr) {
+            bestErr = err;
+            bestIdx = static_cast<int>(i);
+        }
+    }
+    setSpectrumSpanIndex(bestIdx);
+}
+
+void ScopeModel::setManualSampleRateIndex(std::uint8_t index)
+{
+    const auto clamped = static_cast<std::uint8_t>(
+        std::min<std::size_t>(index, kManualSampleRateOptionsHz.size() - 1U));
+    if(settings_.manualSampleRateIndex == clamped) {
+        return;
+    }
+    auto previous = settings_;
+    settings_.manualSampleRateIndex = clamped;
+    commit(std::move(previous));
+}
+
+void ScopeModel::setManualSampleRateHz(double hz)
+{
+    if(!std::isfinite(hz) || hz <= 0.0) {
+        setManualSampleRateIndex(0U);
+        return;
+    }
+    std::uint8_t bestIdx = 1U;
+    double bestErr = std::numeric_limits<double>::infinity();
+    for(std::size_t i = 1U; i < kManualSampleRateOptionsHz.size(); ++i) {
+        const double err = std::abs(std::log(kManualSampleRateOptionsHz[i] / hz));
+        if(err < bestErr) {
+            bestErr = err;
+            bestIdx = static_cast<std::uint8_t>(i);
+        }
+    }
+    setManualSampleRateIndex(bestIdx);
 }
 
 void ScopeModel::setChannelOffsetVolts(std::size_t ch, double volts)

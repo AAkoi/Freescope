@@ -920,14 +920,15 @@ void testBusSettingsVersion()
     model.setTriggerWindowLevels(-0.13, 0.17);
     std::array<std::uint8_t, kSettingsBufferCapacity> blob{};
     const auto size = model.saveSettings(blob.data(), blob.size());
-    assert(size > 0 && blob[0] == 5);
+    assert(size > 0 && blob[0] == 6);
     ScopeModel restored;
     assert(restored.loadSettings(blob.data(), size));
     assert(restored.busConfig() == config);
 
     // With no reference or analysis, the final prefix ends with the v5
-    // reference metadata, analysis count, and then the new bus fields.
+    // reference metadata, analysis count, bus fields, and v6 manualSampleRateIndex byte.
     constexpr std::size_t busBytes = 31;
+    constexpr std::size_t srateV6Bytes = 1;
     constexpr std::size_t refV5Extension = 3 * sizeof(double) + 2;
     const auto setCrc = [&](std::size_t payloadSize) {
         std::uint32_t crc = 0xffffffffu;
@@ -938,7 +939,13 @@ void testBusSettingsVersion()
         crc = ~crc;
         std::memcpy(blob.data() + payloadSize, &crc, sizeof(crc));
     };
-    const auto oldV5Payload = size - sizeof(std::uint32_t) - busBytes;
+    /* Strip v6 manualSampleRateIndex byte -> valid v5 blob. */
+    blob[0] = 5;
+    const auto v5Payload = size - sizeof(std::uint32_t) - srateV6Bytes;
+    setCrc(v5Payload);
+    assert(restored.loadSettings(blob.data(), v5Payload + sizeof(std::uint32_t)));
+    assert(restored.busConfig() == config && restored.manualSampleRateIndex() == 0U);
+    const auto oldV5Payload = v5Payload - busBytes;
     setCrc(oldV5Payload);
     assert(restored.loadSettings(blob.data(), oldV5Payload + sizeof(std::uint32_t)));
     assert(restored.busConfig() == BusConfig{});
@@ -2052,6 +2059,100 @@ void testRound2SampleRateAutoRefAndI18n()
     assert(langRestored.isChinese());
 }
 
+void testRound3OfflineFftAndManualSampleRate()
+{
+    /* 1. Offline FFT points (1024/4096/16384) scale RBW 4x/16x and measure C1=1.000 MHz accurately at 200 ns/div. */
+    ScopeModel m;
+    assert(m.secondsPerDivision() == 200e-9);
+    m.dispatch(UiAction::SelectChannel, 0);
+    m.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::AddSpectrum));
+    m.setSpectrumWindow(SpectrumWindow::Hann);
+
+    m.setSpectrumFftSize(SpectrumFftSize::Pts1024);
+    SpectrumAnalysisResult s1024{};
+    assert(calculateSpectrumAnalysis(m, s1024) && s1024.valid && s1024.metricsValid);
+    assert(s1024.fftSize == 1024U);
+    assert(std::fabs(s1024.fundHz - 1.0e6) < 1500.0);
+    assert(std::fabs(s1024.rbwHz - m.spectrumRbwHz()) < 1.0);
+
+    m.setSpectrumFftSize(SpectrumFftSize::Pts4096);
+    SpectrumAnalysisResult s4096{};
+    assert(calculateSpectrumAnalysis(m, s4096) && s4096.valid && s4096.metricsValid);
+    assert(s4096.fftSize == 4096U);
+    assert(std::fabs(s4096.fundHz - 1.0e6) < 500.0);
+    assert(std::fabs(s4096.rbwHz * 4.0 - s1024.rbwHz) < 5.0);
+    assert(std::fabs(s4096.rbwHz - m.spectrumRbwHz()) < 1.0);
+
+    m.setSpectrumFftSize(SpectrumFftSize::Pts16384);
+    SpectrumAnalysisResult s16384{};
+    assert(calculateSpectrumAnalysis(m, s16384) && s16384.valid && s16384.metricsValid);
+    assert(s16384.fftSize == 16384U);
+    assert(std::fabs(s16384.fundHz - 1.0e6) < 200.0);
+    assert(std::fabs(s16384.rbwHz * 16.0 - s1024.rbwHz) < 5.0);
+
+    /* 2. Manual sample rate control in Acquisition dialog + HMCAD1511 ceiling clamping + persistence. */
+    assert(m.manualSampleRateIndex() == 0U);
+    assert(m.effectiveSampleRateHz() == 250.0e6); /* 3 channels active -> 250 MSa/s */
+    m.setManualSampleRateHz(1.0e9); /* Clamped to 250 MSa/s while 3 channels active */
+    assert(m.manualSampleRateIndex() == 1U);
+    assert(m.effectiveSampleRateHz() == 250.0e6);
+    m.dispatch(UiAction::ToggleChannel, 1);
+    m.dispatch(UiAction::ToggleChannel, 2); /* Only C1 active -> 1 GSa/s unlocked */
+    assert(m.effectiveSampleRateHz() == 1.0e9);
+
+    m.setManualSampleRateHz(5.0e6);
+    assert(m.effectiveSampleRateHz() == 5.0e6);
+    SpectrumAnalysisResult sLowFs{};
+    assert(calculateSpectrumAnalysis(m, sLowFs) && sLowFs.valid);
+    assert(sLowFs.sampleRateHz == 5.0e6);
+    assert(sLowFs.rbwHz < s16384.rbwHz * 0.3);
+
+    /* Settings v6 round-trip from Bus page preserves manualSampleRateIndex, extended Span & Bus page. */
+    open(m, MenuPage::Spectrum);
+    edit(m, "Span", 6); /* Step up to extended 125 MHz span */
+    assert(m.spectrumSpanHz() > 10.0e6);
+    open(m, MenuPage::Bus);
+    std::array<std::uint8_t, 8192> buf{};
+    const std::size_t n = m.saveSettings(buf.data(), buf.size());
+    assert(n > 0);
+    ScopeModel restored;
+    assert(restored.loadSettings(buf.data(), n));
+    assert(restored.page() == MenuPage::Bus);
+    assert(restored.manualSampleRateIndex() == m.manualSampleRateIndex());
+    assert(restored.effectiveSampleRateHz() == 5.0e6);
+    assert(restored.spectrumSpanHz() == m.spectrumSpanHz());
+
+    /* Overflow-safe Span / binHz clamping (ARM32 32-bit size_t safety: 125 MHz span at 100 Sa/s). */
+    std::array<std::int16_t, 16384> lowRateBuf{};
+    for(std::size_t i = 0; i < lowRateBuf.size(); ++i) {
+        lowRateBuf[i] = static_cast<std::int16_t>(std::lround(10000.0 * std::sin(2.0 * 3.141592653589793 * 10.0 * static_cast<double>(i) / 100.0)));
+    }
+    ExternalCaptureView extLow{};
+    extLow.channelCount = 1;
+    extLow.revision = 42;
+    extLow.channels[0].samples = lowRateBuf.data();
+    extLow.channels[0].sampleCount = lowRateBuf.size();
+    extLow.channels[0].sampleRateHz = 100.0;
+    extLow.channels[0].voltsPerCode = 0.008;
+    assert(restored.ingestExternalCapture(extLow));
+    restored.setSpectrumFftSize(SpectrumFftSize::Pts16384);
+    restored.setSpectrumSpanHz(125.0e6);
+    SpectrumAnalysisResult sExtreme{};
+    assert(calculateSpectrumAnalysis(restored, sExtreme) && sExtreme.valid && sExtreme.maxShownHz <= 50.0001);
+
+    /* Band-limited offline anti-aliasing: 750 kHz C2 sampled at 500 kSa/s must not alias into in-band peak,
+       even after Bus Demo was enabled and then Bus Decode turned off. */
+    ScopeModel aaModel;
+    auto busCfg = aaModel.busConfig();
+    busCfg.demo = true;
+    busCfg.enabled = false;
+    aaModel.configureBus(busCfg);
+    aaModel.dispatch(UiAction::SelectChannel, 1); /* C2 = 750 kHz */
+    aaModel.setManualSampleRateHz(500.0e3);
+    SpectrumAnalysisResult sAa{};
+    assert(calculateSpectrumAnalysis(aaModel, sAa) && sAa.valid && !sAa.metricsValid);
+}
+
 } // namespace
 
 int main()
@@ -2078,5 +2179,6 @@ int main()
     testSprint2SpectrumAndMath();
     testSprint3TriggersRollXyRefAndSinc();
     testRound2SampleRateAutoRefAndI18n();
+    testRound3OfflineFftAndManualSampleRate();
     std::cout << "All ScopeModel tests passed.\n";
 }

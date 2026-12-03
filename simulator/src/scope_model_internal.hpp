@@ -21,9 +21,20 @@ inline constexpr std::array<double, kTimebaseCount> kSecondsPerDivision{
     200e-6, 500e-6, 1e-3, 2e-3, 5e-3, 10e-3,
     20e-3, 50e-3, 100e-3, 200e-3, 500e-3,
 };
-inline constexpr std::array<double, 7> kSimulationSpectrumSpansHz{
-    100e3, 200e3, 500e3, 1e6, 2e6, 5e6, 10e6,
+inline constexpr std::array<double, 10> kSimulationSpectrumSpansHz{
+    100e3, 200e3, 500e3, 1e6, 2e6, 5e6, 10e6, 25e6, 50e6, 125e6,
 };
+inline constexpr std::array<double, 12> kManualSampleRateOptionsHz{
+    0.0, 1.0e9, 500e6, 250e6, 100e6, 50e6, 25e6, 10e6, 5e6, 1e6, 500e3, 100e3,
+};
+/* Offline FFT sampling rate: span-coupled DDC/FFT model bounded by effective ADC rate.
+   Gives true RBW = ENBW * fs_fft / N so 1024/4096/16384 pts scale resolution 4x/16x and
+   slowing Timebase / manual sample rate physically lowers Nyquist & narrows RBW. */
+inline double offlineSpectrumSampleRateHz(double adcRateHz, double spanHz)
+{
+    const double desired = std::max(2.0 * spanHz, 20.0e6);
+    return std::max(100.0, std::min(adcRateHz, desired));
+}
 /* HMCAD1511 physical sample rate ladder (1ch <= 1 GSa/s, 2ch <= 500 MSa/s, 3-4ch <= 250 MSa/s). */
 inline constexpr std::array<double, 30> kHardwareSampleRatesHz{
     1.0e9, 500e6, 250e6, 200e6, 125e6, 100e6, 50e6, 25e6, 20e6, 10e6,

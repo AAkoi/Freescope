@@ -139,6 +139,16 @@ struct RemoteScopeState {
     bool hasExtended = false;
     std::int32_t hposMilliDivs = 0;
     std::uint8_t memoryDepth = 0;
+    bool hasManualSampleRate = false;
+    std::uint8_t manualSampleRateIndex = 0;
+    bool hasSpecPoints = false;
+    bool hasSpecWin = false;
+    bool hasSpecAvg = false;
+    bool hasSpecSpan = false;
+    std::uint8_t spectrumFftSize = 0;
+    std::uint8_t spectrumWindow = 0;
+    std::uint8_t spectrumAvgMode = 0;
+    std::uint8_t spectrumSpanIndex = 3;
     std::uint8_t acqType = 0;
     std::uint8_t trigType = 0;
     std::uint8_t persistence = 0;

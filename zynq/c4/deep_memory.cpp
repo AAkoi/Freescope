@@ -114,28 +114,32 @@ bool DeepMemoryPool::attach(DeepMemoryStorage* bankA, DeepMemoryStorage* bankB)
     return banks_[0] != nullptr;
 }
 
-double DeepMemoryPool::computeSampleRateHz(std::size_t sampleCount, double secondsPerDivision)
+double DeepMemoryPool::computeSampleRateHz(std::size_t sampleCount, double secondsPerDivision,
+                                           double maxSampleRateHz)
 {
+    const double cap = (std::isfinite(maxSampleRateHz) && maxSampleRateHz >= kMinAdcRateHz)
+                           ? std::clamp(maxSampleRateHz, kMinAdcRateHz, 1.0e9)
+                           : kMaxAdcRateHz;
     if(sampleCount < 2u || !std::isfinite(secondsPerDivision) || secondsPerDivision <= 0.0) {
-        return kMaxAdcRateHz;
+        return cap;
     }
     const double screenSpan = 10.0 * secondsPerDivision;
     const double desired = static_cast<double>(sampleCount) / screenSpan;
-    if(!std::isfinite(desired) || desired >= kMaxAdcRateHz) {
-        return kMaxAdcRateHz;
+    if(!std::isfinite(desired) || desired >= cap) {
+        return cap;
     }
     if(desired < kMinAdcRateHz) {
         return kMinAdcRateHz;
     }
     /* Snap down to clean HMCAD1511 hardware divider ladder so displayed sample rate is deterministic. */
     static constexpr double kRates[] = {
-        250e6, 200e6, 125e6, 100e6, 50e6, 25e6, 20e6, 10e6,
+        1.0e9, 500e6, 250e6, 200e6, 125e6, 100e6, 50e6, 25e6, 20e6, 10e6,
         5e6, 2.5e6, 2e6, 1e6, 500e3, 250e3, 200e3, 100e3,
         50e3, 25e3, 20e3, 10e3, 5e3, 2.5e3, 2e3, 1e3,
         500.0, 250.0, 200.0, 100.0,
     };
     for(const double r : kRates) {
-        if(r <= desired * (1.0 + 1e-9)) {
+        if(r <= cap * (1.0 + 1e-9) && r <= desired * (1.0 + 1e-9)) {
             return r;
         }
     }
@@ -336,7 +340,13 @@ bool DeepMemoryPool::beginChunkedCapture(std::size_t sampleCount, double seconds
     }
     ensureSinLut();
 
-    const double fs = computeSampleRateHz(sampleCount, secondsPerDivision);
+    const double maxFs = (std::isfinite(trigger.maxSampleRateHz) && trigger.maxSampleRateHz >= 100.0)
+                             ? std::clamp(trigger.maxSampleRateHz, 100.0, 1.0e9)
+                             : 250.0e6;
+    const double autoFs = computeSampleRateHz(sampleCount, secondsPerDivision, maxFs);
+    const double fs = (std::isfinite(trigger.requestedSampleRateHz) && trigger.requestedSampleRateHz > 0.0)
+                          ? std::clamp(trigger.requestedSampleRateHz, 100.0, maxFs)
+                          : std::clamp(autoFs, 100.0, maxFs);
     constexpr double kVoltsPerCode = 2.0 / 256.0;
     constexpr double kQ8ToVolts = kVoltsPerCode / 256.0;
     constexpr std::int16_t kActualSinePeakQ8 = 13106; /* (32767 * 13107) >> 15 */

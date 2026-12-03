@@ -649,6 +649,31 @@ bool parseStateJson(std::string_view text, RemoteScopeState& out)
         parsed.hasExtended = true;
         parsed.memoryDepth = static_cast<std::uint8_t>(num);
     }
+    if(extractJsonInt(text, "\"srate\"", num) && num >= 0 && num <= 11) {
+        parsed.hasExtended = true;
+        parsed.hasManualSampleRate = true;
+        parsed.manualSampleRateIndex = static_cast<std::uint8_t>(num);
+    }
+    if(extractJsonInt(text, "\"spts\"", num) && num >= 0 && num <= 2) {
+        parsed.hasExtended = true;
+        parsed.hasSpecPoints = true;
+        parsed.spectrumFftSize = static_cast<std::uint8_t>(num);
+    }
+    if(extractJsonInt(text, "\"swin\"", num) && num >= 0 && num <= 6) {
+        parsed.hasExtended = true;
+        parsed.hasSpecWin = true;
+        parsed.spectrumWindow = static_cast<std::uint8_t>(num);
+    }
+    if(extractJsonInt(text, "\"savg\"", num) && num >= 0 && num <= 3) {
+        parsed.hasExtended = true;
+        parsed.hasSpecAvg = true;
+        parsed.spectrumAvgMode = static_cast<std::uint8_t>(num);
+    }
+    if(extractJsonInt(text, "\"sspan\"", num) && num >= 0 && num <= 9) {
+        parsed.hasExtended = true;
+        parsed.hasSpecSpan = true;
+        parsed.spectrumSpanIndex = static_cast<std::uint8_t>(num);
+    }
     if(extractJsonInt(text, "\"atype\"", num) && num >= 0 && num <= 4) {
         parsed.hasExtended = true;
         parsed.acqType = static_cast<std::uint8_t>(num);

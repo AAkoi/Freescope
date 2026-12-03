@@ -30,7 +30,8 @@ enum DiagramHitKind { HitDiagramSelect = 1, HitDiagramClose = 2, HitDiagramAdd =
                       HitHostUsb3Preset = 29,
                       HitStatsPrev = 30, HitStatsNext = 31,
                       HitBusPrev = 32, HitBusNext = 33, HitBusTable = 34,
-                      HitHostUsb3Export = 35, HitHostUsb3Unplug = 36 };
+                      HitHostUsb3Export = 35, HitHostUsb3Unplug = 36,
+                      HitOverlayPassive = 37 };
 
 enum class HostUiEvent {
     ToggleLiveMode,
@@ -134,7 +135,7 @@ private:
     void drawBusRibbon(lv_layer_t* layer, const lv_area_t& area);
     void drawMarkers(lv_layer_t* layer, const lv_area_t& area, std::uint32_t mask);
     void drawOverlays(lv_layer_t* layer, const DiagramGeometry& geometry);
-    void drawSpectrumPane(lv_layer_t* layer, const lv_area_t& area);
+    void drawSpectrumPane(lv_layer_t* layer, const lv_area_t& area, bool belowTopStrip, bool zoomActive);
     void drawTabs(lv_layer_t* layer, const DiagramGeometry& geometry);
     void drawResultTable(lv_layer_t* layer);
     void drawBusTable(lv_layer_t* layer);
@@ -144,6 +145,7 @@ private:
     void drawDropPreview(lv_layer_t* layer, const DiagramGeometry& geometry);
     void onDiagramInput(lv_event_code_t code, const lv_point_t& point);
     int paneAt(const DiagramGeometry& geometry, const lv_point_t& point) const;
+    int selectedPaneSlot(const DiagramGeometry& geometry) const;
 
     /* signal bar, view_signalbar.cpp */
     static void signalInput(lv_event_t* event);

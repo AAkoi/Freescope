@@ -63,6 +63,11 @@ private:
         TriggerSlope triggerSlope = TriggerSlope::Rising;
         TriggerType triggerType = TriggerType::Edge;
         MemoryDepth memoryDepth = MemoryDepth::Auto;
+        std::uint8_t manualSampleRateIndex = 0;
+        SpectrumFftSize spectrumFftSize = SpectrumFftSize::Pts1024;
+        SpectrumWindow spectrumWindow = SpectrumWindow::Hann;
+        SpectrumAvgMode spectrumAvgMode = SpectrumAvgMode::Off;
+        int spectrumSpanIndex = 3;
         AcquisitionMode acqMode = AcquisitionMode::Sample;
         PersistenceMode persistence = PersistenceMode::Off;
         TraceStyle traceStyle = TraceStyle::Vectors;

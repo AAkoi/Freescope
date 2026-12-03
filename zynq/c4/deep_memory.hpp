@@ -49,6 +49,8 @@ struct DeepTriggerConfig {
     std::size_t source = 0u;
     CaptureMode captureMode = CaptureMode::Auto;
     bool injectDemoGlitch = true;
+    double requestedSampleRateHz = 0.0;
+    double maxSampleRateHz = 250.0e6;
 };
 
 struct alignas(64) DeepMemoryStorage {
@@ -69,8 +71,9 @@ public:
     bool attached() const { return banks_[0] != nullptr; }
     bool doubleBuffered() const { return banks_[1] != nullptr; }
 
-    /* Compute timebase-coupled sample rate in [100 Hz, 250 MHz] for a given depth & timebase. */
-    static double computeSampleRateHz(std::size_t sampleCount, double secondsPerDivision);
+    /* Compute timebase-coupled sample rate in [100 Hz, maxSampleRateHz] for a given depth & timebase. */
+    static double computeSampleRateHz(std::size_t sampleCount, double secondsPerDivision,
+                                      double maxSampleRateHz = 250.0e6);
 
     /* Begin a non-blocking, chunked capture into the inactive staging bank.
        Active readers continue seeing the previously committed bank until completion.

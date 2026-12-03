@@ -1,4 +1,5 @@
 #include "core_fft.hpp"
+#include "scope_model_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -259,7 +260,9 @@ struct SpectrumWorkspace {
 
     const ScopeModel* owner = nullptr;
     std::size_t sourceChannel = 0;
+    std::size_t requestedN = 0;
     std::size_t fftSize = 0;
+    double lastSampleRateHz = 0.0;
     SpectrumWindow window = SpectrumWindow::Hann;
     SpectrumAvgMode avgMode = SpectrumAvgMode::Off;
     std::uint32_t resetGen = 0;
@@ -288,6 +291,15 @@ std::uint64_t spectrumConfigHash(const ScopeModel& model, std::size_t ch)
     mix(static_cast<std::uint64_t>(c.coupling));
     mix(c.invert ? 1ULL : 0ULL);
     mix(static_cast<std::uint64_t>(model.memoryDepth()));
+    mix(static_cast<std::uint64_t>(model.spectrumFftPointCount()));
+    mix(static_cast<std::uint64_t>(std::llround(model.effectiveSampleRateHz())));
+    if(const ExternalCaptureView* ext = model.externalCapture(); ext != nullptr && ch < ext->channelCount) {
+        const double chFs = ext->channels[ch].sampleRateHz;
+        if(std::isfinite(chFs) && chFs > 0.0) {
+            mix(static_cast<std::uint64_t>(std::llround(chFs)));
+        }
+        mix(static_cast<std::uint64_t>(ext->channels[ch].sampleCount));
+    }
     return h;
 }
 
@@ -354,11 +366,83 @@ bool computePackedRealFft(const ScopeModel& model, std::size_t sourceChannel, st
     double stepSeconds = 0.0;
     double startSeconds = 0.0;
     if(!useDirectCapture) {
-        stepSeconds = model.secondsPerDivision() * 10.0 / nD;
+        sampleRateHz = scope_model_internal::offlineSpectrumSampleRateHz(
+            model.effectiveSampleRateHz(), model.spectrumSpanHz());
+        stepSeconds = 1.0 / sampleRateHz;
         if(!(stepSeconds > 0.0) || !std::isfinite(stepSeconds)) return false;
-        startSeconds = model.screenTime(0.0);
-        sampleRateHz = 1.0 / stepSeconds;
+        startSeconds = model.screenTime(0.5) - 0.5 * nD * stepSeconds;
     }
+
+    // Brick-wall band-limited offline evaluator when sampleRateHz < 8 MSa/s:
+    // models an ideal anti-aliasing / DDC decimation filter (< 0.45 * fs) so out-of-band
+    // simulated tones (e.g. 750 kHz / 1.37 MHz / 2.91 MHz at 200 kSa/s) never fold back as false peaks.
+    const bool useOfflineBandLimit = (!useDirectCapture && sampleRateHz < 8.0e6 &&
+                                      !(model.busConfig().enabled && model.busConfig().demo) &&
+                                      sourceChannel < kChannelCount);
+    const auto& offlineCh = model.channels()[std::min(sourceChannel, kChannelCount - 1u)];
+    const double offlineProbe = scope_model_internal::probeRatioScale(offlineCh.probeRatioIndex);
+    const double offlineCutoffHz = 0.45 * sampleRateHz;
+    const double offlineNoiseScale = (model.acquisitionMode() == AcquisitionMode::HighRes)
+                                         ? 0.25
+                                         : (model.acquisitionMode() == AcquisitionMode::Average
+                                                ? (1.0 / std::sqrt(static_cast<double>(std::max<std::size_t>(1u, model.averageCount()))))
+                                                : 1.0);
+    const auto sampleOffline = [&](double t) -> double {
+        if(!useOfflineBandLimit) {
+            return model.sampleVoltage(sourceChannel, t);
+        }
+        if(offlineCh.coupling == Coupling::GND) {
+            return 0.0;
+        }
+        const double f0 = offlineCh.frequencyHz;
+        const double amp = offlineCh.peakToPeakVolts * 0.5;
+        const double phi0 = offlineCh.phaseRadians;
+        const double tauT = kTau * (t - offlineCh.skewSeconds);
+        double sig = 0.0;
+        if(f0 > 0.0 && f0 < offlineCutoffHz) {
+            switch(offlineCh.waveform) {
+                case Waveform::Sine:
+                    sig = amp * std::sin(tauT * f0 + phi0);
+                    break;
+                case Waveform::Square: {
+                    const int maxK = std::min(31, static_cast<int>(offlineCutoffHz / f0));
+                    for(int k = 1; k <= maxK; k += 2) {
+                        sig += (4.0 / (kPi * static_cast<double>(k))) * amp *
+                               std::sin(static_cast<double>(k) * (tauT * f0 + phi0));
+                    }
+                    break;
+                }
+                case Waveform::Triangle: {
+                    const int maxK = std::min(31, static_cast<int>(offlineCutoffHz / f0));
+                    for(int k = 1, sign = 1; k <= maxK; k += 2, sign = -sign) {
+                        sig += (8.0 / (kPi * kPi * static_cast<double>(k * k))) * static_cast<double>(sign) * amp *
+                               std::sin(static_cast<double>(k) * (tauT * f0 + phi0));
+                    }
+                    break;
+                }
+                case Waveform::Pulse: {
+                    const double d = scope_model_internal::kSimulationPulseDuty;
+                    const double span = 1.0 - scope_model_internal::kSimulationPulseLow;
+                    const int maxK = std::min(31, static_cast<int>(offlineCutoffHz / f0));
+                    for(int k = 1; k <= maxK; ++k) {
+                        const double kd = static_cast<double>(k);
+                        const double ck = (2.0 * span / (kPi * kd)) * std::sin(kPi * kd * d);
+                        sig += ck * amp * std::cos(kd * (tauT * f0 + phi0 - kPi * d));
+                    }
+                    break;
+                }
+            }
+        }
+        double noise = 0.0;
+        if(1.37e6 < offlineCutoffHz) {
+            noise += std::sin(kTau * 1.37e6 * t + static_cast<double>(sourceChannel));
+        }
+        if(2.91e6 < offlineCutoffHz) {
+            noise += 0.5 * std::sin(kTau * 2.91e6 * t + static_cast<double>(sourceChannel) * 0.37);
+        }
+        noise *= offlineCh.peakToPeakVolts * 0.005 * offlineNoiseScale;
+        return (sig + noise) * offlineProbe;
+    };
 
     // Pass 1: exact DC mean over the N samples (removed before windowing to eliminate DC sidelobe leakage).
     double dcMean = 0.0;
@@ -375,7 +459,7 @@ bool computePackedRealFft(const ScopeModel& model, std::size_t sourceChannel, st
     } else {
         double dcSum = 0.0;
         for(std::size_t i = 0; i < n; ++i) {
-            const double v = model.sampleVoltage(sourceChannel, startSeconds + static_cast<double>(i) * stepSeconds);
+            const double v = sampleOffline(startSeconds + static_cast<double>(i) * stepSeconds);
             if(!std::isfinite(v)) return false;
             dcSum += v;
         }
@@ -432,8 +516,8 @@ bool computePackedRealFft(const ScopeModel& model, std::size_t sourceChannel, st
                 s1 = (static_cast<double>(extSamples[extStart + i1]) - extCodeMean) * extVoltsPerQ88;
             }
         } else {
-            s0 = model.sampleVoltage(sourceChannel, startSeconds + static_cast<double>(i0) * stepSeconds) - dcMean;
-            s1 = model.sampleVoltage(sourceChannel, startSeconds + static_cast<double>(i1) * stepSeconds) - dcMean;
+            s0 = sampleOffline(startSeconds + static_cast<double>(i0) * stepSeconds) - dcMean;
+            s1 = sampleOffline(startSeconds + static_cast<double>(i1) * stepSeconds) - dcMean;
         }
         re[k] = s0 * w0;
         im[k] = s1 * w1;
@@ -586,6 +670,7 @@ bool calculateSpectrumAnalysis(const ScopeModel& model, SpectrumAnalysisResult& 
     const bool configChanged = !g_spectrumWs.hasCached ||
                                g_spectrumWs.owner != &model ||
                                g_spectrumWs.sourceChannel != sourceChannel ||
+                               g_spectrumWs.requestedN != reqN ||
                                g_spectrumWs.window != win ||
                                g_spectrumWs.avgMode != avgMode ||
                                g_spectrumWs.resetGen != resetGen ||
@@ -608,7 +693,9 @@ bool calculateSpectrumAnalysis(const ScopeModel& model, SpectrumAnalysisResult& 
     }
 
     const std::size_t binCount = actualN / 2u + 1u;
-    const bool resetAvg = configChanged || g_spectrumWs.fftSize != actualN || avgMode == SpectrumAvgMode::Off;
+    const bool rateChanged = !(g_spectrumWs.lastSampleRateHz > 0.0) ||
+                             std::fabs(g_spectrumWs.lastSampleRateHz - sampleRateHz) > sampleRateHz * 1e-9;
+    const bool resetAvg = configChanged || rateChanged || g_spectrumWs.fftSize != actualN || avgMode == SpectrumAvgMode::Off;
     const bool waveAdvanced = g_spectrumWs.lastWaveRev != waveRev;
 
     if(resetAvg || g_spectrumWs.avgCount == 0u) {
@@ -652,10 +739,19 @@ bool calculateSpectrumAnalysis(const ScopeModel& model, SpectrumAnalysisResult& 
     res.averageCount = g_spectrumWs.avgCount;
 
     const std::size_t maxBin = binCount - 1u;
-    const std::size_t spanBins = res.binHz > 0.0
-                                     ? static_cast<std::size_t>(std::ceil(model.spectrumSpanHz() / res.binHz))
-                                     : std::size_t{256};
-    const std::size_t visibleBins = std::clamp<std::size_t>(spanBins, 16u, maxBin);
+    const std::size_t minVisible = std::min<std::size_t>(4u, maxBin);
+    std::size_t spanBins = std::min<std::size_t>(256u, maxBin);
+    if(res.binHz > 0.0) {
+        const double ratio = model.spectrumSpanHz() / res.binHz;
+        if(!std::isfinite(ratio) || ratio >= static_cast<double>(maxBin)) {
+            spanBins = maxBin;
+        } else if(ratio <= static_cast<double>(minVisible)) {
+            spanBins = minVisible;
+        } else {
+            spanBins = static_cast<std::size_t>(std::ceil(ratio));
+        }
+    }
+    const std::size_t visibleBins = std::clamp<std::size_t>(spanBins, minVisible, maxBin);
     res.maxShownHz = static_cast<double>(visibleBins) * res.binHz;
 
     // Max-hold projection into kSpectrumDisplayBins display points across [1..visibleBins]
@@ -799,7 +895,9 @@ bool calculateSpectrumAnalysis(const ScopeModel& model, SpectrumAnalysisResult& 
     res.valid = true;
     g_spectrumWs.owner = &model;
     g_spectrumWs.sourceChannel = sourceChannel;
+    g_spectrumWs.requestedN = reqN;
     g_spectrumWs.fftSize = actualN;
+    g_spectrumWs.lastSampleRateHz = sampleRateHz;
     g_spectrumWs.window = win;
     g_spectrumWs.avgMode = avgMode;
     g_spectrumWs.resetGen = resetGen;

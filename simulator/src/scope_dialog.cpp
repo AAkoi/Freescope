@@ -26,6 +26,10 @@ constexpr std::array<std::string_view, 5> kTriggerTypeNames{
     "Edge", "Pulse width", "Runt", "Window", "Slew rate"
 };
 constexpr std::array<std::string_view, 5> kMemoryDepthNames{"Auto", "4 kpts", "64 kpts", "1 Mpts", "10 Mpts"};
+constexpr std::array<std::string_view, 12> kSampleRateNames{
+    "Auto", "1 GSa/s", "500 MSa/s", "250 MSa/s", "100 MSa/s", "50 MSa/s",
+    "25 MSa/s", "10 MSa/s", "5 MSa/s", "1 MSa/s", "500 kSa/s", "100 kSa/s",
+};
 constexpr std::array<std::string_view, 10> kMathOperationNames{
     "Add", "Subtract", "Multiply", "Invert", "FFT", "Divide", "Abs", "Sqrt", "d/dt", "Integrate"
 };
@@ -103,7 +107,7 @@ enum class ScopeModel::TileControl {
     MeasurementSource, MeasurementType, CursorTrack, CursorTrackSource,
     MathEnable, MathOperation, MathSourceA, MathSourceB, ZoomTimebase,
     DisplayIntensity, Persistence, GridIntensity, TraceStyle, Backlight, ClearPersistence,
-    ZoomEnable, ZoomWindow, QuickAddRipple, QuickAddPwm, MemoryDepth,
+    ZoomEnable, ZoomWindow, QuickAddRipple, QuickAddPwm, MemoryDepth, SampleRate,
     SpectrumFftSize, SpectrumAvgMode, ResetSpectrumAvg,
     TriggerUpperLevel, TriggerLowerLevel, XyMode, RefSource, RefEnable, CaptureRef, ClearRef,
     BusEnable, BusType, BusSource1, BusSource2, BusSource3, BusBaud, BusThreshold,
@@ -216,9 +220,11 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
                 Kind::Dropdown, 1, 1);
             toggle(Control::ZoomEnable, "Zoom diagram", zoomState().active, 0, 2);
             FixedString<63> zoomWindow;
-            zoomWindow.format("center %.3f, width %.3f", zoomState().centerFraction, zoomState().widthFraction);
+            zoomWindow.format("%.0f%% (Pos %.2f)", zoomState().widthFraction * 100.0, zoomState().centerFraction);
             add(Control::ZoomWindow, "Zoom window", zoomWindow, Kind::Value, 1, 2, 1, false, zoomState().active);
-            add(Control::ZoomTimebase, "Zoom timebase", format::time(zoomSecondsPerDivision()), Kind::Value, 0, 3,
+            FixedString<63> zoomTb = format::time(zoomSecondsPerDivision());
+            zoomTb.append("/div");
+            add(Control::ZoomTimebase, "Zoom timebase", zoomTb, Kind::Value, 0, 3,
                 1, false, zoomState().active);
             toggle(Control::XyMode, "XY mode (C1/C2)", xyMode(), 1, 3);
             break;
@@ -251,7 +257,7 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
             toggle(Control::NoiseReject, "Noise reject", triggerNoiseReject(), 0, 5);
             break;
         }
-        case MenuPage::Acquisition:
+        case MenuPage::Acquisition: {
             add(Control::AcquisitionMode, "Acquisition mode",
                 kAcquisitionModeNames[static_cast<std::size_t>(acquisitionMode())], Kind::Dropdown, 0, 0);
             toggle(Control::Run, "Run state", isRunning(), 1, 0);
@@ -261,7 +267,23 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
             add(Control::History, "History frame", numberText(historyIndex()), Kind::Value, 0, 2);
             add(Control::MemoryDepth, "Memory depth",
                 kMemoryDepthNames[static_cast<std::size_t>(memoryDepth())], Kind::Dropdown, 1, 2);
+            FixedString<63> srLabel;
+            if(manualSampleRateIndex() == 0U) {
+                srLabel = "Auto";
+            }
+            else {
+                srLabel = format::sampleRate(effectiveSampleRateHz());
+                if(manualSampleRateHz() > maxAdcSampleRateHz() * (1.0 + 1e-6)) {
+                    srLabel.append(" (Max)");
+                }
+            }
+            add(Control::SampleRate, "Sample rate", srLabel, Kind::Dropdown, 0, 3);
+            FixedString<63> adcCap = format::sampleRate(effectiveSampleRateHz());
+            adcCap.append(" / ");
+            adcCap.append(format::sampleRate(maxAdcSampleRateHz()));
+            add(Control::None, "Active / Max ADC", adcCap, Kind::Text, 1, 3, 1, false, false);
             break;
+        }
         case MenuPage::Measurement: {
             constexpr std::array<Control, kMeasurementCapacity> itemControls{
                 Control::MeasurementItem0, Control::MeasurementItem1, Control::MeasurementItem2,
@@ -759,6 +781,11 @@ void ScopeModel::editTile(int index, int steps)
             settings_.memoryDepth = static_cast<MemoryDepth>(cycleIndex(
                 static_cast<int>(memoryDepth()), steps, static_cast<int>(kMemoryDepthNames.size())));
             break;
+        case Control::SampleRate:
+            settings_.manualSampleRateIndex = static_cast<std::uint8_t>(cycleIndex(
+                static_cast<int>(settings_.manualSampleRateIndex), steps,
+                static_cast<int>(kSampleRateNames.size())));
+            break;
         case Control::AverageCount:
             settings_.averageCount = static_cast<std::size_t>(std::clamp(
                 static_cast<int>(averageCount()) + steps, 2, 64));
@@ -1227,6 +1254,10 @@ DropdownOptionList ScopeModel::dropdownOptions(int tileIndex) const
             for(const auto m : kMemoryDepthNames) push(m);
             list.selected = static_cast<int>(memoryDepth());
             break;
+        case TileControl::SampleRate:
+            for(const auto s : kSampleRateNames) push(s);
+            list.selected = static_cast<int>(manualSampleRateIndex());
+            break;
         case TileControl::StorageSaveLocation:
             push("Auto (SD>Int)"); push("Internal"); push("SD only");
             list.selected = static_cast<int>(storageSavePolicy_);
@@ -1489,11 +1520,11 @@ bool ScopeModel::setTileNumericValue(int tileIndex, double siValue)
             break;
         }
         case TileControl::Span: {
-            static constexpr double kSpans[] = {100e3, 200e3, 500e3, 1e6, 2e6, 5e6, 10e6};
+            static constexpr double kSpans[] = {100e3, 200e3, 500e3, 1e6, 2e6, 5e6, 10e6, 25e6, 50e6, 125e6};
             const double target = std::max(1e3, std::abs(siValue));
             int bestIdx = 0;
             double bestErr = std::abs(std::log(kSpans[0] / target));
-            for(std::size_t i = 1; i < 7; ++i) {
+            for(std::size_t i = 1; i < std::size(kSpans); ++i) {
                 const double err = std::abs(std::log(kSpans[i] / target));
                 if(err < bestErr) { bestErr = err; bestIdx = static_cast<int>(i); }
             }

@@ -50,6 +50,8 @@ std::uint64_t computeTriggerConfigHash(const ScopeModel& m)
     mix(static_cast<std::uint64_t>(std::llround(m.triggerUpperLevelVolts() * 1e6)));
     mix(static_cast<std::uint64_t>(m.triggerSource()));
     mix(static_cast<std::uint64_t>(m.captureMode()));
+    mix(static_cast<std::uint64_t>(m.manualSampleRateIndex()));
+    mix(static_cast<std::uint64_t>(std::llround(m.maxAdcSampleRateHz())));
     return h;
 }
 
@@ -66,6 +68,8 @@ DeepTriggerConfig buildDeepTriggerConfig(const ScopeModel& m)
     cfg.source = m.triggerSource();
     cfg.captureMode = m.captureMode();
     cfg.injectDemoGlitch = false; /* Keep live C3 waveform clean without synthetic vertical spike. */
+    cfg.requestedSampleRateHz = m.manualSampleRateHz();
+    cfg.maxSampleRateHz = m.maxAdcSampleRateHz();
     return cfg;
 }
 
@@ -80,8 +84,9 @@ bool wantDeepCaptureForCurrentSettings()
         (model.triggerSlope() != TriggerSlope::Rising) ||
         (std::fabs(model.triggerLevelVolts()) > 1e-6) ||
         (model.captureMode() != CaptureMode::Auto);
+    const bool customRate = (model.manualSampleRateIndex() != 0u) || (model.maxAdcSampleRateHz() > 250.0e6);
     return deepMemoryPool().attached() &&
-           ((targetDepth > kCapturePoints) || (10.0 * tb > shallowSpan) || nonDefaultTrigger);
+           ((targetDepth > kCapturePoints) || (10.0 * tb > shallowSpan) || nonDefaultTrigger || customRate);
 }
 
 /* ARMv7 NEON 16-sample/iteration rising-edge trigger search with hysteresis. */

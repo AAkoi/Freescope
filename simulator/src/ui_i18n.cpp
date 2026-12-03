@@ -16,12 +16,12 @@ constexpr Entry kTable[] = {
     {"Redo", "重做"},
     {"Measure", "测量"},
     {"Zoom", "缩放"},
-    {"AutoSet", "自动设置"},
+    {"AutoSet", "自动\n设置"},
     {"Add\nSpectrum", "添加\n频谱"},
     {"Delete", "删除"},
     {"Add\nCursor", "添加\n光标"},
-    {"Run /\nStop", "运行 /\n停止"},
-    {"Preset", "默认复位"},
+    {"Run /\nStop", "运行/\n停止"},
+    {"Preset", "默认\n复位"},
     {"Single", "单次"},
 
     /* Status header & modes */
@@ -283,6 +283,41 @@ constexpr Entry kTable[] = {
     {"Offset & H-Pos centered", "偏置与水平位置已归零"},
     {"Standby: Acquisition paused", "待机：采集已暂停"},
     {"Acquisition resumed", "采集已恢复"},
+
+    /* Additional dialog, sample rate, quick-measure & host badge strings */
+    {"Sample rate", "采样率"},
+    {"Active / Max ADC", "当前 / 最大采样"},
+    {"Zoom diagram", "缩放视图"},
+    {"XY mode (C1/C2)", "XY 模式 (C1/C2)"},
+    {"Peak-to-peak", "峰峰值"},
+    {"Slew rate", "斜率"},
+    {"Slew condition", "斜率条件"},
+    {"Delta time", "时间差"},
+    {"Decode", "协议解码"},
+    {"Bit rate", "波特率"},
+    {"Timing", "时序"},
+    {"LSB first", "低位优先"},
+    {"MSB first", "高位优先"},
+    {"SPI mode", "SPI 模式"},
+    {"Response bytes", "响应字节"},
+    {"Filter", "搜索过滤"},
+    {"Hex value or ID", "十六进制值/ID"},
+    {"Search Error", "搜索错误"},
+    {"Next Match", "下一匹配"},
+    {"Match found", "已找到匹配"},
+    {"No more matches", "无更多匹配"},
+    {"Status", "状态"},
+    {"Limit bandwidth", "限制带宽"},
+    {"Simulated input", "仿真输入"},
+    {"Input", "输入通道"},
+    {"Clock", "时钟"},
+    {"Chip select", "片选"},
+    {"Abs", "绝对值"},
+    {"Sqrt", "平方根"},
+    {"d/dt", "微分"},
+    {"SIM", "仿真"},
+    {"Offline | Click for TCP", "离线 | 点击连接 TCP"},
+    {"f", "频率"},
 };
 
 } // namespace
@@ -310,6 +345,11 @@ FixedString<95> trDynamic(std::string_view text, bool chinese)
     const auto exact = tr(text, true);
     if(exact.data() != text.data()) {
         out = exact;
+        return out;
+    }
+    if(text.rfind("Offline | Click for ", 0) == 0 && text.size() > 20U) {
+        out = "离线 | 点击连接 ";
+        out.append(text.substr(20U));
         return out;
     }
     if(text.rfind("Capture Ref (", 0) == 0 && text.size() > 14U) {

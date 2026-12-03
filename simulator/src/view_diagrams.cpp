@@ -134,8 +134,8 @@ void ScopeView::drawDiagrams(lv_layer_t* layer)
     for(int slot = 0; slot < g.count; ++slot) {
         drawDiagramPane(layer, g, slot);
     }
-    drawOverlays(layer, g);
     drawBusRibbon(layer, busRibbonArea(g));
+    drawOverlays(layer, g);
     drawTabs(layer, g);
     drawDropPreview(layer, g);
     drawResultTable(layer);
@@ -409,18 +409,22 @@ void ScopeView::drawDiagramPane(lv_layer_t* layer, const DiagramGeometry& g, int
         drawText(layer, model_.verticalTickLabel(primary, 5 - j), a.x1 + 8, y, kAxisGutter, tiny, ink);
     }
     for(int i = 1; i < 10; ++i) {
-        drawText(layer, model_.horizontalTickLabel(i), a.x1 + i * w / 10 - 50, a.y2 - 24, 100, tiny,
-                 ink, LV_TEXT_ALIGN_CENTER);
+        const auto hLabel = model_.horizontalTickLabel(i);
+        const int tx = a.x1 + i * w / 10;
+        const int lw = std::min(100, textWidth(hLabel, tiny) + 8);
+        const int lx = std::clamp(tx - lw / 2, static_cast<int>(a.x1 + kAxisGutter + 2),
+                                  static_cast<int>(a.x2 - lw - 2));
+        fillRect(layer, lx, a.y2 - 24, lx + lw - 1, a.y2 - 4, hex(0x000000), LV_OPA_80);
+        drawText(layer, hLabel, lx, a.y2 - 24, lw, tiny, ink, LV_TEXT_ALIGN_CENTER);
     }
 
     drawTraces(layer, slot);
     drawMarkers(layer, a, mask);
 
-    /* Zoom pane: DESIGN §7 item 7.  When zoom is active the first pane gives
-       up its lower strip to a magnified copy of the selected window, framed in
-       Pale Steel with corner grips.  The trace is re-rasterised against
-       zoomScreenTime(), so the zoomed view is real data, not a stretched blit. */
-    if(slot == 0 && model_.zoomState().active) {
+    /* Zoom pane: DESIGN §7 item 7.  When zoom is active the pane containing the
+       selected channel gives up its lower strip to a magnified copy of the
+       selected window, framed in Pale Steel with corner grips and Y/X ticks. */
+    if(slot == selectedPaneSlot(g) && model_.zoomState().active) {
         const double mainT0 = model_.screenTime(0.0);
         const double mainSpan = model_.screenTime(1.0) - mainT0;
         const double zoomStartFraction = (model_.zoomScreenTime(0.0) - mainT0) / mainSpan;
@@ -449,6 +453,8 @@ void ScopeView::drawDiagramPane(lv_layer_t* layer, const DiagramGeometry& g, int
                 drawLine(layer, z.x1, y, z.x2, y, gridDot(), 1, LV_OPA_COVER, 2, 6);
             }
         }
+        drawLine(layer, z.x1, z.y1 + zh / 2, z.x2, z.y1 + zh / 2, gridAxis(), 1, LV_OPA_70);
+        drawLine(layer, z.x1 + zw / 2, z.y1, z.x1 + zw / 2, z.y2, gridAxis(), 1, LV_OPA_70);
         strokeRect(layer, z.x1, z.y1, z.x2, z.y2, cursorSteel(), 2);
         /* Corner grips. */
         for(int corner = 0; corner < 4; ++corner) {
@@ -482,18 +488,33 @@ void ScopeView::drawDiagramPane(lv_layer_t* layer, const DiagramGeometry& g, int
                 previousY = y;
             }
         }
+        /* Y-axis voltage tick labels inside Zoom inset (in primary channel color). */
+        const int yTicks5[5] = {1, 3, 5, 7, 9};
+        const int yTicks3[3] = {1, 5, 9};
+        const int* yTickList = (zh >= 165) ? yTicks5 : yTicks3;
+        const int yTickCount = (zh >= 165) ? 5 : 3;
+        for(int k = 0; k < yTickCount; ++k) {
+            const int j = yTickList[k];
+            const int ty = std::clamp(z.y1 + j * zh / 10 - 9, z.y1 + 2, z.y2 - 24);
+            const auto yLbl = model_.verticalTickLabel(primary, 5 - j);
+            const int yw = std::min<int>(kAxisGutter, textWidth(yLbl, tiny) + 6);
+            fillRect(layer, z.x1 + 4, ty, z.x1 + 4 + yw, ty + 18, hex(0x000000), LV_OPA_80);
+            drawText(layer, yLbl, z.x1 + 6, ty, kAxisGutter, tiny, ink);
+        }
         FixedString<63> label("Zoom ");
         label.append(format::time(model_.zoomSecondsPerDivision()));
         label.append("/div  Pos ");
         label.append(format::time(model_.zoomScreenTime(0.5)));
-        drawText(layer, label, z.x1 + 8, z.y1 + 3, 360, font(FontSize::Tiny), cursorSteel());
+        const int zoomHdrX = z.x1 + kAxisGutter + 8;
+        const int zoomHdrW = std::max(80, static_cast<int>(z.x2 - zoomHdrX - 8));
+        drawText(layer, label, zoomHdrX, z.y1 + 3, std::min(360, zoomHdrW), font(FontSize::Tiny), cursorSteel());
         for(int tick = 0; tick <= 10; tick += 2) {
             const double fraction = static_cast<double>(tick) / 10.0;
             const auto time = format::time(model_.zoomScreenTime(fraction));
             const int tickX = z.x1 + tick * zw / 10;
             drawLine(layer, tickX, z.y2 - 31, tickX, z.y2 - 26, gridAxis(), 1);
-            const int labelX = std::clamp(tickX - 52, static_cast<int>(z.x1),
-                                          static_cast<int>(z.x2 - 103));
+            const int minLabelX = (tick == 0) ? static_cast<int>(z.x1 + kAxisGutter + 2) : static_cast<int>(z.x1);
+            const int labelX = std::clamp(tickX - 52, minLabelX, static_cast<int>(z.x2 - 103));
             drawText(layer, time, labelX, z.y2 - 25, 104, font(FontSize::Tiny), textSecondary(),
                      LV_TEXT_ALIGN_CENTER);
         }
@@ -517,12 +538,13 @@ void ScopeView::drawTabs(lv_layer_t* layer, const DiagramGeometry& g)
         const bool on = i == active;
         const bool closable = sets.size() > 1;
         const auto tabName = i18n::trDynamic(sets[i].name.view(), zh);
-        const int width = textWidth(tabName, font(FontSize::Small)) + 36 + (closable ? 34 : 0);
+        const int labelW = textWidth(tabName, font(FontSize::Small)) + 12;
+        const int width = labelW + 32 + (closable ? 34 : 0);
         fillRect(layer, x, y, x + width - 1, y + kTabH - 1, on ? slateSteel() : duskSlate());
         if(on) {
             fillRect(layer, x, y + kTabH - 3, x + width - 1, y + kTabH - 1, accent());
         }
-        drawText(layer, tabName, x + 18, y + 4, width - 36, font(FontSize::Small),
+        drawText(layer, tabName, x + 16, y + 4, labelW, font(FontSize::Small),
                  textPrimary());
         diagramHits_.push_back({{x, y, x + width - 1 - (closable ? 34 : 0), y + kTabH - 1}, 1,
                                 static_cast<int>(i), 0});
@@ -553,11 +575,15 @@ void ScopeView::drawTabs(lv_layer_t* layer, const DiagramGeometry& g)
             right = rx1 - 6;
         }
 
-        const std::string badgeText = hostBadge_.detailText.empty()
-                                          ? hostBadge_.modeLabel
-                                          : (hostBadge_.modeLabel + "  " + hostBadge_.detailText);
+        const auto modeLbl = i18n::trDynamic(hostBadge_.modeLabel, zh);
+        const auto detailLbl = i18n::trDynamic(hostBadge_.detailText, zh);
+        std::string badgeText(modeLbl.view());
+        if(!detailLbl.empty()) {
+            badgeText += "  ";
+            badgeText += detailLbl.view();
+        }
         const int textW = textWidth(badgeText, font(FontSize::Tiny));
-        const int pillW = std::clamp(textW + 38, 120, std::max(120, right - (x + 56)));
+        const int pillW = std::clamp(textW + 44, 120, std::max(120, right - (x + 56)));
         const int bx1 = right - pillW + 1;
         if(bx1 > x + 48) {
             const lv_color_t bg = hostBadge_.liveMode ? slateSteel() : duskSlate();
@@ -571,7 +597,7 @@ void ScopeView::drawTabs(lv_layer_t* layer, const DiagramGeometry& g)
                      hostBadge_.liveMode ? dot : seam());
             /* Status indicator dot */
             fillRect(layer, bx1 + 10, y + 10, bx1 + 19, y + 19, dot);
-            drawText(layer, badgeText, bx1 + 26, y + 5, pillW - 34, font(FontSize::Tiny),
+            drawText(layer, badgeText, bx1 + 26, y + 5, pillW - 30, font(FontSize::Tiny),
                      textPrimary());
             diagramHits_.push_back({{bx1, y, right, y + kTabH - 1}, HitHostToggle, 0, 0});
         }
@@ -705,7 +731,7 @@ void ScopeView::drawResultTable(lv_layer_t* layer)
             else {
                 lbl = "M1 ";
             }
-            lbl.append(shortMeasurementName(r.type));
+            lbl.append(i18n::tr(shortMeasurementName(r.type), zh));
             const auto val = r.valid ? formatResultMetric(r.type, r.current) : FixedString<63>("---");
             const lv_color_t col = r.source < kChannelCount ? channelColor(r.source) : mathTeal();
             pushItem(lbl.view(), val.view(), col);
@@ -722,7 +748,8 @@ void ScopeView::drawResultTable(lv_layer_t* layer)
     }
     else {
         for(const auto& cell : table.cells) {
-            pushItem(cell.first.view(), cell.second.view(), textSecondary());
+            const auto trLbl = i18n::trDynamic(cell.first.view(), zh);
+            pushItem(trLbl.view(), cell.second.view(), textSecondary());
         }
     }
 

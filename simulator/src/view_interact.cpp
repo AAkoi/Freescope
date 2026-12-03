@@ -119,6 +119,16 @@ int ScopeView::paneAt(const DiagramGeometry& g, const lv_point_t& p) const
     return -1;
 }
 
+int ScopeView::selectedPaneSlot(const DiagramGeometry& g) const
+{
+    for(int slot = 0; slot < g.count; ++slot) {
+        if((g.masks[static_cast<std::size_t>(slot)] & (1U << model_.selectedChannelIndex())) != 0U) {
+            return slot;
+        }
+    }
+    return 0;
+}
+
 void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
 {
     const DiagramGeometry g = computeGeometry();
@@ -262,7 +272,7 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
                 refresh();
                 return;
             }
-            if(hit->kind == HitBusTable) return;
+            if(hit->kind == HitBusTable || hit->kind == HitOverlayPassive) return;
             if(hit->kind == HitStatsNext) {
                 const int maxPage = std::max(0, static_cast<int>((model_.measurementResults().size() + 1U) / 2U) - 1);
                 if(statsPage_ < maxPage) ++statsPage_;
@@ -298,10 +308,27 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
             return;
         }
         drag_ = DragPan;
+        const int zoomSlot = selectedPaneSlot(g);
+        const int hitSlot = paneAt(g, p);
+        dragChannel_ = -1;
+        if(hitSlot >= 0) {
+            const std::uint32_t m = g.masks[static_cast<std::size_t>(hitSlot)];
+            if((m & (1U << model_.selectedChannelIndex())) != 0U) {
+                dragChannel_ = static_cast<int>(model_.selectedChannelIndex());
+            }
+            else {
+                for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+                    if((m & (1U << ch)) != 0U) {
+                        dragChannel_ = static_cast<int>(ch);
+                        break;
+                    }
+                }
+            }
+        }
         int zoomPaneTop = 0;
-        const bool inPrimaryPane = paneAt(g, p) == 0;
-        if(model_.zoomState().active && inPrimaryPane) {
-            const lv_area_t& primary = g.areas[0];
+        const bool inZoomPane = hitSlot == zoomSlot;
+        if(model_.zoomState().active && inZoomPane) {
+            const lv_area_t& primary = g.areas[static_cast<std::size_t>(zoomSlot)];
             const int paneHeight = (primary.y2 - primary.y1) * 30 / 100;
             zoomPaneTop = primary.y2 - paneHeight;
             if(p.y >= zoomPaneTop) {
@@ -399,7 +426,9 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
             }
         }
         dragOrigin_ = model_.horizontalPositionDivisions();
-        dragOriginV_ = model_.selectedChannel().offsetDivisions;
+        dragOriginV_ = (dragChannel_ >= 0 && static_cast<std::size_t>(dragChannel_) < kChannelCount)
+                           ? model_.channels()[static_cast<std::size_t>(dragChannel_)].offsetDivisions
+                           : 0.0;
         refresh();
         return;
     }
@@ -448,7 +477,7 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
             case DragCursor: {
                 double frac = clampFraction((p.x - a.x1) / w, 0.0, 1.0);
                 const int zTop = a.y2 - (a.y2 - a.y1) * 30 / 100;
-                if(slot == 0 && model_.zoomState().active && dragStart_.y >= zTop) {
+                if(slot == selectedPaneSlot(g) && model_.zoomState().active && dragStart_.y >= zTop) {
                     const ZoomState& z = model_.zoomState();
                     const double z0 = clampFraction(z.centerFraction - z.widthFraction * 0.5, 0.0, 1.0);
                     const double z1 = clampFraction(z.centerFraction + z.widthFraction * 0.5, 0.0, 1.0);
@@ -492,8 +521,8 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
                         const double div = ((a.y1 + h / 2.0) - p.y) / (h / 10.0);
                         model_.setTriggerLevelVolts(((div - ch.offsetDivisions) * ch.voltsPerDivision * sign - ch.offsetVolts) * probe);
                     }
-                    else {
-                        model_.setChannelOffsetDivisions(model_.selectedChannelIndex(),
+                    else if(dragChannel_ >= 0 && static_cast<std::size_t>(dragChannel_) < kChannelCount) {
+                        model_.setChannelOffsetDivisions(static_cast<std::size_t>(dragChannel_),
                                                          dragOriginV_ - dy / h * 10.0);
                     }
                 }

@@ -518,6 +518,17 @@ bool applyCommand(const char* command, char* response, std::size_t capacity)
         deep_config_dirty = true;
         return true;
     }
+    if (std::strcmp(command, "ACQ:SRATE AUTO") == 0) {
+        model.setManualSampleRateIndex(0u);
+        deep_config_dirty = true;
+        return true;
+    }
+    if (std::sscanf(command, "ACQ:SRATE %lf%n", &value, &consumed) == 1 &&
+        command[consumed] == '\0' && std::isfinite(value) && value >= 0.0) {
+        model.setManualSampleRateHz(value);
+        deep_config_dirty = true;
+        return true;
+    }
     if (std::sscanf(command, "SPEC:POINTS %23s%n", word, &consumed) == 1 && command[consumed] == '\0') {
         if (std::strcmp(word, "1024") == 0) model.setSpectrumFftSize(SpectrumFftSize::Pts1024);
         else if (std::strcmp(word, "4096") == 0) model.setSpectrumFftSize(SpectrumFftSize::Pts4096);
@@ -542,6 +553,11 @@ bool applyCommand(const char* command, char* response, std::size_t capacity)
         else if (std::strcmp(word, "FLATTOP") == 0) model.setSpectrumWindow(SpectrumWindow::FlatTop);
         else if (std::strcmp(word, "KAISER") == 0) model.setSpectrumWindow(SpectrumWindow::Kaiser);
         else { std::snprintf(response, capacity, "ERR unsupported spec win\n"); return false; }
+        return true;
+    }
+    if (std::sscanf(command, "SPEC:SPAN %lf%n", &value, &consumed) == 1 &&
+        command[consumed] == '\0' && std::isfinite(value) && value > 0.0) {
+        model.setSpectrumSpanHz(value);
         return true;
     }
     if (std::strcmp(command, "SPEC:RESET") == 0) {

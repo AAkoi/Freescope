@@ -239,6 +239,14 @@ double ScopeModel::maxAdcSampleRateHz() const
     return 250.0e6;
 }
 
+double ScopeModel::manualSampleRateHz() const
+{
+    if(settings_.manualSampleRateIndex < kManualSampleRateOptionsHz.size()) {
+        return kManualSampleRateOptionsHz[settings_.manualSampleRateIndex];
+    }
+    return 0.0;
+}
+
 double ScopeModel::effectiveSampleRateHz() const
 {
     if(externalCaptureActive_ && externalCapture_.channelCount != 0U) {
@@ -246,6 +254,11 @@ double ScopeModel::effectiveSampleRateHz() const
             return externalCapture_.adcSampleRateHz;
         }
         return externalCapture_.channels[0].sampleRateHz;
+    }
+    if(settings_.manualSampleRateIndex > 0U &&
+       settings_.manualSampleRateIndex < kManualSampleRateOptionsHz.size()) {
+        return snapHardwareSampleRateHz(
+            kManualSampleRateOptionsHz[settings_.manualSampleRateIndex], maxAdcSampleRateHz());
     }
     const double screenSpan = std::max(1e-12, static_cast<double>(kHorizontalDivisions) * secondsPerDivision());
     const std::size_t targetPts = targetRecordLength();
@@ -290,7 +303,7 @@ SpectrumAvgMode ScopeModel::spectrumAvgMode() const { return settings_.spectrumA
 double ScopeModel::spectrumRbwHz() const
 {
     std::size_t n = spectrumFftPointCount();
-    double fs = static_cast<double>(n) / std::max(1e-12, secondsPerDivision() * 10.0);
+    double fs = offlineSpectrumSampleRateHz(effectiveSampleRateHz(), spectrumSpanHz());
     if(externalCaptureActive_ && selectedChannel_ < externalCapture_.channelCount) {
         const auto& cap = externalCapture_.channels[selectedChannel_];
         if(cap.samples != nullptr && cap.sampleCount >= 64U && cap.sampleRateHz > 0.0) {

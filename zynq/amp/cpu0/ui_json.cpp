@@ -315,13 +315,20 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
         if(m.xyMode()) {
             o.key("xyd");
             o.open('[');
-            const std::size_t xyPts = lite ? 64U : 128U;
+            const std::size_t xyPts = lite ? 96U : 192U;
             const double t0 = m.screenTime(0.0);
             const double span = m.screenTime(1.0) - t0;
+            const bool offlineSim = (m.externalCapture() == nullptr);
+            const double xySpan = offlineSim ? std::min(span, 4.0e-6) : span;
+            const double xyT0 = (offlineSim && xySpan < span) ? (m.screenTime(0.5) - 0.5 * xySpan) : t0;
+            const bool c1On = m.channels()[0].enabled;
+            const bool c2On = m.channels()[1].enabled;
             for(std::size_t i = 0; i < xyPts; ++i) {
-                const double t = t0 + (static_cast<double>(i) / static_cast<double>(xyPts - 1U)) * span;
-                const double dx = std::clamp(m.displayDivisions(0, m.sampleVoltage(0, t)) / 5.0, -0.96, 0.96);
-                const double dy = std::clamp(m.displayDivisions(1, m.sampleVoltage(1, t)) / 5.0, -0.96, 0.96);
+                const double t = xyT0 + (static_cast<double>(i) / static_cast<double>(xyPts - 1U)) * xySpan;
+                const double vx = c1On ? m.sampleVoltage(0, t) : 0.0;
+                const double vy = c2On ? m.sampleVoltage(1, t) : 0.0;
+                const double dx = std::clamp(m.displayDivisions(0, vx) / 5.0, -0.96, 0.96);
+                const double dy = std::clamp(m.displayDivisions(1, vy) / 5.0, -0.96, 0.96);
                 o.item(); o.num(static_cast<long long>(std::llround(dx * 1000.0)));
                 o.item(); o.num(static_cast<long long>(std::llround(dy * 1000.0)));
             }
