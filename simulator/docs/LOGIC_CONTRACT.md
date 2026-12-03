@@ -1,4 +1,4 @@
-# Logic contract between ScopeModel (Codex) and the new view (Claude)
+# Logic contract between ScopeModel and the view
 
 Context: the UI is being rebuilt to follow MXO5 manual chapter 4 (see `../DESIGN.md`).
 The view only renders. Everything that decides behaviour belongs to `ScopeModel`.
@@ -7,13 +7,9 @@ something is missing, add a short entry to `docs/LOGIC_NOTES.md` and make the sm
 
 ## Files you own
 
-`src/scope_model.hpp`, `src/scope_model.cpp`, new `src/scope_dialog.cpp` (dialog builder, optional),
+`src/scope_model.hpp`, `src/scope_model*.cpp`, new `src/scope_dialog.cpp` (dialog builder, optional),
 new `src/scope_format.hpp/.cpp`, `tests/model_tests.cpp`.
-Do NOT edit `scope_view.*`, `view_*.cpp`, `ui_*`, `main.cpp`, `CMakeLists.txt`. The old `scope_view.cpp`
-will not compile against your changes. It is being replaced, ignore it. Verify with plain g++ (MSYS2 mingw64),
-run from `simulator/`:
-`g++ -std=c++17 -Wall -Wextra -Wpedantic -Isrc src/scope_model.cpp src/scope_format.cpp tests/model_tests.cpp -o build-tests/model_tests.exe`
-(add `src/scope_dialog.cpp` if you create it), then run `build-tests/model_tests.exe`. Create `build-tests/` yourself.
+Do NOT edit `scope_view.*`, `view_*.cpp`, `ui_*`, `main.cpp`, `CMakeLists.txt`. Run the MinGW model test from the simulator directory. [Build commands](../README.md#模型测试)
 Keep the model independent of LVGL. C++17, no exceptions needed, `-Wall -Wextra -Wpedantic` clean.
 
 ## 1. ChannelState (extend, keep existing field names)

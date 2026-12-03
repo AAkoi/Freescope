@@ -62,6 +62,8 @@ file(GLOB FREESCOPE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/pc_host/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../dsp/src/protocol_*.cpp")
+file(GLOB FREESCOPE_SCOPE_MODEL_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/scope_model*.cpp")
 add_executable(freescope_simulator ${FREESCOPE_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/../ch32/src/ch32_bridge.c" "${FONT_DATA_CPP}")
 target_include_directories(freescope_simulator PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}/../ch32/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/../dsp/src")
@@ -99,7 +101,7 @@ add_executable(pc_host_tests
     src/pc_host/usb3_transport.cpp
     src/pc_host/usb3_virtual_device.cpp
     ../ch32/src/ch32_bridge.c
-    src/scope_model.cpp
+    ${FREESCOPE_SCOPE_MODEL_SOURCES}
     src/scope_dialog.cpp
     src/scope_format.cpp
     src/core_fft.cpp
@@ -130,12 +132,11 @@ if(MSVC)
 else()
     target_compile_options(freescope_simulator PRIVATE -Wall -Wextra -Wpedantic)
     file(GLOB FREESCOPE_PORTABLE CONFIGURE_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/scope_model.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/scope_dialog.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/scope_format.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/core_*.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/waveform_*.cpp")
-    set_source_files_properties(${FREESCOPE_PORTABLE} PROPERTIES COMPILE_OPTIONS
+    set_source_files_properties(${FREESCOPE_SCOPE_MODEL_SOURCES} ${FREESCOPE_PORTABLE} PROPERTIES COMPILE_OPTIONS
         "-fno-exceptions;-fno-rtti;-Wconversion;-Wdouble-promotion;-Wshadow")
 endif()
 

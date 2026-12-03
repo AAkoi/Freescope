@@ -57,14 +57,16 @@ CMake 配置时将 `assets/fonts` 中的 Barlow Semi Condensed（OFL 授权）�
 
 ## 模型测试
 
-模型和波形光栅器均可用 MinGW g++ 独立编译运行：
+用 MinGW g++ 运行模型测试，用 CMake 运行渲染测试。
 
     New-Item -ItemType Directory -Force build-tests
-    $core = @('src/scope_model.cpp', 'src/scope_dialog.cpp', 'src/scope_format.cpp', 'src/waveform_raster.cpp') + @(Get-ChildItem src -Filter 'core_*.cpp' | ForEach-Object FullName)
-    g++ -std=c++17 -Wall -Wextra -Wpedantic -Isrc $core tests/model_tests.cpp -o build-tests/model_tests.exe
+    $model = @(Get-ChildItem src -Filter 'scope_model*.cpp' | ForEach-Object FullName)
+    $core = $model + @('src/scope_dialog.cpp', 'src/scope_format.cpp', 'src/waveform_raster.cpp') + @(Get-ChildItem src -Filter 'core_*.cpp' | ForEach-Object FullName)
+    $protocol = @(Get-ChildItem ../dsp/src -Filter 'protocol_*.cpp' | ForEach-Object FullName)
+    g++ -std=c++17 -Wall -Wextra -Wpedantic -Isrc -I../dsp/src $core $protocol tests/model_tests.cpp -o build-tests/model_tests.exe
     .\build-tests\model_tests.exe
-    g++ -std=c++17 -Wall -Wextra -Wpedantic -Isrc src/waveform_raster.cpp tests/render_tests.cpp -o build-tests/render_tests.exe
-    .\build-tests\render_tests.exe
+    cmake --build build-pc2 --target render_tests
+    .\build-pc2\render_tests.exe
     python -I tools/check_core_purity.py --strict
 
 覆盖触发状态机、撤销重做、1-2-5 档位、对话框内容、拖放排布、预设复位和时间轴一致性。

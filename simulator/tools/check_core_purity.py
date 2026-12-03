@@ -5,8 +5,8 @@
 # +--------+-------------------------------+
 # | Layer  | Source file or glob           |
 # +--------+-------------------------------+
-# | core   | src/scope_model.cpp           |
-# | core   | src/scope_model.hpp           |
+# | core   | src/scope_model*.cpp          |
+# | core   | src/scope_model*.hpp           |
 # | core   | src/scope_dialog.cpp          |
 # | core   | src/scope_format.cpp          |
 # | core   | src/scope_format.hpp          |
@@ -25,8 +25,8 @@ import re
 
 # Layer        File path relative to simulator/ (globs cover optional modules).
 FILES = (
-    ("core",   "src/scope_model.cpp"),
-    ("core",   "src/scope_model.hpp"),
+    ("core",   "src/scope_model*.cpp"),
+    ("core",   "src/scope_model*.hpp"),
     ("core",   "src/scope_dialog.cpp"),
     ("core",   "src/scope_format.cpp"),
     ("core",   "src/scope_format.hpp"),

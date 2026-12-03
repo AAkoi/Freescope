@@ -27,8 +27,10 @@ endif()
 
 file(GLOB AMP_PROTOCOL_SOURCES CONFIGURE_DEPENDS "${FREESCOPE_ROOT}/dsp/src/protocol_*.cpp")
 
+file(GLOB AMP_SCOPE_MODEL_SOURCES CONFIGURE_DEPENDS
+    "${FREESCOPE_ROOT}/simulator/src/scope_model*.cpp")
 set(AMP_HOST_CORE
-    "${FREESCOPE_ROOT}/simulator/src/scope_model.cpp"
+    ${AMP_SCOPE_MODEL_SOURCES}
     "${FREESCOPE_ROOT}/simulator/src/scope_dialog.cpp"
     "${FREESCOPE_ROOT}/simulator/src/scope_format.cpp"
     "${FREESCOPE_ROOT}/simulator/src/core_fft.cpp"
@@ -80,7 +82,7 @@ if(AMP_BUILD_ARM)
         "${FREESCOPE_ROOT}/simulator/src/core_*.cpp"
         "${FREESCOPE_ROOT}/simulator/src/scope_dialog.cpp"
         "${FREESCOPE_ROOT}/simulator/src/scope_format.cpp"
-        "${FREESCOPE_ROOT}/simulator/src/scope_model.cpp"
+        "${FREESCOPE_ROOT}/simulator/src/scope_model*.cpp"
         "${FREESCOPE_ROOT}/simulator/src/scope_view.cpp"
         "${FREESCOPE_ROOT}/simulator/src/ui_*.cpp"
         "${FREESCOPE_ROOT}/simulator/src/view_*.cpp"
@@ -99,7 +101,8 @@ if(AMP_BUILD_ARM)
     file(GLOB AMP_DSP_SOURCES CONFIGURE_DEPENDS "${FREESCOPE_ROOT}/dsp/src/*.cpp")
 
     set(AMP_CPU0_SOURCES
-        cpu0/amp_cpu0_main.cpp cpu0/ui_json.cpp cpu0/bus_scpi.cpp cpu0/stm32_link_bridge.cpp amp_ipc.c
+        cpu0/amp_cpu0_main.cpp cpu0/amp_capture.cpp cpu0/amp_scpi.cpp cpu0/amp_publish.cpp
+        cpu0/ui_json.cpp cpu0/bus_scpi.cpp cpu0/stm32_link_bridge.cpp amp_ipc.c
         "${FREESCOPE_ROOT}/link/src/link_proto.c"
         "${FREESCOPE_ROOT}/link/zynq/link_zynq_client.c"
         "${FREESCOPE_ROOT}/zynq/c4/capture_pipeline.cpp"

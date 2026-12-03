@@ -26,7 +26,7 @@ def build_eval() -> None:
         str(GOLDEN_DIR / "run_golden_eval.cpp"),
         str(ROOT / "dsp" / "src" / "measurements.cpp"),
         str(ROOT / "dsp" / "src" / "spectrum.cpp"),
-        str(ROOT / "simulator" / "src" / "scope_model.cpp"),
+        *(str(path) for path in sorted((ROOT / "simulator" / "src").glob("scope_model*.cpp"))),
         str(ROOT / "simulator" / "src" / "scope_dialog.cpp"),
         str(ROOT / "simulator" / "src" / "scope_format.cpp"),
         str(ROOT / "simulator" / "src" / "core_fft.cpp"),

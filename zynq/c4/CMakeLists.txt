@@ -63,7 +63,7 @@ file(GLOB C4_SIMULATOR_SOURCES CONFIGURE_DEPENDS
     "${FREESCOPE_ROOT}/simulator/src/core_*.cpp"
     "${FREESCOPE_ROOT}/simulator/src/scope_dialog.cpp"
     "${FREESCOPE_ROOT}/simulator/src/scope_format.cpp"
-    "${FREESCOPE_ROOT}/simulator/src/scope_model.cpp"
+    "${FREESCOPE_ROOT}/simulator/src/scope_model*.cpp"
     "${FREESCOPE_ROOT}/simulator/src/scope_view.cpp"
     "${FREESCOPE_ROOT}/simulator/src/ui_*.cpp"
     "${FREESCOPE_ROOT}/simulator/src/view_*.cpp"

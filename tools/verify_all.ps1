@@ -90,7 +90,9 @@ try {
         '-fno-exceptions', '-fno-rtti', '-UNDEBUG', '-I', $simSrc,
         '-I', (Join-Path $root 'dsp/src'))
     Invoke-Step 'model_tests' {
-        $sources = @('scope_model.cpp', 'scope_dialog.cpp', 'scope_format.cpp' | ForEach-Object { Join-Path $simSrc $_ })
+        $sources = @(Get-ChildItem -LiteralPath $simSrc -Filter 'scope_model*.cpp' -File | Sort-Object Name |
+            ForEach-Object FullName)
+        $sources += @('scope_dialog.cpp', 'scope_format.cpp' | ForEach-Object { Join-Path $simSrc $_ })
         $sources += @(Get-ChildItem -LiteralPath $simSrc -Filter 'core_*.cpp' -File | Sort-Object Name |
             ForEach-Object FullName)
         $sources += @(Get-ChildItem -LiteralPath (Join-Path $root 'dsp/src') -Filter 'protocol_*.cpp' -File |
