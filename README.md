@@ -43,22 +43,30 @@
 
 ## 三端 UI 展示
 
-> 以下截图为早期版本，功能迭代较多，后续会更新。
+### 1. PC 原生上位机 / 桌面模拟器（C++17 + LVGL 9.3 + SDL2）
+> 支持 `Sim / Mock / TCP / USB3` 多传输模式、`.fsw` 录波与离线全功能交互验证。以下为 2026-12-03 从当前代码实际渲染的截图。
 
-### 1. Zynq-7020 本机端（2160×1080 实机 Framebuffer）
-> CPU0 FreeRTOS + LVGL 9.3 + 64 级 NEON 数字荧光余晖，4 通道分窗显示。
+**主界面**
 
-![Zynq 本机端 UI](docs/images/ui-zynq.png)
+![PC 上位机主界面](docs/images/ui-pc-main.png)
+
+**频谱分析**（Hann 1024 点，谐波标注与 THD / SNR / SFDR / ENOB 读数）
+
+![PC 上位机频谱](docs/images/ui-pc-spectrum.png)
+
+**串行总线解码设置**（新增 `Bus` 菜单页）
+
+![PC 上位机总线解码菜单](docs/images/ui-pc-bus.png)
 
 ### 2. 嵌入式 Web 端（千兆网口直连，1:1 原生 MXO5 风格）
-> CPU1 内置单页前端（gzip），WebSocket 实时同步控制状态与 16-bit 波形，支持 PNG / CSV 导出。
+> CPU1 内置单页前端，WebSocket 实时同步控制状态与 16-bit 波形，支持 PNG / CSV 导出，新增 `Files` 文件入口。截图由当前 `index.html` 配合模拟数据渲染（2026-12-03）。
 
 ![嵌入式 Web 端 UI](docs/images/ui-web.png)
 
-### 3. PC 原生上位机 / 桌面模拟器（C++17 + LVGL 9.3 + SDL2）
-> 支持 `Sim / Mock / TCP / USB3` 多传输模式、`.fsw` 录波与离线全功能交互验证。
+### 3. Zynq-7020 本机端（2160×1080 实机 Framebuffer）
+> CPU0 FreeRTOS + LVGL 9.3 + 64 级 NEON 数字荧光余晖，4 通道分窗显示。**此图为 2026-12-02 的实板回读（最近一次），之后未再上板抓取**，新功能（总线解码、文件）的本机截图待下次实板回归时更新。
 
-![PC 上位机 UI](docs/images/ui-pc-host.png)
+![Zynq 本机端 UI](docs/images/ui-zynq.png)
 
 ---
 
