@@ -46,6 +46,11 @@ simulator/nav-audit.png
 simulator/run-err.txt
 simulator/shots/
 
+# simulator runtime artifacts (virtual NOR flash / SD card)
+*.img
+/freescope-sd/
+/freescope-settings.bin
+
 # local tooling and scratch images
 .mcp.json
 zz_*.png
