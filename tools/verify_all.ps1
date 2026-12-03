@@ -68,6 +68,12 @@ try {
     Invoke-Step 'DSP purity' {
         Invoke-Checked $python @('-I', (Join-Path $root 'dsp/tools/check_dsp_purity.py'), '--strict')
     }
+    Invoke-Step 'Storage purity' {
+        Invoke-Checked $python @('-I', (Join-Path $root 'storage/tools/check_storage_purity.py'), '--strict')
+    }
+    Invoke-Step 'storage_phase4_tests' {
+        Invoke-CMakeTests (Join-Path $root 'storage') (Join-Path $build 'storage') @('storage_phase4_tests') @()
+    }
     $dspTarget = if ($runArm -and $armAvailable) { 'All' } else { 'Host' }
     Invoke-Step "DSP verify ($dspTarget)" {
         & (Join-Path $root 'dsp/tools/verify.ps1') $dspTarget

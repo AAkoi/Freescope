@@ -402,6 +402,16 @@ VfsStatus VfsRouter::copyFile(const char* srcFull, const char* dstFull,
         }
     }
 
+    /* Never overwrite an existing destination on copy/move; propagate any non-NotFound stat error. */
+    VfsFileStat dstExisting{};
+    const VfsStatus dstStatRc = dstVol->stat(finalRel, dstExisting);
+    if(dstStatRc == VfsStatus::Ok) {
+        return VfsStatus::AlreadyExists;
+    }
+    if(dstStatRc != VfsStatus::NotFound) {
+        return dstStatRc;
+    }
+
     rc = dstVol->writeAtomic(finalRel, scratchBuf, readTotal);
     if(rc != VfsStatus::Ok) return rc;
 

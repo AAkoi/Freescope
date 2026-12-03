@@ -35,6 +35,8 @@ add_library(freescope_storage_core STATIC
     src/pdf_writer.cpp
     src/vfs.cpp
     src/remote_volume.cpp
+    src/storage_service.cpp
+    src/fs_backend_c.cpp
 )
 target_include_directories(freescope_storage_core PUBLIC src)
 target_link_libraries(freescope_storage_core PUBLIC littlefs_static freescope_fsrpc)
@@ -45,6 +47,7 @@ target_compile_options(freescope_storage_core PRIVATE
 add_library(freescope_storage_sim STATIC
     sim/flash_hal_sim.cpp
     sim/fake_stm32_sd.cpp
+    sim/pc_storage_host.cpp
 )
 target_include_directories(freescope_storage_sim PUBLIC sim)
 target_link_libraries(freescope_storage_sim PUBLIC freescope_storage_core)
@@ -65,3 +68,11 @@ target_compile_options(storage_phase3_tests PRIVATE -Wall -Wextra -Wpedantic -We
 add_executable(storage_phase3_vfs_tests tests/storage_phase3_vfs_tests.cpp)
 target_link_libraries(storage_phase3_vfs_tests PRIVATE freescope_storage_sim)
 target_compile_options(storage_phase3_vfs_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+add_executable(storage_phase4_tests
+    tests/storage_phase4_tests.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/../zynq/net/fs_scpi.c"
+)
+target_include_directories(storage_phase4_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../zynq/net")
+target_link_libraries(storage_phase4_tests PRIVATE freescope_storage_sim)
+target_compile_options(storage_phase4_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)

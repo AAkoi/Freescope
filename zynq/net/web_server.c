@@ -1,5 +1,6 @@
 #include "web_server.h"
 
+#include "fs_scpi.h"
 #include "scope_server.h"
 #include "scope_proto.h"
 #include "ws_proto.h"
@@ -43,12 +44,19 @@ struct WebClient {
     uint64_t activity;
     uint64_t ws_frame_start;
     uint64_t next_frame;
-    size_t http_queued;
-    size_t http_acked;
+    uint64_t http_queued;
+    uint64_t http_acked;
     size_t tx_len;
     size_t tx_acked;
     size_t tx_ignore_acked;
     size_t asset_sent;
+    uint8_t fs_streaming;
+    uint64_t fs_offset;
+    uint64_t fs_size;
+    char fs_path[256];
+    uint8_t fs_chunk[1400];
+    uint16_t fs_chunk_len;
+    uint16_t fs_chunk_pos;
     uint32_t sequence;
     uint32_t dropped;
     FreescopeHttpParser http;
@@ -74,6 +82,13 @@ static struct tcp_pcb *g_listener;
 static uint32_t g_http_requests;
 static uint32_t g_ws_frames_sent;
 static uint32_t g_ws_frames_dropped;
+static FreescopeFsBackend g_fs_backend;
+
+void freescope_web_server_set_fs_backend(const FreescopeFsBackend *backend)
+{
+    if (backend != NULL) g_fs_backend = *backend;
+    else memset(&g_fs_backend, 0, sizeof(g_fs_backend));
+}
 #if defined(FREESCOPE_AMP_BUILD)
 static volatile FreescopeAmpIpc *g_amp_ipc =
     (volatile FreescopeAmpIpc *)(uintptr_t)0x0F000000u;
@@ -169,13 +184,39 @@ static err_t close_after_send(WebClient *client)
 static err_t http_send_error(WebClient *client, uint16_t status)
 {
     const char *response = status == 404u ? "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" :
+        status == 403u ? "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" :
         status == 405u ? "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" :
+        status == 409u ? "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" :
+        status == 414u ? "HTTP/1.1 414 URI Too Long\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" :
         status == 431u ? "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" :
+        status == 500u ? "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" :
+        status == 503u ? "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" :
         "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     size_t len = 0u; while (response[len] != '\0') ++len;
     if (queue_copy(client, response, len) == ERR_OK) return close_after_send(client);
     client_abort(client);
     return ERR_ABRT;
+}
+
+static uint16_t map_fs_http_status(int rc)
+{
+    switch (rc) {
+        case FREESCOPE_FS_ERR_INVALID_PATH: return 400u;
+        case FREESCOPE_FS_ERR_NOT_FOUND: return 404u;
+        case FREESCOPE_FS_ERR_READ_ONLY: return 403u;
+        case FREESCOPE_FS_ERR_EXISTS: return 409u;
+        case FREESCOPE_FS_ERR_OFFLINE: return 503u;
+        default: return 500u;
+    }
+}
+
+static const char *fs_content_type(const char *path)
+{
+    size_t n = strlen(path);
+    if (n >= 4u && strcmp(path + n - 4u, ".png") == 0) return "image/png";
+    if (n >= 4u && strcmp(path + n - 4u, ".pdf") == 0) return "application/pdf";
+    if (n >= 4u && strcmp(path + n - 4u, ".csv") == 0) return "text/csv; charset=utf-8";
+    return "application/octet-stream";
 }
 
 static err_t http_route(WebClient *client)
@@ -232,6 +273,77 @@ static err_t http_route(WebClient *client)
         size_t hlen = append_text(header, sizeof(header), 0u, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ");
         hlen = append_uint(header, sizeof(header), hlen, (uint32_t)blen); hlen = append_text(header, sizeof(header), hlen, "\r\nConnection: close\r\n\r\n");
         if (queue_copy(client, header, hlen) == ERR_OK && queue_copy(client, body, blen) == ERR_OK) return close_after_send(client);
+        client_abort(client);
+        return ERR_ABRT;
+    }
+    if (client->http.route == WEB_ROUTE_FS_LIST) {
+        if (g_fs_backend.list_page == NULL) return http_send_error(client, 503u);
+        char req_path[256]; req_path[0] = '\0';
+        char cur_str[24]; cur_str[0] = '\0';
+        int rp = freescope_http_query_param(client->http.query, "path", req_path, sizeof(req_path));
+        int cp = freescope_http_query_param(client->http.query, "cursor", cur_str, sizeof(cur_str));
+        if (rp < 0 || cp < 0) return http_send_error(client, 400u);
+        uint32_t cursor = (cp > 0 && cur_str[0] != '\0') ? parse_decimal(cur_str) : 0u;
+        static char list_json[4096];
+        size_t blen = freescope_fs_format_list_json(&g_fs_backend, req_path, cursor, list_json, sizeof(list_json));
+        if (blen == 0u) return http_send_error(client, 404u);
+        size_t hlen = append_text(header, sizeof(header), 0u, "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ");
+        hlen = append_uint(header, sizeof(header), hlen, (uint32_t)blen);
+        hlen = append_text(header, sizeof(header), hlen, "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+        if (queue_copy(client, header, hlen) == ERR_OK && queue_copy(client, list_json, blen) == ERR_OK) return close_after_send(client);
+        client_abort(client);
+        return ERR_ABRT;
+    }
+    if (client->http.route == WEB_ROUTE_FS_FILE_GET) {
+        if (g_fs_backend.stat_file == NULL || g_fs_backend.read_range == NULL) return http_send_error(client, 503u);
+        char req_path[256]; req_path[0] = '\0';
+        if (freescope_http_query_param(client->http.query, "path", req_path, sizeof(req_path)) <= 0 || req_path[0] == '\0') {
+            return http_send_error(client, 400u);
+        }
+        uint64_t fsize = 0u; uint8_t is_dir = 0u;
+        int rc = g_fs_backend.stat_file(g_fs_backend.ctx, req_path, &fsize, &is_dir);
+        if (rc != FREESCOPE_FS_OK || is_dir != 0u) return http_send_error(client, is_dir ? 400u : map_fs_http_status(rc));
+        if (fsize > 0xFFFFFFFFULL) return http_send_error(client, 500u);
+        size_t hlen = append_text(header, sizeof(header), 0u, "HTTP/1.1 200 OK\r\nContent-Type: ");
+        hlen = append_text(header, sizeof(header), hlen, fs_content_type(req_path));
+        hlen = append_text(header, sizeof(header), hlen, "\r\nContent-Length: ");
+        hlen = append_uint(header, sizeof(header), hlen, (uint32_t)fsize);
+        hlen = append_text(header, sizeof(header), hlen, "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+        if (queue_copy(client, header, hlen) != ERR_OK) { client_abort(client); return ERR_ABRT; }
+        if (fsize == 0u) return close_after_send(client);
+        memcpy(client->fs_path, req_path, sizeof(client->fs_path));
+        client->fs_streaming = 1u; client->fs_offset = 0u; client->fs_size = fsize;
+        client->http_done = 1u; client->http_queued = hlen; client->http_acked = 0u;
+        return ERR_OK;
+    }
+    if (client->http.route == WEB_ROUTE_FS_FILE_DELETE) {
+        if (g_fs_backend.remove_file == NULL) return http_send_error(client, 503u);
+        char req_path[256]; req_path[0] = '\0';
+        if (freescope_http_query_param(client->http.query, "path", req_path, sizeof(req_path)) <= 0 || req_path[0] == '\0') {
+            return http_send_error(client, 400u);
+        }
+        int rc = g_fs_backend.remove_file(g_fs_backend.ctx, req_path);
+        if (rc != FREESCOPE_FS_OK) return http_send_error(client, map_fs_http_status(rc));
+        static const char ok_body[] = "{\"ok\":true}\n";
+        size_t hlen = append_text(header, sizeof(header), 0u, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 12\r\nConnection: close\r\n\r\n");
+        if (queue_copy(client, header, hlen) == ERR_OK && queue_copy(client, ok_body, sizeof(ok_body) - 1u) == ERR_OK) return close_after_send(client);
+        client_abort(client);
+        return ERR_ABRT;
+    }
+    if (client->http.route == WEB_ROUTE_FS_FILE_PATCH) {
+        if (g_fs_backend.rename_file == NULL) return http_send_error(client, 503u);
+        char src_path[256], dst_path[256];
+        src_path[0] = '\0'; dst_path[0] = '\0';
+        if (freescope_http_query_param(client->http.query, "path", src_path, sizeof(src_path)) <= 0 ||
+            freescope_http_query_param(client->http.query, "to", dst_path, sizeof(dst_path)) <= 0 ||
+            src_path[0] == '\0' || dst_path[0] == '\0') {
+            return http_send_error(client, 400u);
+        }
+        int rc = g_fs_backend.rename_file(g_fs_backend.ctx, src_path, dst_path);
+        if (rc != FREESCOPE_FS_OK) return http_send_error(client, map_fs_http_status(rc));
+        static const char ok_body[] = "{\"ok\":true}\n";
+        size_t hlen = append_text(header, sizeof(header), 0u, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 12\r\nConnection: close\r\n\r\n");
+        if (queue_copy(client, header, hlen) == ERR_OK && queue_copy(client, ok_body, sizeof(ok_body) - 1u) == ERR_OK) return close_after_send(client);
         client_abort(client);
         return ERR_ABRT;
     }
@@ -337,7 +449,13 @@ static err_t web_sent(void *arg, struct tcp_pcb *pcb, u16_t len)
         }
     } else {
         client->http_acked += len;
-        if (client->http_done != 0u && client->asset_sent == g_web_index_gz_len && client->http_acked >= client->http_queued) return close_after_send(client);
+        client->activity = now_cycles();
+        if (client->http_done != 0u) {
+            int body_done = client->fs_streaming != 0u
+                ? (client->fs_offset >= client->fs_size && client->fs_chunk_pos >= client->fs_chunk_len)
+                : (client->asset_sent == g_web_index_gz_len);
+            if (body_done && client->http_acked >= client->http_queued) return close_after_send(client);
+        }
     }
     return ERR_OK;
 }
@@ -346,7 +464,15 @@ static err_t web_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
 {
     WebClient *client = (WebClient *)arg;
     if (p == NULL) {
-        return client != NULL ? close_after_send(client) : ERR_OK;
+        if (client == NULL) return ERR_OK;
+        /* Respect HTTP peer half-close while response body is still draining. */
+        if (client->websocket == 0u && client->http_done != 0u) {
+            int body_done = client->fs_streaming != 0u
+                ? (client->fs_offset >= client->fs_size && client->fs_chunk_pos >= client->fs_chunk_len)
+                : (client->asset_sent == g_web_index_gz_len);
+            if (!body_done || client->http_acked < client->http_queued) return ERR_OK;
+        }
+        return close_after_send(client);
     }
     if (err != ERR_OK || client == NULL || client->active == 0u) { pbuf_free(p); return ERR_OK; }
     /* Acknowledge consumed window before any handler can tcp_close/tcp_abort the PCB. */
@@ -372,6 +498,9 @@ static err_t web_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
             } else if (client->ws_frame_start == 0u) {
                 client->ws_frame_start = now_cycles();
             }
+        } else if (client->http_done != 0u) {
+            /* Request already routed with Connection: close; ignore trailing bytes so it never routes twice. */
+            break;
         } else {
             int result = freescope_http_parser_feed(&client->http, (const uint8_t *)q->payload, q->len);
             if (result != 0) {
@@ -428,11 +557,40 @@ uint32_t freescope_web_server_poll(void)
         WebClient *c = &g_clients[i]; if (c->active == 0u || c->pcb == NULL) continue;
         if (c->websocket == 0u) {
             if (c->http.complete == 0u && freescope_cycles_to_us(now - c->started, freescope_timer_hz()) >= WEB_HTTP_TIMEOUT_US) client_abort(c);
-            else if (c->http_done != 0u && c->asset_sent < g_web_index_gz_len) {
+            else if (c->http_done != 0u && freescope_cycles_to_us(now - c->activity, freescope_timer_hz()) >= WEB_HTTP_TIMEOUT_US) client_abort(c);
+            else if (c->http_done != 0u && c->fs_streaming != 0u &&
+                     (c->fs_chunk_pos < c->fs_chunk_len || c->fs_offset < c->fs_size) &&
+                     g_fs_backend.read_range != NULL) {
+                u16_t avail = tcp_sndbuf(c->pcb);
+                if (avail > 0u) {
+                    if (c->fs_chunk_pos >= c->fs_chunk_len && c->fs_offset < c->fs_size) {
+                        uint64_t remain = c->fs_size - c->fs_offset;
+                        size_t want = remain < sizeof(c->fs_chunk) ? (size_t)remain : sizeof(c->fs_chunk);
+                        size_t got = 0u;
+                        if (g_fs_backend.read_range(g_fs_backend.ctx, c->fs_path, c->fs_offset, c->fs_chunk, want, &got) != FREESCOPE_FS_OK || got == 0u) {
+                            client_abort(c);
+                            continue;
+                        }
+                        c->fs_offset += got;
+                        c->fs_chunk_len = (uint16_t)got;
+                        c->fs_chunk_pos = 0u;
+                    }
+                    uint16_t pending = (uint16_t)(c->fs_chunk_len - c->fs_chunk_pos);
+                    uint16_t send_n = pending < avail ? pending : avail;
+                    if (send_n > 0u && tcp_write(c->pcb, c->fs_chunk + c->fs_chunk_pos, send_n, TCP_WRITE_FLAG_COPY) == ERR_OK) {
+                        c->fs_chunk_pos = (uint16_t)(c->fs_chunk_pos + send_n);
+                        c->http_queued += send_n;
+                        c->activity = now;
+                        tcp_output(c->pcb);
+                        ++work;
+                    }
+                }
+            }
+            else if (c->http_done != 0u && c->fs_streaming == 0u && c->asset_sent < g_web_index_gz_len) {
                 u16_t avail = tcp_sndbuf(c->pcb); size_t remain = g_web_index_gz_len - c->asset_sent;
                 size_t chunk = remain < avail ? remain : avail; if (chunk > 1400u) chunk = 1400u;
                 if (chunk > 0u && tcp_write(c->pcb, g_web_index_gz + c->asset_sent, (u16_t)chunk, 0u) == ERR_OK) {
-                    c->asset_sent += chunk; c->http_queued += chunk; tcp_output(c->pcb); ++work;
+                    c->asset_sent += chunk; c->http_queued += chunk; c->activity = now; tcp_output(c->pcb); ++work;
                 }
             }
             continue;

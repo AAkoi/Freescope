@@ -109,6 +109,8 @@ enum class ScopeModel::TileControl {
     BusEnable, BusType, BusSource1, BusSource2, BusSource3, BusBaud, BusThreshold,
     BusDemo, BusSearchMode, BusSearchValue, BusSearchError, BusSearchNext,
     BusAuto, BusHysteresis, BusOrder, BusPolarity, BusSample, BusFormat, BusLinLength,
+    StorageSavePng, StorageSavePdf, StorageSaveLocation, StorageRefresh,
+    StorageSelectedFile, StorageCopy, StorageDelete,
 };
 
 DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacity>* controls) const
@@ -419,35 +421,63 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
             break;
         }
         case MenuPage::SaveRecall: {
-            constexpr std::array<Control, kVisibleSettingsSlotCount> slotControls{
-                Control::SaveRecallSlot0, Control::SaveRecallSlot1, Control::SaveRecallSlot2,
-            };
-            for(std::size_t slotIndex = 0; slotIndex < kVisibleSettingsSlotCount; ++slotIndex) {
-                const int row = static_cast<int>(slotIndex);
-                FixedString<24> title;
-                title.format("Slot %u", static_cast<unsigned>(slotIndex + 1));
-                const auto& saved = savedSetups_[slotIndex];
-                FixedString<63> value("Empty");
-                if(saved) {
-                    value.clear();
-                    bool first = true;
-                    for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
-                        if(saved->channels[ch].enabled) {
-                            if(!first) value.append(" ");
-                            value.append(channelLabel(ch));
-                            first = false;
+            state.sections.push_back("Slots");
+            state.sections.push_back("Files");
+            state.activeSection = section_ > 1 ? 0 : section_;
+            if(state.activeSection == 0) {
+                constexpr std::array<Control, kVisibleSettingsSlotCount> slotControls{
+                    Control::SaveRecallSlot0, Control::SaveRecallSlot1, Control::SaveRecallSlot2,
+                };
+                for(std::size_t slotIndex = 0; slotIndex < kVisibleSettingsSlotCount; ++slotIndex) {
+                    const int row = static_cast<int>(slotIndex);
+                    FixedString<24> title;
+                    title.format("Slot %u", static_cast<unsigned>(slotIndex + 1));
+                    const auto& saved = savedSetups_[slotIndex];
+                    FixedString<63> value("Empty");
+                    if(saved) {
+                        value.clear();
+                        bool first = true;
+                        for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+                            if(saved->channels[ch].enabled) {
+                                if(!first) value.append(" ");
+                                value.append(channelLabel(ch));
+                                first = false;
+                            }
                         }
+                        if(first) value.append("No active channels");
+                        value.append(" | ");
+                        value.append(format::time(kDialogTimebases[static_cast<std::size_t>(saved->timebaseIndex)]));
+                        value.append("/div");
                     }
-                    if(first) value.append("No active channels");
-                    value.append(" | ");
-                    value.append(format::time(kDialogTimebases[static_cast<std::size_t>(saved->timebaseIndex)]));
-                    value.append("/div");
+                    add(slotControls[slotIndex], title, value, Kind::Slot, 0, row, 2,
+                        saved.has_value());
                 }
-                add(slotControls[slotIndex], title, value, Kind::Slot, 0, row, 2,
-                    saved.has_value());
+                action(Control::CaptureRef, "Capture Ref", 0, 3, true);
+                action(Control::ClearRef, "Clear Ref", 1, 3, refValid());
+            } else {
+                constexpr std::array<std::string_view, 3> kPolicyNames{"Auto (SD>Int)", "Internal", "SD only"};
+                action(Control::StorageSavePng, "Save PNG", 0, 0, true);
+                action(Control::StorageSavePdf, "Save PDF", 1, 0, true);
+                add(Control::StorageSaveLocation, "Save location",
+                    kPolicyNames[static_cast<std::size_t>(storageSavePolicy_)], Kind::Dropdown, 0, 1);
+                action(Control::StorageRefresh, "Refresh files", 1, 1, true);
+                FixedString<63> fileLabel("No files");
+                if(storageFileCount_ > 0U && storageSelectedIndex_ < storageFileCount_) {
+                    const auto& item = storageFiles_[storageSelectedIndex_];
+                    fileLabel = item.path.view();
+                }
+                add(Control::StorageSelectedFile, "Files (int:/sd:)", fileLabel, Kind::Dropdown, 0, 2, 2,
+                    false, storageFileCount_ > 0U);
+                action(Control::StorageCopy, "Copy Int<->SD", 0, 3,
+                       storageFileCount_ > 0U && storageSdOnline_);
+                action(Control::StorageDelete, "Delete file", 1, 3, storageFileCount_ > 0U);
+                FixedString<63> statusInfo;
+                statusInfo.format("SD:%s | %u files | ",
+                                  storageSdOnline_ ? "Online" : "Offline",
+                                  static_cast<unsigned>(storageFileCount_));
+                statusInfo.append(storageStatus_.view());
+                info("Storage", statusInfo, 4, 2);
             }
-            action(Control::CaptureRef, "Capture Ref", 0, 3, true);
-            action(Control::ClearRef, "Clear Ref", 1, 3, refValid());
             break;
         }
     }
@@ -938,6 +968,40 @@ void ScopeModel::editTile(int index, int steps)
             startBusSearch();
             break;
         case Control::BusSearchValue: break;
+        case Control::StorageSavePng:
+            requestStorageAction(StorageUiAction::SavePng);
+            return;
+        case Control::StorageSavePdf:
+            requestStorageAction(StorageUiAction::SavePdf);
+            return;
+        case Control::StorageSaveLocation:
+            setStorageSavePolicy(static_cast<StorageSavePolicy>(
+                cycleIndex(static_cast<int>(storageSavePolicy_), steps, 3)));
+            return;
+        case Control::StorageRefresh:
+            requestStorageAction(StorageUiAction::RefreshList);
+            return;
+        case Control::StorageSelectedFile:
+            if(storageFileCount_ > 0U) {
+                storageSelectedIndex_ = static_cast<std::size_t>(
+                    cycleIndex(static_cast<int>(storageSelectedIndex_), steps, static_cast<int>(storageFileCount_)));
+                markRevisionChanged();
+            }
+            return;
+        case Control::StorageCopy:
+            if(storageFileCount_ > 0U && storageSelectedIndex_ < storageFileCount_) {
+                const auto& item = storageFiles_[storageSelectedIndex_];
+                requestStorageAction(StorageUiAction::CopySelected,
+                                     item.pathTruncated ? nullptr : item.path.c_str());
+            }
+            return;
+        case Control::StorageDelete:
+            if(storageFileCount_ > 0U && storageSelectedIndex_ < storageFileCount_) {
+                const auto& item = storageFiles_[storageSelectedIndex_];
+                requestStorageAction(StorageUiAction::DeleteSelected,
+                                     item.pathTruncated ? nullptr : item.path.c_str());
+            }
+            return;
         case Control::None:
         case Control::Label:
         case Control::Language:
@@ -1136,6 +1200,16 @@ DropdownOptionList ScopeModel::dropdownOptions(int tileIndex) const
         case TileControl::MemoryDepth:
             for(const auto m : kMemoryDepthNames) push(m);
             list.selected = static_cast<int>(memoryDepth());
+            break;
+        case TileControl::StorageSaveLocation:
+            push("Auto (SD>Int)"); push("Internal"); push("SD only");
+            list.selected = static_cast<int>(storageSavePolicy_);
+            break;
+        case TileControl::StorageSelectedFile:
+            for(std::size_t i = 0; i < storageFileCount_; ++i) {
+                push(storageFiles_[i].path.view());
+            }
+            list.selected = static_cast<int>(storageSelectedIndex_);
             break;
         default:
             break;

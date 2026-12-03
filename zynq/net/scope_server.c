@@ -1,5 +1,6 @@
 #include "scope_server.h"
 
+#include "fs_scpi.h"
 #include "gem0_driver.h"
 #include "lwip/pbuf.h"
 #include "lwip/stats.h"
@@ -73,6 +74,13 @@ static CtrlClient *g_teardown_cli = NULL;
 static int g_teardown_reply_acked = 0;
 static uint64_t g_net_work_us = 0u;
 static uint64_t g_loop_total_us = 0u;
+static FreescopeFsBackend g_scope_fs_backend;
+
+void freescope_scope_server_set_fs_backend(const FreescopeFsBackend *backend)
+{
+    if (backend != NULL) g_scope_fs_backend = *backend;
+    else memset(&g_scope_fs_backend, 0, sizeof(g_scope_fs_backend));
+}
 
 #if defined(FREESCOPE_AMP_BUILD)
 static volatile FreescopeAmpIpc *g_amp_ipc =
@@ -164,6 +172,9 @@ FreescopeScopeConfig *freescope_scope_server_config(void) { return &g_cfg; }
 
 size_t freescope_scope_server_handle_command(const char *line, char *out, size_t out_cap)
 {
+    if (freescope_is_fs_scpi_command(line)) {
+        return freescope_fs_handle_scpi(&g_scope_fs_backend, line, out, out_cap);
+    }
 #if defined(FREESCOPE_AMP_BUILD)
     if (strcmp(line, "STATE?") == 0) {
         FreescopeAmpWaveSlot wave;

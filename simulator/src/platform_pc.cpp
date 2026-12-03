@@ -2,11 +2,19 @@
 
 #include "platform_pc.hpp"
 
+#include "pc_storage_host.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <memory>
+#include <string>
 #include <vector>
 
 #include <SDL.h>
@@ -53,9 +61,93 @@ void placeDesktopWindow()
 #endif
 }
 
-constexpr char settingsFile[] = "freescope-settings.bin";
+bool endsWithPngCi(const char* path)
+{
+    if(path == nullptr) return false;
+    const std::size_t n = std::strlen(path);
+    if(n < 4U) return false;
+    const char* ext = path + (n - 4U);
+    return ext[0] == '.' &&
+           (ext[1] == 'p' || ext[1] == 'P') &&
+           (ext[2] == 'n' || ext[2] == 'N') &&
+           (ext[3] == 'g' || ext[3] == 'G');
+}
+
+bool rgba32ToRgb565(const std::vector<std::uint8_t>& rgba, int width, int height,
+                    std::vector<std::uint16_t>& outRgb565)
+{
+    if(width <= 0 || height <= 0) return false;
+    const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    if(rgba.size() < count * 4U) return false;
+    outRgb565.resize(count);
+    for(std::size_t i = 0; i < count; ++i) {
+        const std::uint16_t r = static_cast<std::uint16_t>(rgba[i * 4U + 0U] >> 3U);
+        const std::uint16_t g = static_cast<std::uint16_t>(rgba[i * 4U + 1U] >> 2U);
+        const std::uint16_t b = static_cast<std::uint16_t>(rgba[i * 4U + 2U] >> 3U);
+        outRgb565[i] = static_cast<std::uint16_t>((r << 11U) | (g << 5U) | b);
+    }
+    return true;
+}
 
 } // namespace
+
+storage::sim::PcStorageHost& storageHost()
+{
+    static storage::sim::PcStorageHost host;
+    if(!host.isOpen()) {
+        storage::sim::PcStorageConfig cfg;
+        if(const char* mb = std::getenv("FREESCOPE_FLASH_MB"); mb != nullptr) {
+            const int parsed = std::atoi(mb);
+            if(parsed == 64) cfg.flashSizeBytes = 64ULL * 1024ULL * 1024ULL;
+        }
+        if(const char* img = std::getenv("FREESCOPE_FLASH_IMG"); img != nullptr && img[0] != '\0') {
+            cfg.flashImagePath = img;
+        }
+        if(const char* sd = std::getenv("FREESCOPE_SD_DIR"); sd != nullptr && sd[0] != '\0') {
+            cfg.sdRootDir = sd;
+        }
+        if(const char* font = std::getenv("FREESCOPE_FONT_PATH"); font != nullptr && font[0] != '\0') {
+            cfg.fontPath = font;
+        } else {
+            std::error_code ec;
+            const char* candidates[] = {
+                "gb2312.fsfn",
+                "storage/build-phase4/gb2312.fsfn",
+                "C:/Windows/Fonts/simhei.ttf",
+            };
+            for(const char* c : candidates) {
+                if(std::filesystem::is_regular_file(c, ec)) {
+                    cfg.fontPath = c;
+                    break;
+                }
+            }
+        }
+        (void)host.open(cfg);
+    }
+    return host;
+}
+
+bool captureDisplayRgb565(lv_display_t* display, std::uint32_t& outW, std::uint32_t& outH,
+                          std::vector<std::uint16_t>& outRgb565)
+{
+    outW = 0U;
+    outH = 0U;
+    outRgb565.clear();
+    SDL_Renderer* renderer = static_cast<SDL_Renderer*>(lv_sdl_window_get_renderer(display));
+    if(renderer == nullptr) return false;
+    const int width = lv_display_get_horizontal_resolution(display);
+    const int height = lv_display_get_vertical_resolution(display);
+    if(width <= 0 || height <= 0) return false;
+    const int pitch = width * 4;
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(pitch) * static_cast<std::size_t>(height));
+    if(SDL_RenderReadPixels(renderer, nullptr, SDL_PIXELFORMAT_RGBA32, pixels.data(), pitch) != 0) {
+        return false;
+    }
+    if(!rgba32ToRgb565(pixels, width, height, outRgb565)) return false;
+    outW = static_cast<std::uint32_t>(width);
+    outH = static_cast<std::uint32_t>(height);
+    return true;
+}
 
 bool takeEncoderShiftHeld()
 {
@@ -157,14 +249,9 @@ std::size_t readStorage(std::uint8_t* buffer, std::size_t capacity)
     if(buffer == nullptr || capacity == 0) {
         return 0;
     }
-    auto* file = std::fopen(settingsFile, "rb");
-    if(file == nullptr) {
-        return 0;
-    }
-    const auto count = std::fread(buffer, 1, capacity, file);
-    const bool complete = std::fgetc(file) == EOF && std::feof(file) && !std::ferror(file);
-    std::fclose(file);
-    return complete ? count : 0;
+    auto& host = storageHost();
+    if(!host.isOpen()) return 0;
+    return host.service().loadSettings(buffer, capacity);
 }
 
 bool writeStorage(const std::uint8_t* buffer, std::size_t size)
@@ -172,24 +259,9 @@ bool writeStorage(const std::uint8_t* buffer, std::size_t size)
     if(buffer == nullptr || size == 0) {
         return false;
     }
-    const char* temp = "freescope-settings.bin.tmp";
-    auto* file = std::fopen(temp, "wb");
-    if(file == nullptr) {
-        return false;
-    }
-    const bool written = std::fwrite(buffer, 1, size, file) == size;
-    const bool closed = std::fclose(file) == 0;
-    if(written && closed) {
-#ifdef _WIN32
-        if(MoveFileExA(temp, settingsFile, MOVEFILE_REPLACE_EXISTING)) {
-#else
-        if(std::rename(temp, settingsFile) == 0) {
-#endif
-            return true;
-        }
-    }
-    std::remove(temp);
-    return false;
+    auto& host = storageHost();
+    if(!host.isOpen()) return false;
+    return host.service().saveSettings(buffer, size);
 }
 
 /* Pushes a synthetic mouse press and release through SDL so --capture can
@@ -235,10 +307,34 @@ bool screenshot(lv_display_t* display, const char* path)
     const int width = lv_display_get_horizontal_resolution(display);
     const int height = lv_display_get_vertical_resolution(display);
     const int pitch = width * 4;
-    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(pitch) * height);
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(pitch) * static_cast<std::size_t>(height));
     if(SDL_RenderReadPixels(renderer, nullptr, SDL_PIXELFORMAT_RGBA32, pixels.data(), pitch) != 0) {
         std::cerr << "Unable to read the native SDL canvas: " << SDL_GetError() << "\n";
         return false;
+    }
+
+    if(endsWithPngCi(path)) {
+        std::vector<std::uint16_t> rgb565;
+        if(!rgba32ToRgb565(pixels, width, height, rgb565)) return false;
+        struct RowCtx { const std::uint16_t* px; int w; } rctx{rgb565.data(), width};
+        auto readRow = [](void* c, std::uint32_t y, std::uint16_t* dst) -> bool {
+            const auto* rc = static_cast<const RowCtx*>(c);
+            std::memcpy(dst, rc->px + static_cast<std::size_t>(y) * static_cast<std::size_t>(rc->w),
+                        static_cast<std::size_t>(rc->w) * sizeof(std::uint16_t));
+            return true;
+        };
+        std::ofstream out(path, std::ios::binary);
+        if(!out) return false;
+        auto writeSink = [](void* c, const std::uint8_t* data, std::size_t len) -> bool {
+            auto* ofs = static_cast<std::ofstream*>(c);
+            ofs->write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(len));
+            return static_cast<bool>(*ofs);
+        };
+        auto ws = std::make_unique<storage::PngEncoderWorkspace>();
+        const auto enc = storage::encodeRgb565ToPng(
+            static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
+            {&rctx, readRow}, {&out, writeSink}, *ws, nullptr);
+        return enc.ok && static_cast<bool>(out.flush());
     }
 
     SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormatFrom(

@@ -252,8 +252,8 @@ void freescope_line_accum_feed(FreescopeLineAccumulator *acc, const uint8_t *dat
         if (acc->overflowed != 0u || acc->bad_char != 0u) {
             continue;
         }
-        /* Reject embedded NUL and disallowed ASCII control / non-ASCII bytes. */
-        if (b == 0u || (b < 0x20u && b != (uint8_t)'\t') || b >= 0x7Fu) {
+        /* Reject embedded NUL and disallowed ASCII control / DEL bytes; allow UTF-8 (>= 0x80). */
+        if (b == 0u || (b < 0x20u && b != (uint8_t)'\t') || b == 0x7Fu) {
             acc->bad_char = 1u;
             acc->len = 0u;
             acc->buf[0] = '\0';

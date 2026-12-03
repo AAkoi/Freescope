@@ -160,6 +160,8 @@ if(AMP_BUILD_ARM)
         "${FREESCOPE_ROOT}/zynq/net/gem0_driver.c"
         "${FREESCOPE_ROOT}/zynq/net/scope_proto.c"
         "${FREESCOPE_ROOT}/zynq/net/ws_proto.c"
+        "${FREESCOPE_ROOT}/zynq/net/fs_scpi.c"
+        "${FREESCOPE_ROOT}/zynq/net/fs_ram_backend.c"
         "${FREESCOPE_ROOT}/zynq/net/web_server.c"
         "${FREESCOPE_ROOT}/zynq/net/scope_server.c"
         "${FREESCOPE_ROOT}/zynq/net/lwip_port/sys_arch_baremetal.c"
@@ -167,7 +169,8 @@ if(AMP_BUILD_ARM)
         "${FREESCOPE_ROOT}/zynq/bsp/memory.c"
         "${FREESCOPE_ROOT}/zynq/bsp/timer.c")
     target_include_directories(amp_cpu1_net.elf PRIVATE . "${FREESCOPE_ROOT}/zynq/net"
-        "${FREESCOPE_ROOT}/zynq/net/lwip_port" "${FREESCOPE_ROOT}/zynq/bsp")
+        "${FREESCOPE_ROOT}/zynq/net/lwip_port" "${FREESCOPE_ROOT}/zynq/bsp"
+        "${FREESCOPE_ROOT}/storage/src")
     target_compile_options(amp_cpu1_net.elf PRIVATE -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
         -O3 -ffreestanding -fno-builtin -fno-exceptions -Wall -Wextra -Wshadow -Werror)
     target_compile_definitions(amp_cpu1_net.elf PRIVATE FREESCOPE_AMP_BUILD=1)

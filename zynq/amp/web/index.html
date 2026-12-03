@@ -220,6 +220,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--b);outline-offs
 <div class="ctxm" id="ctxm"></div>
 <div class="modl" id="tmod"><h3 id="tmt"><span>Edit</span><button onclick="closeMod()" style="border:0;background:transparent;min-width:32px;min-height:32px">×</button></h3><input id="tmi"><div class="macts"><button onclick="closeMod()">Cancel</button><button class="on" style="background:var(--b)" onclick="saveMod()">Apply</button></div></div>
 <div class="modl" id="hmod"><h3><span>Keyboard &amp; Touch Shortcuts</span><button onclick="$('hmod').classList.remove('open')" style="border:0;background:transparent;min-width:32px;min-height:32px">×</button></h3><div style="font:11px/1.65 ui-monospace,Consolas,monospace;color:var(--mu)"><b>Space</b> Run/Stop · <b>A</b> AutoSet · <b>S</b> Single · <b>M</b> Menu<br><b>Z</b> Zoom · <b>C</b> Cursor · <b>F</b> Spectrum · <b>0</b> Zero Offset/H-Pos<br><b>1–4</b> Select Ch · <b>←/→</b> Timebase · <b>↑/↓</b> V/div<br><b>Ctrl+Z / Ctrl+Y</b> Undo/Redo · <b>Del</b> Delete · <b>Esc</b> Close<br><b>Wheel</b> Timebase · <b>Shift+Wheel</b> V/div · <b>Dbl-Click</b> Zero<br><b>Right-Click / Long-Press</b> Context Menu · <b>2-Finger Pinch</b> Zoom</div></div>
+<div class="modl" id="fmod" style="width:520px"><h3><span>Device Files (int: / sd:)</span><button onclick="$('fmod').classList.remove('open')" style="border:0;background:transparent;min-width:32px;min-height:32px">×</button></h3><div style="display:flex;gap:6px;align-items:center"><button onclick="loadFiles(0)">Refresh</button><button onclick="cmd('HCOP:IMM');setTimeout(()=>loadFiles(0),350)">Capture PNG</button><span id="fst" style="margin-left:auto;font:11px ui-monospace,Consolas,monospace;color:var(--mu)"></span></div><div id="flst" style="max-height:260px;overflow:auto;display:flex;flex-direction:column;gap:4px;font:11px ui-monospace,Consolas,monospace"></div></div>
 <script>
 const $=id=>document.getElementById(id),cl=(v,a,b)=>v<a?a:v>b?b:v;
 const CC=['#FFEB00','#30F030','#FF6A00','#8A94FF','#12D6D0'];
@@ -278,7 +279,7 @@ function rTop(){
 function rDbar(){
   if(!ui)return;const ds=ui.dset||['Diagram Set 1'],a=ui.dsa||0;
   $('dbar').innerHTML=ds.map((n,i)=>`<span class="dtab${i===a?' on':''}" onclick="cmd('UI:DSET SEL ${i}')">${esc(n)}${i?`<span class="dx" onclick="event.stopPropagation();cmd('UI:DSET CLOSE ${i}')">×</span>`:''}</span>`).join('')+
-    `<button class="dplus" onclick="cmd('UI:DSET ADD')">+</button><div class="dpill"><button onclick="savePng()">PNG</button><button onclick="saveCsv()">CSV</button><button onclick="$('hmod').classList.toggle('open')" title="Shortcuts (?)">?</button><span id="pp">UI ${cfps} · WS ${wfps} FPS · Drops ${drp}</span></div>`;
+    `<button class="dplus" onclick="cmd('UI:DSET ADD')">+</button><div class="dpill"><button onclick="openFiles()">Files</button><button onclick="savePng()">PNG</button><button onclick="saveCsv()">CSV</button><button onclick="$('hmod').classList.toggle('open')" title="Shortcuts (?)">?</button><span id="pp">UI ${cfps} · WS ${wfps} FPS · Drops ${drp}</span></div>`;
 }
 function rSig(){
   if(!ui)return;
@@ -793,7 +794,7 @@ document.addEventListener('click',e=>{
 });
 document.addEventListener('keydown',e=>{
   if(document.activeElement&&document.activeElement.tagName==='INPUT')return;
-  if(e.key==='Escape'){if($('hmod').classList.contains('open'))$('hmod').classList.remove('open');else if($('tmod').classList.contains('open'))closeMod();else if($('ctxm').classList.contains('open'))$('ctxm').classList.remove('open');else if(kpt>=0)closeKP();else if(ddo>=0){ddo=-1;$('ddp').classList.remove('open');}else if(iopen)toggleInfo(0);else if(ui&&ui.menu)cmd('UI:MENU CLOSE');return;}
+  if(e.key==='Escape'){if($('fmod').classList.contains('open'))$('fmod').classList.remove('open');else if($('hmod').classList.contains('open'))$('hmod').classList.remove('open');else if($('tmod').classList.contains('open'))closeMod();else if($('ctxm').classList.contains('open'))$('ctxm').classList.remove('open');else if(kpt>=0)closeKP();else if(ddo>=0){ddo=-1;$('ddp').classList.remove('open');}else if(iopen)toggleInfo(0);else if(ui&&ui.menu)cmd('UI:MENU CLOSE');return;}
   if(kpt>=0){if(/^[0-9.]$/.test(e.key))kpK(e.key);else if(e.key==='-')kpK('±');else if(e.key==='Backspace')kpK('Bksp');else if(e.key==='Enter')kpGo(1);else if(e.key==='m')kpGo(1e-3);else if(e.key==='u')kpGo(1e-6);else if(e.key==='n')kpGo(1e-9);else if(e.key==='k')kpGo(1e3);else if(e.key==='v')kpGo(1);return;}
   const k=e.key.toLowerCase();
   if((e.ctrlKey||e.metaKey)&&k==='z'){e.preventDefault();cmd('UI:TB 0');return;}
@@ -809,6 +810,23 @@ document.addEventListener('keydown',e=>{
   else if(e.key==='ArrowUp')cmd(`UI:STEP_SC ${(ui?ui.sel:0)+1} -1`);else if(e.key==='ArrowDown')cmd(`UI:STEP_SC ${(ui?ui.sel:0)+1} 1`);
 });
 
+function openFiles(){$('fmod').classList.add('open');loadFiles(0);}
+let fcur=0,fitems=[];
+async function loadFiles(cur){
+  if(!cur){fcur=0;fitems=[];}
+  $('fst').textContent='Loading...';
+  try{
+    const r=await fetch(`/fs/list?path=&cursor=${cur}`);
+    if(!r.ok){$('fst').textContent=`HTTP ${r.status}`;if(!cur)$('flst').innerHTML='<div style="color:var(--mu)">Storage backend unavailable</div>';return;}
+    const j=await r.json();
+    fitems=cur?fitems.concat(j.entries||[]):j.entries||[];fcur=j.next_cursor||0;
+    $('fst').textContent=`${fitems.length} item(s)${j.eof?'':' (+more)'}`;
+    const rows=fitems.map((e,i)=>`<div style="display:flex;align-items:center;gap:6px;padding:4px 6px;background:var(--i);border-left:2px solid var(--b)"><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(e.name)}">${esc(e.name)}</span><span style="color:var(--mu)">${e.dir?'DIR':(e.size+' B')}</span>${e.dir?'':`<a href="/fs/file?path=${encodeURIComponent(e.name)}" download style="color:var(--cy);text-decoration:none;padding:2px 6px;background:var(--s)">DL</a>`}<button onclick="mvFile(${i})">Mv</button><button onclick="delFile(${i})" style="color:var(--r)">×</button></div>`).join('');
+    $('flst').innerHTML=(rows||'<div style="color:var(--mu)">No files</div>')+(j.eof?'':`<button onclick="loadFiles(${fcur})">Load more...</button>`);
+  }catch{$('fst').textContent='Offline';}
+}
+async function delFile(i){const p=fitems[i]&&fitems[i].name;if(!p)return;try{const r=await fetch(`/fs/file?path=${encodeURIComponent(p)}`,{method:'DELETE'});if(!r.ok){$('fst').textContent=`Delete failed (HTTP ${r.status})`;return;}loadFiles(0);}catch{$('fst').textContent='Delete failed (offline)';}}
+async function mvFile(i){const p=fitems[i]&&fitems[i].name;if(!p)return;const to=prompt('Move/rename to:',p);if(!to||to===p)return;try{const r=await fetch(`/fs/file?path=${encodeURIComponent(p)}&to=${encodeURIComponent(to)}`,{method:'PATCH'});if(!r.ok){$('fst').textContent=`Move failed (HTTP ${r.status})`;return;}loadFiles(0);}catch{$('fst').textContent='Move failed (offline)';}}
 function savePng(){
   const o=document.createElement('canvas'),pr=pe.getBoundingClientRect(),d=devicePixelRatio||1;
   o.width=Math.max(1,Math.round(pr.width*d));o.height=Math.max(1,Math.round(pr.height*d));

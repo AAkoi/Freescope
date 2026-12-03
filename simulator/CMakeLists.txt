@@ -56,6 +56,8 @@ endforeach()
 string(APPEND FONT_DATA_CONTENT "} // namespace freescope::ui\n")
 file(GENERATE OUTPUT "${FONT_DATA_CPP}" CONTENT "${FONT_DATA_CONTENT}")
 
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../storage" "${CMAKE_CURRENT_BINARY_DIR}/storage")
+
 file(GLOB FREESCOPE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/pc_host/*.cpp"
@@ -63,7 +65,7 @@ file(GLOB FREESCOPE_SOURCES CONFIGURE_DEPENDS
 add_executable(freescope_simulator ${FREESCOPE_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/../ch32/src/ch32_bridge.c" "${FONT_DATA_CPP}")
 target_include_directories(freescope_simulator PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}/../ch32/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/../dsp/src")
-target_link_libraries(freescope_simulator PRIVATE lvgl::lvgl SDL2::SDL2-static)
+target_link_libraries(freescope_simulator PRIVATE lvgl::lvgl SDL2::SDL2-static freescope_storage_sim)
 
 file(GLOB FREESCOPE_RENDER_TEST_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/core_*.cpp"

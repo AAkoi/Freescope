@@ -129,23 +129,91 @@ void freescope_http_parser_init(FreescopeHttpParser *parser)
     if (parser != NULL) memset(parser, 0, sizeof(*parser));
 }
 
+static int hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'A' && c <= 'F') return (int)(c - 'A') + 10;
+    if (c >= 'a' && c <= 'f') return (int)(c - 'a') + 10;
+    return -1;
+}
+
+int freescope_http_query_param(const char *query, const char *key, char *out, size_t out_cap)
+{
+    if (query == NULL || key == NULL || out == NULL || out_cap == 0u) return -1;
+    out[0] = '\0';
+    size_t key_len = text_len(key);
+    if (key_len == 0u) return -1;
+    const char *p = query;
+    while (*p != '\0') {
+        const char *seg_end = p;
+        while (*seg_end != '\0' && *seg_end != '&') ++seg_end;
+        const char *eq = p;
+        while (eq < seg_end && *eq != '=') ++eq;
+        if ((size_t)(eq - p) == key_len && memcmp(p, key, key_len) == 0) {
+            const char *val = (eq < seg_end) ? (eq + 1) : seg_end;
+            size_t used = 0u;
+            while (val < seg_end) {
+                char ch = *val++;
+                if (ch == '%') {
+                    if (val + 2 > seg_end) return -1;
+                    int hi = hex_nibble(val[0]);
+                    int lo = hex_nibble(val[1]);
+                    if (hi < 0 || lo < 0) return -1;
+                    uint8_t byte = (uint8_t)((hi << 4) | lo);
+                    if (byte == 0u) return -1; /* reject embedded NUL */
+                    ch = (char)byte;
+                    val += 2;
+                } else if (ch == '+') {
+                    ch = ' ';
+                }
+                if (used + 1u >= out_cap) return -1;
+                out[used++] = ch;
+            }
+            out[used] = '\0';
+            return 1;
+        }
+        p = (*seg_end == '&') ? (seg_end + 1) : seg_end;
+    }
+    return 0;
+}
+
 static int parse_http(FreescopeHttpParser *p)
 {
     char *line_end = find_text(p->data, "\r\n");
     if (line_end == NULL) { p->status = 400u; return -1; }
     *line_end = '\0';
-    char method[8] = {0}, path[96] = {0}, version[16] = {0};
+    char method[10] = {0}, target[1088] = {0}, version[16] = {0};
     char *cursor = p->data;
-    char *tokens[3] = {method, path, version};
-    const size_t caps[3] = {sizeof(method), sizeof(path), sizeof(version)};
+    char *tokens[3] = {method, target, version};
+    const size_t caps[3] = {sizeof(method), sizeof(target), sizeof(version)};
     for (size_t t = 0u; t < 3u; ++t) {
         while (*cursor == ' ' || *cursor == '\t') ++cursor;
         size_t used = 0u;
         while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t' && used + 1u < caps[t]) tokens[t][used++] = *cursor++;
-        if (used == 0u || (*cursor != '\0' && *cursor != ' ' && *cursor != '\t')) { p->status = 400u; return -1; }
+        if (used == 0u || (*cursor != '\0' && *cursor != ' ' && *cursor != '\t')) {
+            p->status = (t == 1u && used + 1u >= caps[t]) ? 414u : 400u;
+            return -1;
+        }
     }
-    if (!exact(method, "GET")) { p->status = 405u; return -1; }
+    int is_get = exact(method, "GET");
+    int is_del = exact(method, "DELETE");
+    int is_patch = exact(method, "PATCH");
+    if (!is_get && !is_del && !is_patch) { p->status = 405u; return -1; }
     if (!exact(version, "HTTP/1.1") && !exact(version, "HTTP/1.0")) { p->status = 400u; return -1; }
+
+    /* Split optional ?query from request target */
+    p->query[0] = '\0';
+    char *qmark = NULL;
+    for (char *scan = target; *scan != '\0'; ++scan) {
+        if (*scan == '?') { qmark = scan; break; }
+    }
+    if (qmark != NULL) {
+        *qmark++ = '\0';
+        size_t qlen = text_len(qmark);
+        if (qlen >= sizeof(p->query)) { p->status = 414u; return -1; }
+        memcpy(p->query, qmark, qlen + 1u);
+    }
+
     char upgrade[32] = {0}, connection[96] = {0}, ws_version[16] = {0};
     char *line = line_end + 2;
     while (*line != '\0') {
@@ -153,7 +221,7 @@ static int parse_http(FreescopeHttpParser *p)
         if (end == NULL) break;
         if (end == line) break;
         *end = '\0';
-            char *colon = NULL; for (char *scan = line; *scan != '\0'; ++scan) if (*scan == ':') { colon = scan; break; }
+        char *colon = NULL; for (char *scan = line; *scan != '\0'; ++scan) if (*scan == ':') { colon = scan; break; }
         if (colon != NULL) {
             *colon++ = '\0'; while (*colon == ' ' || *colon == '\t') ++colon;
             size_t value_len = text_len(colon);
@@ -164,10 +232,21 @@ static int parse_http(FreescopeHttpParser *p)
         }
         line = end + 2;
     }
-    if (exact(path, "/") || exact(path, "/index.html")) p->route = WEB_ROUTE_INDEX;
-    else if (exact(path, "/health")) p->route = WEB_ROUTE_HEALTH;
-    else if (exact(path, "/api/status")) p->route = WEB_ROUTE_API_STATUS;
-    else if (exact(path, "/ws")) {
+
+    if (exact(target, "/fs/file")) {
+        if (is_get) p->route = WEB_ROUTE_FS_FILE_GET;
+        else if (is_del) p->route = WEB_ROUTE_FS_FILE_DELETE;
+        else p->route = WEB_ROUTE_FS_FILE_PATCH;
+        p->status = 200u;
+        return 1;
+    }
+    if (!is_get) { p->status = 405u; return -1; }
+
+    if (exact(target, "/") || exact(target, "/index.html")) p->route = WEB_ROUTE_INDEX;
+    else if (exact(target, "/health")) p->route = WEB_ROUTE_HEALTH;
+    else if (exact(target, "/api/status")) p->route = WEB_ROUTE_API_STATUS;
+    else if (exact(target, "/fs/list")) p->route = WEB_ROUTE_FS_LIST;
+    else if (exact(target, "/ws")) {
         if (!equal_ci(upgrade, "websocket") || !contains_token_ci(connection, "upgrade") ||
             strcmp(ws_version, "13") != 0 || !valid_ws_key(p->websocket_key)) {
             p->status = 400u; return -1;

@@ -2367,6 +2367,52 @@ void ScopeModel::commitContinuous(EditGroup group, int target, Settings previous
     markRevisionChanged();
 }
 
+void ScopeModel::setStorageSavePolicy(StorageSavePolicy policy)
+{
+    if(policy > StorageSavePolicy::SdOnly || policy == storageSavePolicy_) {
+        return;
+    }
+    storageSavePolicy_ = policy;
+    markRevisionChanged();
+    if(storageHandler_ != nullptr) {
+        storageHandler_(StorageUiAction::PolicyChanged, nullptr, storageHandlerCtx_);
+    }
+}
+
+void ScopeModel::setStorageActionHandler(StorageActionHandler handler, void* ctx)
+{
+    storageHandler_ = handler;
+    storageHandlerCtx_ = ctx;
+}
+
+void ScopeModel::setStorageSnapshot(const StorageFileItem* items, std::size_t count,
+                                    bool sdOnline, std::string_view statusText)
+{
+    storageFileCount_ = std::min(count, kStorageFileListCapacity);
+    for(std::size_t i = 0; i < storageFileCount_; ++i) {
+        storageFiles_[i] = items != nullptr ? items[i] : StorageFileItem{};
+    }
+    if(storageFileCount_ == 0) {
+        storageSelectedIndex_ = 0;
+    } else if(storageSelectedIndex_ >= storageFileCount_) {
+        storageSelectedIndex_ = storageFileCount_ - 1U;
+    }
+    storageSdOnline_ = sdOnline;
+    if(!statusText.empty()) {
+        storageStatus_ = statusText;
+    }
+    markRevisionChanged();
+}
+
+void ScopeModel::requestStorageAction(StorageUiAction action, const char* arg)
+{
+    if(storageHandler_ != nullptr) {
+        storageHandler_(action, arg, storageHandlerCtx_);
+        return;
+    }
+    showInfoToast("Storage backend offline");
+}
+
 void ScopeModel::markRevisionChanged()
 {
     ++revision_;
@@ -3105,7 +3151,8 @@ void ScopeModel::dispatch(UiAction action, int index, int direction)
             break;
         case UiAction::SelectSection:
             if(index >= 0 && ((page_ == MenuPage::Vertical && index < 5) ||
-                              (page_ == MenuPage::Bus && index < 3))) {
+                              (page_ == MenuPage::Bus && index < 3) ||
+                              (page_ == MenuPage::SaveRecall && index < 2))) {
                 section_ = index;
                 activeTile_ = 0;
             }

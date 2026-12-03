@@ -139,6 +139,7 @@ if(BUILD_ARM)
             net/gem0_driver.c
             net/scope_proto.c
             net/ws_proto.c
+            net/fs_scpi.c
             net/web_assets.c
             net/web_server.c
             net/scope_server.c
@@ -155,6 +156,7 @@ if(BUILD_ARM)
             "${FREESCOPE_NET_DIR}"
             "${FREESCOPE_NET_DIR}/lwip_port"
             "${FREESCOPE_BSP_DIR}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../storage/src"
         )
         target_compile_definitions(net_server.elf PRIVATE
             FREESCOPE_CACHE_MODE=2
@@ -186,8 +188,8 @@ else()
         target_compile_options(host_ref PRIVATE -O2 -Wall -Wextra -Wpedantic -Wshadow -Wconversion)
     endif()
 
-    add_executable(net_proto_tests net/tests/net_proto_tests.c net/scope_proto.c net/ws_proto.c)
-    target_include_directories(net_proto_tests PRIVATE "${FREESCOPE_NET_DIR}")
+    add_executable(net_proto_tests net/tests/net_proto_tests.c net/scope_proto.c net/ws_proto.c net/fs_scpi.c net/fs_ram_backend.c)
+    target_include_directories(net_proto_tests PRIVATE "${FREESCOPE_NET_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../storage/src")
     if(MSVC)
         target_compile_options(net_proto_tests PRIVATE /W4 /WX)
     else()

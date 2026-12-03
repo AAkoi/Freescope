@@ -12,7 +12,11 @@ typedef enum {
     WEB_ROUTE_INDEX,
     WEB_ROUTE_HEALTH,
     WEB_ROUTE_API_STATUS,
-    WEB_ROUTE_WS_UPGRADE
+    WEB_ROUTE_WS_UPGRADE,
+    WEB_ROUTE_FS_LIST,
+    WEB_ROUTE_FS_FILE_GET,
+    WEB_ROUTE_FS_FILE_DELETE,
+    WEB_ROUTE_FS_FILE_PATCH
 } FreescopeWebRoute;
 
 typedef struct {
@@ -21,6 +25,7 @@ typedef struct {
     uint16_t status;
     FreescopeWebRoute route;
     char websocket_key[65];
+    char query[1024];
     uint8_t complete;
 } FreescopeHttpParser;
 
@@ -41,6 +46,9 @@ typedef void (*FreescopeWsMessageCallback)(uint8_t opcode, const uint8_t *payloa
 void freescope_http_parser_init(FreescopeHttpParser *parser);
 /* Returns 1 when a complete request is parsed, 0 while incomplete, and -1 on parser error. */
 int freescope_http_parser_feed(FreescopeHttpParser *parser, const uint8_t *data, size_t len);
+/* Extract and percent-decode query parameter `key` from `query` (UTF-8 safe, rejects %00 / bad %XX).
+ * Returns 1 if found & decoded cleanly, 0 if key absent, -1 on malformed encoding or overflow. */
+int freescope_http_query_param(const char *query, const char *key, char *out, size_t out_cap);
 size_t freescope_ws_accept_value(const char *key, char out[29]);
 size_t freescope_ws_encode_header(uint8_t opcode, uint8_t fin, size_t payload_len,
                                   uint8_t *out, size_t out_cap);

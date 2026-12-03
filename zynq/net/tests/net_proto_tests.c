@@ -1,3 +1,5 @@
+#include "fs_ram_backend.h"
+#include "fs_scpi.h"
 #include "scope_proto.h"
 #include "ws_proto.h"
 
@@ -279,12 +281,204 @@ static void test_ws_protocol(void)
           "WS rejects reserved Close code 1005");
 }
 
+typedef struct {
+    int deleted;
+    int moved;
+    int hcopy_count;
+    char last_path[256];
+    char last_dst[256];
+} MockFsCtx;
+
+static int mock_sd_online(void *ctx) { (void)ctx; return 1; }
+static int mock_list_page(void *ctx, const char *path, uint32_t cursor,
+                          FreescopeFsEntry *entries, size_t max_entries,
+                          size_t *out_count, uint32_t *out_next_cursor, uint8_t *out_eof)
+{
+    (void)ctx; (void)path; (void)cursor;
+    if (max_entries < 2u) return FREESCOPE_FS_ERR_NO_SPACE;
+    strcpy(entries[0].name, "int:/\xE6\xB3\xA2\xE5\xBD\xA2.png");
+    entries[0].size = 12345u; entries[0].is_dir = 0u;
+    strcpy(entries[1].name, "sd:/Freescope/report.pdf");
+    entries[1].size = 54321u; entries[1].is_dir = 0u;
+    *out_count = 2u; *out_next_cursor = 0u; *out_eof = 1u;
+    return FREESCOPE_FS_OK;
+}
+static int mock_read_range(void *ctx, const char *path, uint64_t offset,
+                           uint8_t *out_buf, size_t max_len, size_t *out_len)
+{
+    (void)ctx;
+    static const char data[] = "PNG_MOCK_PAYLOAD_0123456789";
+    if (strcmp(path, "int:/\xE6\xB3\xA2\xE5\xBD\xA2.png") != 0) return FREESCOPE_FS_ERR_NOT_FOUND;
+    size_t total = sizeof(data) - 1u;
+    if (offset >= total) { *out_len = 0u; return FREESCOPE_FS_OK; }
+    size_t n = total - (size_t)offset;
+    if (n > max_len) n = max_len;
+    memcpy(out_buf, data + offset, n);
+    *out_len = n;
+    return FREESCOPE_FS_OK;
+}
+static int mock_remove(void *ctx, const char *path)
+{
+    MockFsCtx *m = (MockFsCtx *)ctx;
+    if (strcmp(path, "int:/missing.png") == 0) return FREESCOPE_FS_ERR_NOT_FOUND;
+    strncpy(m->last_path, path, sizeof(m->last_path) - 1u);
+    ++m->deleted;
+    return FREESCOPE_FS_OK;
+}
+static int mock_rename(void *ctx, const char *src, const char *dst)
+{
+    MockFsCtx *m = (MockFsCtx *)ctx;
+    strncpy(m->last_path, src, sizeof(m->last_path) - 1u);
+    strncpy(m->last_dst, dst, sizeof(m->last_dst) - 1u);
+    ++m->moved;
+    return FREESCOPE_FS_OK;
+}
+static int mock_hcopy(void *ctx, char *out_path, size_t out_cap)
+{
+    MockFsCtx *m = (MockFsCtx *)ctx;
+    ++m->hcopy_count;
+    strncpy(out_path, "sd:/Freescope/Freescope_0001.png", out_cap - 1u);
+    out_path[out_cap - 1u] = '\0';
+    return FREESCOPE_FS_OK;
+}
+
+static void test_fs_http_and_scpi(void)
+{
+    /* 1. HTTP /fs routes + UTF-8 %XX Chinese percent-decoding */
+    FreescopeHttpParser p;
+    freescope_http_parser_init(&p);
+    const char *req_list = "GET /fs/list?path=int%3A%2F&cursor=16 HTTP/1.1\r\nHost: scope\r\n\r\n";
+    CHECK(freescope_http_parser_feed(&p, (const uint8_t *)req_list, strlen(req_list)) == 1 &&
+          p.route == WEB_ROUTE_FS_LIST && p.status == 200u, "GET /fs/list route");
+    char decoded[256];
+    CHECK(freescope_http_query_param(p.query, "path", decoded, sizeof(decoded)) == 1 &&
+          strcmp(decoded, "int:/") == 0, "query decode path=int:/");
+    CHECK(freescope_http_query_param(p.query, "cursor", decoded, sizeof(decoded)) == 1 &&
+          strcmp(decoded, "16") == 0, "query decode cursor=16");
+
+    freescope_http_parser_init(&p);
+    const char *req_get = "GET /fs/file?path=int:/%E6%B3%A2%E5%BD%A2.png HTTP/1.1\r\nHost: scope\r\n\r\n";
+    CHECK(freescope_http_parser_feed(&p, (const uint8_t *)req_get, strlen(req_get)) == 1 &&
+          p.route == WEB_ROUTE_FS_FILE_GET, "GET /fs/file UTF-8 route");
+    CHECK(freescope_http_query_param(p.query, "path", decoded, sizeof(decoded)) == 1 &&
+          strcmp(decoded, "int:/\xE6\xB3\xA2\xE5\xBD\xA2.png") == 0, "UTF-8 Chinese filename decode");
+    /* Reject %00 embedded NUL and truncated %E */
+    CHECK(freescope_http_query_param("path=a%00b", "path", decoded, sizeof(decoded)) == -1, "reject %00");
+    CHECK(freescope_http_query_param("path=abc%E", "path", decoded, sizeof(decoded)) == -1, "reject truncated %");
+
+    freescope_http_parser_init(&p);
+    const char *req_del = "DELETE /fs/file?path=int:/a.png HTTP/1.1\r\nHost: scope\r\n\r\n";
+    CHECK(freescope_http_parser_feed(&p, (const uint8_t *)req_del, strlen(req_del)) == 1 &&
+          p.route == WEB_ROUTE_FS_FILE_DELETE, "DELETE /fs/file route");
+
+    freescope_http_parser_init(&p);
+    const char *req_patch = "PATCH /fs/file?path=int:/a.png&to=sd:/Freescope/b.png HTTP/1.1\r\nHost: scope\r\n\r\n";
+    CHECK(freescope_http_parser_feed(&p, (const uint8_t *)req_patch, strlen(req_patch)) == 1 &&
+          p.route == WEB_ROUTE_FS_FILE_PATCH, "PATCH /fs/file route");
+    CHECK(freescope_http_query_param(p.query, "to", decoded, sizeof(decoded)) == 1 &&
+          strcmp(decoded, "sd:/Freescope/b.png") == 0, "PATCH query to=");
+
+    /* Reject DELETE on non-/fs/file route */
+    freescope_http_parser_init(&p);
+    const char *bad_del = "DELETE /health HTTP/1.1\r\nHost: scope\r\n\r\n";
+    CHECK(freescope_http_parser_feed(&p, (const uint8_t *)bad_del, strlen(bad_del)) < 0 &&
+          p.status == 405u, "DELETE /health -> 405");
+
+    /* 2. JSON formatter + SCPI MMEM:* / HCOP:IMM */
+    MockFsCtx m;
+    memset(&m, 0, sizeof(m));
+    FreescopeFsBackend fs;
+    memset(&fs, 0, sizeof(fs));
+    fs.ctx = &m;
+    fs.is_sd_online = mock_sd_online;
+    fs.list_page = mock_list_page;
+    fs.read_range = mock_read_range;
+    fs.remove_file = mock_remove;
+    fs.rename_file = mock_rename;
+    fs.trigger_hcopy = mock_hcopy;
+
+    char json[1024];
+    size_t jn = freescope_fs_format_list_json(&fs, "", 0u, json, sizeof(json));
+    CHECK(jn > 0u && strstr(json, "\"sd_online\":1") != NULL &&
+          strstr(json, "sd:/Freescope/report.pdf") != NULL, "FS list JSON format");
+
+    char resp[512];
+    CHECK(freescope_is_fs_scpi_command("MMEMory:CATalog?") == 1, "MMEM:CAT? recognized");
+    CHECK(freescope_fs_handle_scpi(&fs, "MMEM:CAT?", resp, sizeof(resp)) > 0u &&
+          strstr(resp, "int:/\xE6\xB3\xA2\xE5\xBD\xA2.png,12345") != NULL &&
+          strstr(resp, "sd:/Freescope/report.pdf,54321") != NULL, "MMEM:CAT? output");
+
+    size_t dn = freescope_fs_handle_scpi(&fs, "MMEM:DATA? \"int:/\xE6\xB3\xA2\xE5\xBD\xA2.png\",4,8", resp, sizeof(resp));
+    CHECK(dn > 0u && strncmp(resp, "#18MOCK_PAY\n", 12u) == 0, "MMEM:DATA? IEEE 488.2 block");
+
+    CHECK(freescope_fs_handle_scpi(&fs, "MMEM:DEL int:/a.png", resp, sizeof(resp)) > 0u &&
+          strcmp(resp, "OK\n") == 0 && m.deleted == 1, "MMEM:DEL OK");
+    CHECK(freescope_fs_handle_scpi(&fs, "MMEM:DEL int:/missing.png", resp, sizeof(resp)) > 0u &&
+          strncmp(resp, "ERR NOT_FOUND", 13u) == 0, "MMEM:DEL NOT_FOUND");
+
+    CHECK(freescope_fs_handle_scpi(&fs, "MMEM:MOVE int:/a.png,sd:/Freescope/b.png", resp, sizeof(resp)) > 0u &&
+          strcmp(resp, "OK\n") == 0 && m.moved == 1 &&
+          strcmp(m.last_dst, "sd:/Freescope/b.png") == 0, "MMEM:MOVE OK");
+
+    CHECK(freescope_fs_handle_scpi(&fs, "HCOPy:IMMediate", resp, sizeof(resp)) > 0u &&
+          strcmp(resp, "OK sd:/Freescope/Freescope_0001.png\n") == 0 && m.hcopy_count == 1,
+          "HCOP:IMM OK");
+
+    CHECK(freescope_fs_handle_scpi(NULL, "MMEM:CAT?", resp, sizeof(resp)) > 0u &&
+          strncmp(resp, "ERR STORAGE_OFFLINE", 19u) == 0, "offline backend rejected cleanly");
+
+    /* 3. Volatile RAM FS backend (runtime Zynq CPU1 backend) */
+    static FreescopeRamFs ram_fs;
+    freescope_ram_fs_init(&ram_fs);
+    FreescopeFsBackend ram_b = freescope_ram_fs_make_backend(&ram_fs);
+    CHECK(freescope_fs_handle_scpi(&ram_b, "MMEM:CAT?", resp, sizeof(resp)) > 0u &&
+          strstr(resp, "int:/README.txt") != NULL, "RAM FS initial README listed");
+    CHECK(freescope_fs_handle_scpi(&ram_b, "HCOP:IMM", resp, sizeof(resp)) > 0u &&
+          strstr(resp, "OK int:/Freescope_0001.txt") != NULL, "RAM FS HCOP:IMM");
+    /* Rename conflict must fail with ERR EXISTS without overwriting README.txt */
+    CHECK(freescope_fs_handle_scpi(&ram_b, "MMEM:MOVE int:/Freescope_0001.txt,int:/README.txt", resp, sizeof(resp)) > 0u &&
+          strncmp(resp, "ERR EXISTS", 10u) == 0, "RAM FS rename conflict preserves destination");
+    CHECK(freescope_fs_handle_scpi(&ram_b, "MMEM:MOVE int:/Freescope_0001.txt,int:/snap.txt", resp, sizeof(resp)) > 0u &&
+          strcmp(resp, "OK\n") == 0, "RAM FS rename OK");
+    CHECK(freescope_fs_handle_scpi(&ram_b, "MMEM:DATA? int:/snap.txt,0,9", resp, sizeof(resp)) > 0u &&
+          strncmp(resp, "#19Freescope\n", 13u) == 0, "RAM FS read_range OK");
+    CHECK(freescope_fs_handle_scpi(&ram_b, "MMEM:DEL int:/../README.txt", resp, sizeof(resp)) > 0u &&
+          strncmp(resp, "ERR INVALID_PATH", 16u) == 0, "RAM FS rejects path traversal");
+    CHECK(freescope_fs_handle_scpi(&ram_b, "MMEM:DEL int:/snap.txt", resp, sizeof(resp)) > 0u &&
+          strcmp(resp, "OK\n") == 0, "RAM FS delete OK");
+
+    /* 4. TCP SCPI line accumulator accepts UTF-8 Chinese filenames */
+    FreescopeLineAccumulator utf8_acc;
+    LineLog utf8_log;
+    memset(&utf8_log, 0, sizeof(utf8_log));
+    freescope_line_accum_init(&utf8_acc);
+    const char *utf8_cmd = "MMEM:DATA? \"int:/\xE6\xB3\xA2\xE5\xBD\xA2.png\",0,8\n";
+    freescope_line_accum_feed(&utf8_acc, (const uint8_t *)utf8_cmd, strlen(utf8_cmd), on_line, &utf8_log);
+    CHECK(utf8_log.count == 1 && utf8_log.invalid_count == 0 &&
+          strstr(utf8_log.last, "\xE6\xB3\xA2\xE5\xBD\xA2.png") != NULL,
+          "TCP SCPI line accumulator accepts UTF-8 Chinese path");
+
+    /* 5. Long percent-encoded PATCH query (> 450 bytes) fits widened query[1024] */
+    freescope_http_parser_init(&p);
+    char long_req[1200];
+    int lpos = snprintf(long_req, sizeof(long_req), "PATCH /fs/file?path=int%%3A%%2F");
+    for (int i = 0; i < 25; ++i) lpos += snprintf(long_req + lpos, sizeof(long_req) - (size_t)lpos, "%%E6%%B3%%A2");
+    lpos += snprintf(long_req + lpos, sizeof(long_req) - (size_t)lpos, ".png&to=sd%%3A%%2FFreescope%%2F");
+    for (int i = 0; i < 25; ++i) lpos += snprintf(long_req + lpos, sizeof(long_req) - (size_t)lpos, "%%E5%%BD%%A2");
+    lpos += snprintf(long_req + lpos, sizeof(long_req) - (size_t)lpos, ".png HTTP/1.1\r\nHost: scope\r\n\r\n");
+    CHECK(lpos > 450 && freescope_http_parser_feed(&p, (const uint8_t *)long_req, (size_t)lpos) == 1 &&
+          p.route == WEB_ROUTE_FS_FILE_PATCH, "long UTF-8 PATCH query accepted");
+    CHECK(freescope_http_query_param(p.query, "to", decoded, sizeof(decoded)) == 1 &&
+          strncmp(decoded, "sd:/Freescope/", 14u) == 0, "long UTF-8 PATCH to= decoded");
+}
+
 int main(void)
 {
     test_commands();
     test_line_framing();
     test_wave_frames();
     test_ws_protocol();
+    test_fs_http_and_scpi();
     if (g_failures != 0) {
         fprintf(stderr, "net_proto_tests FAILED (%d failures)\n", g_failures);
         return 1;

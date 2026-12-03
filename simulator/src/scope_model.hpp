@@ -353,6 +353,31 @@ public:
     void setCursorTracking(bool enabled, std::size_t channel);
     void configureMath(bool enabled, MathOperation operation, std::size_t sourceA, std::size_t sourceB);
     void setZoomTimebaseIndex(int index);
+    enum class StorageSavePolicy : std::uint8_t { AutoPreferSd = 0, InternalOnly = 1, SdOnly = 2 };
+    enum class StorageUiAction : std::uint8_t {
+        SavePng = 0, SavePdf = 1, RefreshList = 2, DeleteSelected = 3, CopySelected = 4, PolicyChanged = 5
+    };
+    struct StorageFileItem {
+        FixedString<71> path{};
+        std::uint32_t size = 0;
+        bool isDir = false;
+        bool pathTruncated = false;
+    };
+    using StorageActionHandler = void (*)(StorageUiAction action, const char* arg, void* ctx);
+    static constexpr std::size_t kStorageFileListCapacity = 8U;
+
+    StorageSavePolicy storageSavePolicy() const { return storageSavePolicy_; }
+    void setStorageSavePolicy(StorageSavePolicy policy);
+    bool storageSdOnline() const { return storageSdOnline_; }
+    std::string_view storageStatus() const { return storageStatus_.view(); }
+    std::size_t storageFileCount() const { return storageFileCount_; }
+    std::size_t storageSelectedIndex() const { return storageSelectedIndex_; }
+    const std::array<StorageFileItem, kStorageFileListCapacity>& storageFiles() const { return storageFiles_; }
+    void setStorageActionHandler(StorageActionHandler handler, void* ctx);
+    void setStorageSnapshot(const StorageFileItem* items, std::size_t count,
+                            bool sdOnline, std::string_view statusText);
+    void requestStorageAction(StorageUiAction action, const char* arg = nullptr);
+
     using CsvSink = bool (*)(void* context, std::string_view chunk);
     bool exportCsv(double startSeconds, double stepSeconds, std::size_t samples,
                    CsvSink sink, void* context) const;
@@ -550,6 +575,15 @@ private:
     double busPanSeconds_ = 0.0;
     std::size_t busCaptureSize_ = 0;
     bool busSearchExhausted_ = false;
+
+    StorageSavePolicy storageSavePolicy_ = StorageSavePolicy::AutoPreferSd;
+    std::array<StorageFileItem, kStorageFileListCapacity> storageFiles_{};
+    std::size_t storageFileCount_ = 0;
+    std::size_t storageSelectedIndex_ = 0;
+    bool storageSdOnline_ = false;
+    FixedString<63> storageStatus_{"Ready"};
+    StorageActionHandler storageHandler_ = nullptr;
+    void* storageHandlerCtx_ = nullptr;
 
     mutable std::uint64_t cachedRevision_ = 0;
     mutable std::uint64_t cachedWaveformRevision_ = 0;

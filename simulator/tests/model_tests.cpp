@@ -1880,6 +1880,75 @@ void testSprint3TriggersRollXyRefAndSinc()
     assert(r2Model.statusHeader().triggerState == "Ready");
 }
 
+void testStorageFilesDialogAndActions()
+{
+    ScopeModel model;
+    struct Log {
+        int png = 0, pdf = 0, refresh = 0, del = 0, copy = 0, policy = 0;
+        std::string lastArg;
+    } log;
+    model.setStorageActionHandler(
+        [](ScopeModel::StorageUiAction action, const char* arg, void* ctx) {
+            auto* l = static_cast<Log*>(ctx);
+            l->lastArg = (arg != nullptr) ? arg : "";
+            switch(action) {
+                case ScopeModel::StorageUiAction::SavePng: ++l->png; break;
+                case ScopeModel::StorageUiAction::SavePdf: ++l->pdf; break;
+                case ScopeModel::StorageUiAction::RefreshList: ++l->refresh; break;
+                case ScopeModel::StorageUiAction::DeleteSelected: ++l->del; break;
+                case ScopeModel::StorageUiAction::CopySelected: ++l->copy; break;
+                case ScopeModel::StorageUiAction::PolicyChanged: ++l->policy; break;
+            }
+        },
+        &log);
+
+    ScopeModel::StorageFileItem items[2]{};
+    items[0].path = "int:/\xE6\xB3\xA2\xE5\xBD\xA2.png";
+    items[0].size = 12345;
+    items[1].path = "sd:/Freescope/report.pdf";
+    items[1].size = 54321;
+    model.setStorageSnapshot(items, 2, true, "OK");
+
+    open(model, MenuPage::SaveRecall);
+    assert(model.dialog().sections.size() == 2);
+    model.dispatch(UiAction::SelectSection, 1);
+    assert(model.dialog().activeSection == 1);
+
+    /* Action buttons & policy dropdown */
+    model.dispatch(UiAction::TileActivate, tileIndex(model, "Save PNG"));
+    assert(log.png == 1);
+    model.dispatch(UiAction::TileActivate, tileIndex(model, "Save PDF"));
+    assert(log.pdf == 1);
+    model.dispatch(UiAction::TileActivate, tileIndex(model, "Refresh files"));
+    assert(log.refresh == 1);
+
+    const int locTile = tileIndex(model, "Save location");
+    assert(model.selectDropdownOption(locTile, 1));
+    assert(model.storageSavePolicy() == ScopeModel::StorageSavePolicy::InternalOnly && log.policy == 1);
+
+    const int fileTile = tileIndex(model, "Files (int:/sd:)");
+    const auto opts = model.dropdownOptions(fileTile);
+    assert(opts.count == 2 && opts.labels[0] == "int:/\xE6\xB3\xA2\xE5\xBD\xA2.png" &&
+           opts.labels[1] == "sd:/Freescope/report.pdf");
+    assert(model.selectDropdownOption(fileTile, 1));
+    assert(model.storageSelectedIndex() == 1);
+
+    model.dispatch(UiAction::TileActivate, tileIndex(model, "Copy Int<->SD"));
+    assert(log.copy == 1 && log.lastArg == "sd:/Freescope/report.pdf");
+    model.dispatch(UiAction::TileActivate, tileIndex(model, "Delete file"));
+    assert(log.del == 1 && log.lastArg == "sd:/Freescope/report.pdf");
+
+    /* Truncated display paths must never be forwarded as raw filesystem targets */
+    ScopeModel::StorageFileItem truncItem{};
+    truncItem.path = "sd:/Freescope/very_long_name_truncated";
+    truncItem.size = 100;
+    truncItem.pathTruncated = true;
+    log.lastArg = "sentinel";
+    model.setStorageSnapshot(&truncItem, 1, true, "OK");
+    model.dispatch(UiAction::TileActivate, tileIndex(model, "Delete file"));
+    assert(log.del == 2 && log.lastArg.empty());
+}
+
 } // namespace
 
 int main()
@@ -1900,6 +1969,7 @@ int main()
     testBusSettingsVersion();
     testClockedBusSearchAcrossChunks();
     testNotificationsToastAndSaveRecallSlots();
+    testStorageFilesDialogAndActions();
     testZeroAllocationsAndModelSize();
     testUiAuditRegressions();
     testSprint2SpectrumAndMath();

@@ -11,6 +11,7 @@
 #include "scope_server.h"
 #include "timer.h"
 #include "web_server.h"
+#include "fs_ram_backend.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -107,6 +108,11 @@ int main(void)
         __asm__ volatile("dsb sy" ::: "memory");
         amp_cpu1_teardown_park();
     }
+    static FreescopeRamFs g_ram_fs;
+    freescope_ram_fs_init(&g_ram_fs);
+    FreescopeFsBackend ram_fs_backend = freescope_ram_fs_make_backend(&g_ram_fs);
+    freescope_web_server_set_fs_backend(&ram_fs_backend);
+    freescope_scope_server_set_fs_backend(&ram_fs_backend);
     IPC->cpu1_ready = FREESCOPE_AMP_CPU1_READY;
     __asm__ volatile("dsb sy" ::: "memory");
     freescope_gic_enable_cpu_irqs();

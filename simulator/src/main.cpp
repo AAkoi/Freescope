@@ -1,4 +1,5 @@
 #include "pc_host/host_controller.hpp"
+#include "pc_storage_host.hpp"
 #include "platform_cli.hpp"
 #include "platform_pc.hpp"
 #include "scope_model.hpp"
@@ -6,7 +7,10 @@
 #include "ui_theme.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <iostream>
+#include <string>
+#include <vector>
 
 int main(int argc, char** argv)
 {
@@ -81,6 +85,159 @@ int main(int argc, char** argv)
             }
         },
         &binding);
+
+    struct StorageUiBinding {
+        lv_display_t* display;
+        ScopeModel* model;
+        ScopeView* view;
+        std::vector<std::string> fullPaths;
+    } storageBinding{display, &model, &view, {}};
+
+    const auto refreshStorageUi = [](StorageUiBinding* sb, const char* statusText) {
+        auto& stHost = platform::storageHost();
+        sb->fullPaths.clear();
+        if(!stHost.isOpen()) {
+            sb->model->setStorageSnapshot(nullptr, 0U, false, "Flash unmounted");
+            return;
+        }
+        storage::VfsDirEntry raw[ScopeModel::kStorageFileListCapacity]{};
+        std::size_t count = 0U;
+        std::uint32_t nextCur = 0U;
+        bool eof = true;
+        (void)stHost.service().listUnified("", 0U, raw, ScopeModel::kStorageFileListCapacity,
+                                           count, nextCur, eof);
+        ScopeModel::StorageFileItem items[ScopeModel::kStorageFileListCapacity]{};
+        for(std::size_t i = 0; i < count; ++i) {
+            sb->fullPaths.emplace_back(raw[i].name);
+            items[i].path = raw[i].name;
+            items[i].size = static_cast<std::uint32_t>(raw[i].size);
+            items[i].isDir = raw[i].isDir;
+            items[i].pathTruncated = (std::strlen(raw[i].name) > items[i].path.capacity());
+        }
+        sb->model->setStorageSnapshot(items, count, stHost.service().isSdOnline(),
+                                      statusText != nullptr ? statusText : "Ready");
+        sb->view->refresh();
+    };
+
+    model.setStorageActionHandler(
+        [](ScopeModel::StorageUiAction action, const char* arg, void* ctx) {
+            auto* sb = static_cast<StorageUiBinding*>(ctx);
+            auto& stHost = platform::storageHost();
+            if(!stHost.isOpen()) {
+                sb->model->showInfoToast("Storage unavailable");
+                return;
+            }
+            const auto syncPolicy = [&]() {
+                storage::SavePolicy p = storage::SavePolicy::AutoPreferSd;
+                if(sb->model->storageSavePolicy() == ScopeModel::StorageSavePolicy::InternalOnly) {
+                    p = storage::SavePolicy::InternalOnly;
+                } else if(sb->model->storageSavePolicy() == ScopeModel::StorageSavePolicy::SdOnly) {
+                    p = storage::SavePolicy::SdOnly;
+                }
+                stHost.service().setSavePolicy(p);
+            };
+            const auto refresh = [&](const char* status) {
+                storage::VfsDirEntry raw[ScopeModel::kStorageFileListCapacity]{};
+                std::size_t count = 0U;
+                std::uint32_t nextCur = 0U;
+                bool eof = true;
+                (void)stHost.service().listUnified("", 0U, raw, ScopeModel::kStorageFileListCapacity,
+                                                   count, nextCur, eof);
+                sb->fullPaths.clear();
+                ScopeModel::StorageFileItem items[ScopeModel::kStorageFileListCapacity]{};
+                for(std::size_t i = 0; i < count; ++i) {
+                    sb->fullPaths.emplace_back(raw[i].name);
+                    items[i].path = raw[i].name;
+                    items[i].size = static_cast<std::uint32_t>(raw[i].size);
+                    items[i].isDir = raw[i].isDir;
+                    items[i].pathTruncated = (std::strlen(raw[i].name) > items[i].path.capacity());
+                }
+                sb->model->setStorageSnapshot(items, count, stHost.service().isSdOnline(), status);
+            };
+            const auto selectedFullPath = [&]() -> const char* {
+                const std::size_t idx = sb->model->storageSelectedIndex();
+                if(idx < sb->fullPaths.size()) return sb->fullPaths[idx].c_str();
+                return nullptr;
+            };
+            syncPolicy();
+            switch(action) {
+                case ScopeModel::StorageUiAction::SavePng: {
+                    std::uint32_t w = 0U, h = 0U;
+                    std::vector<std::uint16_t> px;
+                    std::string savedPath;
+                    if(platform::captureDisplayRgb565(sb->display, w, h, px) &&
+                       stHost.saveScreenshotRgb565(w, h, px.data(), arg, &savedPath) == storage::VfsStatus::Ok) {
+                        std::string msg = "Saved " + savedPath;
+                        sb->model->showInfoToast(msg);
+                        refresh(savedPath.c_str());
+                    } else {
+                        sb->model->showInfoToast("Save PNG failed");
+                        refresh("Save PNG failed");
+                    }
+                    break;
+                }
+                case ScopeModel::StorageUiAction::SavePdf: {
+                    std::uint32_t w = 0U, h = 0U;
+                    std::vector<std::uint16_t> px;
+                    storage::PdfReportSpec spec;
+                    spec.titleUtf8 = "Freescope \xE7\xA4\xBA\xE6\xB3\xA2\xE5\x99\xA8\xE6\x8A\xA5\xE5\x91\x8A";
+                    spec.subtitleUtf8 = "PC Simulator Storage Report";
+                    spec.timestampUtf8 = "2026-12-03";
+                    spec.summaryUtf8 = "VFS + Streaming PNG + Embedded TTF Subset";
+                    std::string savedPath;
+                    if(platform::captureDisplayRgb565(sb->display, w, h, px) &&
+                       stHost.saveReportPdfRgb565(w, h, px.data(), spec, arg, &savedPath) == storage::VfsStatus::Ok) {
+                        std::string msg = "Saved " + savedPath;
+                        sb->model->showInfoToast(msg);
+                        refresh(savedPath.c_str());
+                    } else {
+                        sb->model->showInfoToast("Save PDF failed");
+                        refresh("Save PDF failed");
+                    }
+                    break;
+                }
+                case ScopeModel::StorageUiAction::RefreshList:
+                case ScopeModel::StorageUiAction::PolicyChanged:
+                    refresh("Ready");
+                    break;
+                case ScopeModel::StorageUiAction::DeleteSelected: {
+                    const char* targetPath = selectedFullPath();
+                    if(targetPath != nullptr && stHost.service().remove(targetPath) == storage::VfsStatus::Ok) {
+                        sb->model->showInfoToast("File deleted");
+                        refresh("Deleted");
+                    } else {
+                        sb->model->showInfoToast("Delete failed");
+                        refresh("Delete failed");
+                    }
+                    break;
+                }
+                case ScopeModel::StorageUiAction::CopySelected: {
+                    const char* targetPath = selectedFullPath();
+                    if(targetPath != nullptr) {
+                        const char* slash = std::strrchr(targetPath, '/');
+                        const char* base = slash != nullptr ? slash + 1 : targetPath;
+                        const bool fromSd = std::strncmp(targetPath, "sd:", 3U) == 0 || std::strncmp(targetPath, "/sd", 3U) == 0;
+                        std::string dst = (fromSd ? "int:/" : "sd:/Freescope/");
+                        dst += base;
+                        std::vector<std::uint8_t> scratch(2U * 1024U * 1024U);
+                        char finalDst[256]{};
+                        if(stHost.service().copyFile(targetPath, dst.c_str(), scratch.data(), scratch.size(),
+                                                     true, finalDst, sizeof(finalDst)) == storage::VfsStatus::Ok) {
+                            std::string msg = std::string("Copied -> ") + finalDst;
+                            sb->model->showInfoToast(msg);
+                            refresh(finalDst);
+                        } else {
+                            sb->model->showInfoToast("Copy failed");
+                            refresh("Copy failed");
+                        }
+                    }
+                    break;
+                }
+            }
+            sb->view->refresh();
+        },
+        &storageBinding);
+    refreshStorageUi(&storageBinding, "Ready");
 
     applyLaunchActions(model, view, options);
     host.attach(model, view);
