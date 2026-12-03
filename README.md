@@ -58,6 +58,10 @@
 
 ![PC 上位机总线解码菜单](docs/images/ui-pc-bus.png)
 
+**串行总线解码结果**（内置 Demo signal：UART 帧解码叠加、`Bus Events` 事件表，最后一帧标出 `ERR` 错误）
+
+![PC 上位机总线解码结果](docs/images/ui-pc-bus-decode.png)
+
 ### 2. 嵌入式 Web 端（千兆网口直连，1:1 原生 MXO5 风格）
 > CPU1 内置单页前端，WebSocket 实时同步控制状态与 16-bit 波形，支持 PNG / CSV 导出，新增 `Files` 文件入口。截图由当前 `index.html` 配合模拟数据渲染（2026-12-03）。
 
