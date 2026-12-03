@@ -55,6 +55,7 @@ struct TransportStats {
     std::uint64_t commandErrors = 0;
     RemoteScopeState remoteState{};
     std::uint64_t remoteStateVersion = 0;
+    std::uint64_t connectionEpoch = 0;
 };
 
 class ITransport {

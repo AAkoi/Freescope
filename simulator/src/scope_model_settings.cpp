@@ -105,8 +105,13 @@ bool ScopeModel::setTimebaseSecondsPerDivision(double secondsPerDivision)
     }
     for(std::size_t index = 0; index < kSecondsPerDivision.size(); ++index) {
         if(kSecondsPerDivision[index] == secondsPerDivision) {
+            const double oldScale = this->secondsPerDivision();
             settings_.timebaseIndex = static_cast<int>(index);
-            settings_.horizontalPosition = 0.0;
+            if(oldScale != secondsPerDivision) {
+                const double referenceDiv = (settings_.horizontalReference - 1) * (kHorizontalDivisions / 2);
+                const double referenceTime = (referenceDiv + horizontalPositionDivisions()) * oldScale;
+                settings_.horizontalPosition = std::clamp(referenceTime / secondsPerDivision - referenceDiv, -5.0, 5.0);
+            }
             settings_.zoom.secondsPerDivision = settings_.zoom.widthFraction * secondsPerDivision;
             settings_.zoomTimebaseIndex = nearestTimebaseIndex(settings_.zoom.secondsPerDivision);
             markRevisionChanged();
@@ -564,8 +569,14 @@ void ScopeModel::configureMath(bool enabled, MathOperation operation, std::size_
             if(settings_.cursorTrackChannel == kChannelCount) {
                 settings_.cursorTrackChannel = 0;
             }
+            if(refSource_ == kChannelCount) {
+                refSource_ = 0;
+            }
         }
         reflowDiagrams(kChannelCount);
+    }
+    if((!enabled || operation == MathOperation::Fft) && refSource_ >= kChannelCount) {
+        refSource_ = 0U;
     }
     commit(std::move(previous));
 }
@@ -600,10 +611,29 @@ void ScopeModel::stepSpectrumSpan(int steps)
 
 void ScopeModel::autoset()
 {
-    const auto selectedMetrics = measurements(selectedChannel_);
+    if(preAutoSetHook_ != nullptr) {
+        preAutoSetHook_(preAutoSetCtx_);
+    }
+    std::size_t targetCh = selectedChannel_;
+    if(targetCh >= kChannelCount || !settings_.channels[targetCh].enabled) {
+        targetCh = kChannelCount;
+        for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+            if(settings_.channels[ch].enabled) {
+                targetCh = ch;
+                break;
+            }
+        }
+        if(targetCh >= kChannelCount) {
+            settings_.channels[0].enabled = true;
+            reflowDiagrams(0);
+            targetCh = 0;
+        }
+        selectedChannel_ = targetCh;
+    }
+    const auto selectedMetrics = measurements(targetCh);
     const double activeFreq = externalCaptureActive_ && selectedMetrics.frequencyHz > 0.0
                                   ? selectedMetrics.frequencyHz
-                                  : channels()[selectedChannel_].frequencyHz;
+                                  : channels()[targetCh].frequencyHz;
     const double period = 1.0 / std::max(activeFreq, 1.0);
     const double desiredTimebase = period * 0.2;
     int timebase = 0;
@@ -617,6 +647,8 @@ void ScopeModel::autoset()
     }
     settings_.timebaseIndex = timebase;
     settings_.horizontalPosition = 0.0;
+    settings_.triggerDelay = 0.0;
+    busPanSeconds_ = 0.0;
     for(auto& channel : settings_.channels) {
         if(!channel.enabled) {
             continue;
@@ -640,19 +672,55 @@ void ScopeModel::autoset()
         channel.scaleIndex = scale;
         channel.voltsPerDivision = kVoltsPerDivision[static_cast<std::size_t>(scale)];
         channel.offsetDivisions = 0.0;
-        channel.offsetVolts = -metrics.meanVolts / probe;
+        /* measurements().meanVolts already includes invert sign and probe; undo sign to get raw offsetVolts,
+           and snap near-zero AC mean (< 2% Vpp) to exact 0.0 V so repeated AutoSet is strictly idempotent. */
+        const double rawMean = metrics.meanVolts * (channel.invert ? -1.0 : 1.0);
+        const double deadband = 0.02 * std::max(vpp * probe, 1e-3);
+        channel.offsetVolts = (std::abs(rawMean) < deadband) ? 0.0 : (-rawMean / probe);
     }
-    settings_.triggerSource = selectedChannel_;
+    settings_.triggerSource = targetCh;
     settings_.triggerRising = true;
     settings_.triggerSlope = TriggerSlope::Rising;
     settings_.triggerType = TriggerType::Edge;
-    settings_.triggerLevel = measurements(selectedChannel_).meanVolts;
+    const double selDeadband = 0.02 * std::max(selectedMetrics.peakToPeakVolts, 1e-3);
+    settings_.triggerLevel = (std::abs(selectedMetrics.meanVolts) < selDeadband) ? 0.0 : selectedMetrics.meanVolts;
     setCaptureMode(CaptureMode::Auto);
     settings_.zoom.widthFraction = 0.2;
     settings_.zoom.centerFraction = 0.5;
     settings_.zoom.secondsPerDivision = 0.2 * secondsPerDivision();
     settings_.zoomTimebaseIndex = nearestTimebaseIndex(settings_.zoom.secondsPerDivision);
+    ++autoSetGeneration_;
     addNotification(NotificationSeverity::Info, "Autoset complete", true);
+}
+
+void ScopeModel::setChannelOffsetVolts(std::size_t ch, double volts)
+{
+    if(ch >= kChannelCount || !std::isfinite(volts)) {
+        return;
+    }
+    auto previous = settings_;
+    settings_.channels[ch].offsetVolts = std::clamp(volts, -50.0, 50.0);
+    commit(std::move(previous));
+}
+
+bool ScopeModel::isChinese() const
+{
+    const auto lang = settings_.language.view();
+    return lang == "Chinese" || lang == "zh" || lang == "ZH" || lang == u8"\u4E2D\u6587";
+}
+
+void ScopeModel::setLanguage(std::string_view language)
+{
+    const std::string_view normalized =
+        (language == "Chinese" || language == "zh" || language == "ZH" || language == u8"\u4E2D\u6587")
+            ? std::string_view("Chinese")
+            : std::string_view("English");
+    if(settings_.language.view() == normalized) {
+        return;
+    }
+    auto previous = settings_;
+    settings_.language = normalized;
+    commit(std::move(previous));
 }
 
 bool ScopeModel::hasAnalysis(AnalysisKind kind) const
@@ -698,6 +766,15 @@ void ScopeModel::deleteAnalysis()
     else if(object.kind == AnalysisKind::Math) {
         settings_.analysis.pop_back();
         settings_.mathEnabled = false;
+        if(settings_.measurementSource == kChannelCount) {
+            settings_.measurementSource = 0;
+        }
+        if(settings_.cursorTrackChannel == kChannelCount) {
+            settings_.cursorTrackChannel = 0;
+        }
+        if(refSource_ >= kChannelCount) {
+            refSource_ = 0U;
+        }
         reflowDiagrams(kChannelCount);
     }
     else if(object.kind == AnalysisKind::ConfiguredMeasurement) {

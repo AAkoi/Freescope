@@ -2,6 +2,7 @@
 
 #include "scope_format.hpp"
 #include "ui_draw.hpp"
+#include "ui_i18n.hpp"
 
 #include <algorithm>
 
@@ -11,6 +12,7 @@ using namespace ui;
 void ScopeView::drawBusTable(lv_layer_t* layer)
 {
     if(!model_.busConfig().enabled) return;
+    const bool zh = model_.isChinese();
     const auto area = busTableArea();
     const int top = area.y1;
     const int right = model_.menuOpen() ? kDialogArea.x1 - 1 : area.x2;
@@ -19,7 +21,7 @@ void ScopeView::drawBusTable(lv_layer_t* layer)
     const auto pages = model_.busEventPageCount();
     fillRect(layer, area.x1, top, area.x2, area.y2, resultBlack());
     fillRect(layer, area.x1, top, area.x2, titleBottom, duskSlate());
-    drawText(layer, "Bus Events", 16, top + 12, 170, font(FontSize::Small), textPrimary());
+    drawText(layer, i18n::tr("Bus Events", zh), 16, top + 12, 170, font(FontSize::Small), textPrimary());
     const int prevX = right - 144;
     const int nextX = right - 44;
     const auto button = [&](int x, std::string_view text, bool enabled, int kind) {
@@ -36,7 +38,7 @@ void ScopeView::drawBusTable(lv_layer_t* layer)
     drawText(layer, label, prevX + 44, top + 12, 56, font(FontSize::Small),
              textSecondary(), LV_TEXT_ALIGN_CENTER);
     if(model_.busEventCount() == 0u || model_.busSearchActive()) {
-        drawText(layer, model_.busSearchActive() ? "Searching" : "No events", 16,
+        drawText(layer, i18n::tr(model_.busSearchActive() ? "Searching" : "No events", zh), 16,
                  titleBottom + 18, right - 32, font(FontSize::Tiny), textSecondary());
         return;
     }

@@ -144,4 +144,7 @@ add_custom_command(TARGET freescope_simulator POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/OFL.txt"
             "$<TARGET_FILE_DIR:freescope_simulator>/Barlow-OFL.txt"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/OFL-NotoSansSC.txt"
+            "$<TARGET_FILE_DIR:freescope_simulator>/NotoSansSC-OFL.txt"
 )

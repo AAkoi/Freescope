@@ -129,35 +129,24 @@ void ScopeModel::buildCachedStatusHeader() const
     state.timePerDiv = format::time(secondsPerDivision());
     state.timePerDiv.append("/");
     state.horizontalPos = format::time(screenTime(0.5));
-    if(settings_.memoryDepth == MemoryDepth::Auto) {
-        state.sampleRate = format::sampleRate(kSimulationSamplesPerDivision / secondsPerDivision());
-        state.recordLength = format::recordLength(kSimulationRecordLength);
-    }
-    else {
-        const double pts = static_cast<double>(targetRecordLength());
-        const double simRate = std::min(12.5e9, pts / (10.0 * secondsPerDivision()));
-        state.sampleRate = format::sampleRate(simRate);
-        const double dispPts = (targetRecordLength() == 4096U) ? 4000.0 :
-                               (targetRecordLength() == 65536U ? 64000.0 :
-                               (targetRecordLength() == 1048576U ? 1000000.0 : pts));
-        state.recordLength = format::recordLength(dispPts);
-    }
+    const double screenSpan = std::max(1e-12, static_cast<double>(kHorizontalDivisions) * secondsPerDivision());
+    const double fs = effectiveSampleRateHz();
+    state.sampleRate = format::sampleRate(fs);
     if(externalCaptureActive_ && externalCapture_.channelCount != 0U) {
         const auto& capture = externalCapture_.channels[0];
-        const double aggregateRate = capture.sampleRateHz *
-                                     static_cast<double>(externalCapture_.channelCount);
-        if(externalCapture_.channelCount > 1U && capture.sampleRateHz >= 10.0e6) {
-            state.sampleRate.format("%.2f GS/s / %.0f MS/s",
-                aggregateRate / 1.0e9, capture.sampleRateHz / 1.0e6);
-        }
-        else {
-            state.sampleRate = format::sampleRate(capture.sampleRateHz);
-        }
         const double nominalPts = (capture.sampleCount == 4096U) ? 4000.0 :
                                   (capture.sampleCount == 65536U ? 64000.0 :
                                   (capture.sampleCount == 1048576U ? 1000000.0 :
                                   static_cast<double>(capture.sampleCount)));
         state.recordLength = format::recordLength(nominalPts);
+    }
+    else {
+        const std::size_t targetPts = targetRecordLength();
+        const double nominalCap = (targetPts == 4096U) ? 4000.0 :
+                                  (targetPts == 65536U ? 64000.0 :
+                                  (targetPts == 1048576U ? 1000000.0 : static_cast<double>(targetPts)));
+        const double actualPts = std::min(nominalCap, std::max(10.0, std::round(fs * screenSpan)));
+        state.recordLength = format::recordLength(actualPts);
     }
     switch(acquisitionMode()) {
         case AcquisitionMode::Sample: state.acquisitionMode = "Sample"; break;
@@ -252,7 +241,12 @@ void ScopeModel::refreshCachedState() const
     }
     activatorsCache_.clear();
     activatorsCache_.push_back({"Math", true, mathEnabled()});
-    activatorsCache_.push_back({"Ref", true, refEnabled()});
+    Text16 refLabel("Ref");
+    if(refValid_) {
+        if(refChannel_ >= kChannelCount) refLabel = "Ref M1";
+        else refLabel.format("Ref C%u", static_cast<unsigned>(refChannel_ + 1U));
+    }
+    activatorsCache_.push_back({refLabel, !refValid_, refEnabled()});
     activatorsCache_.push_back({"Spec", true, spectrumEnabled()});
     dialogCache_ = buildDialog(nullptr);
     navItemsCache_.clear();
@@ -261,7 +255,7 @@ void ScopeModel::refreshCachedState() const
         item.label = entry.second;
         item.page = static_cast<int>(entry.first);
         item.selected = page_ == entry.first;
-        item.enabled = entry.first != MenuPage::Math || mathEnabled();
+        item.enabled = true;
         navItemsCache_.push_back(item);
     }
     buildCachedResultTable();
@@ -633,7 +627,7 @@ void ScopeModel::tickToast(double deltaSeconds)
 
 void ScopeModel::selectPage(MenuPage page)
 {
-    if(pageName(page).empty() || (page == MenuPage::Math && !mathEnabled())) {
+    if(pageName(page).empty()) {
         return;
     }
     if(page_ != page) {
@@ -754,6 +748,7 @@ void ScopeModel::useToolbar(ToolbarCommand command)
         case ToolbarCommand::Preset:
             settings_ = Settings{};
             selectedChannel_ = 0;
+            refSource_ = 0;
             page_ = MenuPage::Vertical;
             section_ = 0;
             activeTile_ = 0;

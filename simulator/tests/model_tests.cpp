@@ -410,13 +410,14 @@ void testAxisAndOtherPages()
     }
     const auto header = model.statusHeader();
     assert(header.timePerDiv == "20 ns/" && header.horizontalPos == "40 ns");
-    assert(header.recordLength == "2.5 kpts" && header.sampleRate == "12.5 GSa/s");
+    /* 3 active analog channels on HMCAD1511: capped at 250 MSa/s (never 12.5 GSa/s!). */
+    assert(header.sampleRate == "250 MSa/s" && header.recordLength == "50 pts");
     assert(header.date.size() == 10 && header.time.size() == 8);
     const auto nav = model.navItems();
-    assert(nav.size() == 11 && !nav[7].enabled && nav[1].selected && nav[8].label == "Bus");
+    assert(nav.size() == 11 && nav[7].enabled && nav[1].selected && nav[8].label == "Bus");
 
     toolbar(model, ToolbarCommand::Settings);
-    assert(model.dialog().tiles.size() == 5);
+    assert(model.dialog().tiles.size() == 6);
     model.setDisplayIntensity(false, 90);
     model.setDisplayIntensity(false, 80);
     assert(tile(model, "Waveform intensity").value == "80%");
@@ -1949,6 +1950,108 @@ void testStorageFilesDialogAndActions()
     assert(log.del == 2 && log.lastArg.empty());
 }
 
+void testRound2SampleRateAutoRefAndI18n()
+{
+    /* 1. SIM-001: HMCAD1511 physical sample rate law across 1/2/3-4 active channels & all depths. */
+    ScopeModel m;
+    assert(near(m.maxAdcSampleRateHz(), 250.0e6)); // C1, C2, C3 enabled
+    for(const auto depth : {MemoryDepth::Auto, MemoryDepth::Pts4k, MemoryDepth::Pts64k,
+                            MemoryDepth::Pts1M, MemoryDepth::Pts10M}) {
+        m.setMemoryDepth(depth);
+        for(const double tb : {20e-9, 100e-9, 200e-9, 1e-6, 100e-6, 10e-3, 500e-3}) {
+            assert(m.setTimebaseSecondsPerDivision(tb));
+            const double fs = m.effectiveSampleRateHz();
+            assert(fs >= 100.0 && fs <= 250.0e6 + 1.0);
+        }
+    }
+    /* Turn off C3 -> 2 active channels -> max 500 MSa/s; turn off C2 -> 1 active channel -> max 1 GSa/s. */
+    m.setMemoryDepth(MemoryDepth::Auto);
+    assert(m.setTimebaseSecondsPerDivision(200e-9));
+    m.dispatch(UiAction::ToggleChannel, 2); // C1+C2
+    assert(near(m.maxAdcSampleRateHz(), 500.0e6));
+    assert(m.statusHeader().sampleRate == "500 MSa/s");
+    m.dispatch(UiAction::ToggleChannel, 1); // C1 only
+    assert(near(m.maxAdcSampleRateHz(), 1.0e9));
+    assert(m.statusHeader().sampleRate == "1 GSa/s");
+
+    /* 2. SIM-002: Repeated AutoSet MUST be strictly idempotent (10x presses -> identical state). */
+    ScopeModel autoM;
+    autoM.dispatch(UiAction::SelectChannel, 3); // C4 is disabled by default -> must fallback to C1!
+    autoM.dispatch(UiAction::AutoSetup);
+    assert(autoM.selectedChannelIndex() == 0 && autoM.triggerSource() == 0);
+    const double tb1 = autoM.secondsPerDivision();
+    const double fs1 = autoM.effectiveSampleRateHz();
+    const double trig1 = autoM.triggerLevelVolts();
+    const double off1 = autoM.channels()[0].offsetVolts;
+    for(int k = 0; k < 10; ++k) {
+        autoM.dispatch(UiAction::AutoSetup);
+        assert(near(autoM.secondsPerDivision(), tb1));
+        assert(near(autoM.effectiveSampleRateHz(), fs1));
+        assert(near(autoM.triggerLevelVolts(), trig1));
+        assert(near(autoM.channels()[0].offsetVolts, off1));
+    }
+
+    /* 3. SIM-003: Math page opens cleanly even when Math is OFF. */
+    ScopeModel mathM;
+    assert(!mathM.mathEnabled());
+    mathM.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::Math));
+    assert(mathM.menuOpen() && mathM.page() == MenuPage::Math);
+
+    /* 4. SIM-004: Multi-channel Ref source (C1..C4 & M1) via Save/Recall dialog & API. */
+    ScopeModel refM;
+    refM.configureMath(true, MathOperation::Add, 0, 1);
+    open(refM, MenuPage::SaveRecall);
+    const int srcIdx = tileIndex(refM, "Ref source");
+    const auto opts = refM.dropdownOptions(srcIdx);
+    assert(opts.count == 5 && opts.labels[1] == "C2" && opts.labels[4] == "M1");
+    assert(refM.selectDropdownOption(srcIdx, 2)); // C3
+    assert(refM.refSource() == 2);
+    assert(tileIndex(refM, "Capture Ref (C3)") >= 0);
+    refM.dispatch(UiAction::TileActivate, tileIndex(refM, "Capture Ref (C3)"));
+    assert(refM.refValid() && refM.refEnabled() && refM.refChannel() == 2);
+    assert(refM.activators()[1].label == "Ref C3");
+    /* Capture M1 as Ref too! */
+    refM.captureRefWaveform(kChannelCount);
+    assert(refM.refValid() && refM.refChannel() == kChannelCount && refM.activators()[1].label == "Ref M1");
+    /* Reject M1 Ref when Math is FFT or disabled (no flat FFT or silent C4 clamp). */
+    refM.clearRefWaveform();
+    refM.setRefSource(kChannelCount);
+    assert(refM.refSource() == kChannelCount);
+    refM.configureMath(true, MathOperation::Fft, 0, 1);
+    assert(refM.refSource() == 0);
+    assert(refM.dropdownOptions(tileIndex(refM, "Ref source")).count == 4);
+    assert(tileIndex(refM, "Capture Ref (C1)") >= 0);
+    refM.captureRefWaveform(kChannelCount);
+    assert(!refM.refValid());
+    refM.configureMath(false, MathOperation::Add, 0, 1);
+    refM.captureRefWaveform(kChannelCount);
+    assert(!refM.refValid());
+    /* Deleting Math via Toolbar Delete or Preset also resets refSource_ off M1. */
+    refM.configureMath(true, MathOperation::Add, 0, 1);
+    refM.setRefSource(kChannelCount);
+    assert(refM.refSource() == kChannelCount);
+    refM.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::Delete));
+    assert(!refM.mathEnabled() && refM.refSource() == 0);
+    refM.configureMath(true, MathOperation::Add, 0, 1);
+    refM.setRefSource(kChannelCount);
+    refM.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::Preset));
+    assert(!refM.mathEnabled() && refM.refSource() == 0);
+
+    /* 5. SIM-008: Language switching (English <-> Chinese) & persistence. */
+    ScopeModel langM;
+    assert(!langM.isChinese());
+    open(langM, MenuPage::Settings);
+    const int langIdx = tileIndex(langM, "Language");
+    assert(langM.selectDropdownOption(langIdx, 1));
+    assert(langM.isChinese());
+    std::array<std::uint8_t, 8192> buf{};
+    const std::size_t n = langM.saveSettings(buf.data(), buf.size());
+    assert(n > 0);
+    ScopeModel langRestored;
+    assert(langRestored.loadSettings(buf.data(), n));
+    assert(langRestored.isChinese());
+}
+
 } // namespace
 
 int main()
@@ -1974,5 +2077,6 @@ int main()
     testUiAuditRegressions();
     testSprint2SpectrumAndMath();
     testSprint3TriggersRollXyRefAndSinc();
+    testRound2SampleRateAutoRefAndI18n();
     std::cout << "All ScopeModel tests passed.\n";
 }

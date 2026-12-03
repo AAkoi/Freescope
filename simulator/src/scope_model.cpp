@@ -196,6 +196,22 @@ bool ScopeModel::sampleRefScreenRange(double screenFrac0, double screenFrac1,
         }
     }
 
+    if(refChannel_ >= kChannelCount) {
+        const bool useLiveMath = mathEnabled() && mathOperation() != MathOperation::Fft;
+        const double d0 = useLiveMath
+                              ? displayDivisions(kChannelCount, loV)
+                              : (loV / std::max(static_cast<double>(refVoltsPerDiv_), 1e-12));
+        const double d1 = useLiveMath
+                              ? displayDivisions(kChannelCount, hiV)
+                              : (hiV / std::max(static_cast<double>(refVoltsPerDiv_), 1e-12));
+        if(!std::isfinite(d0) || !std::isfinite(d1)) {
+            return false;
+        }
+        outLoDiv = std::clamp(std::min(d0, d1), -1000.0, 1000.0);
+        outHiDiv = std::clamp(std::max(d0, d1), -1000.0, 1000.0);
+        return true;
+    }
+
     constexpr std::array<double, 4> kProbeScales{1.0, 10.0, 100.0, 1000.0};
     const std::size_t ch = std::min<std::size_t>(refChannel_, kChannelCount - 1U);
     const auto& channel = channels()[ch];
@@ -210,6 +226,33 @@ bool ScopeModel::sampleRefScreenRange(double screenFrac0, double screenFrac1,
     outLoDiv = std::clamp(std::min(d0, d1), -1000.0, 1000.0);
     outHiDiv = std::clamp(std::max(d0, d1), -1000.0, 1000.0);
     return true;
+}
+
+double ScopeModel::maxAdcSampleRateHz() const
+{
+    std::size_t activeAnalog = 0U;
+    for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+        if(settings_.channels[ch].enabled) ++activeAnalog;
+    }
+    if(activeAnalog <= 1U) return 1.0e9;
+    if(activeAnalog == 2U) return 500.0e6;
+    return 250.0e6;
+}
+
+double ScopeModel::effectiveSampleRateHz() const
+{
+    if(externalCaptureActive_ && externalCapture_.channelCount != 0U) {
+        if(externalCapture_.adcSampleRateHz > 0.0 && std::isfinite(externalCapture_.adcSampleRateHz)) {
+            return externalCapture_.adcSampleRateHz;
+        }
+        return externalCapture_.channels[0].sampleRateHz;
+    }
+    const double screenSpan = std::max(1e-12, static_cast<double>(kHorizontalDivisions) * secondsPerDivision());
+    const std::size_t targetPts = targetRecordLength();
+    const double nominalPts = (targetPts == 4096U) ? 4000.0 :
+                              (targetPts == 65536U ? 64000.0 :
+                              (targetPts == 1048576U ? 1000000.0 : static_cast<double>(targetPts)));
+    return snapHardwareSampleRateHz(nominalPts / screenSpan, maxAdcSampleRateHz());
 }
 
 double ScopeModel::sampleRefDivisions(double fraction) const
@@ -358,34 +401,150 @@ bool ScopeModel::fftMagnitudes(double* bins, std::size_t capacity, SpectrumAxis&
     return calculateFft(*this, bins, capacity, axis);
 }
 
+void ScopeModel::setRefSource(std::size_t source)
+{
+    const bool allowMath = mathEnabled() && mathOperation() != MathOperation::Fft;
+    if(source >= kChannelCount && !allowMath) {
+        return;
+    }
+    const std::size_t maxSource = allowMath ? kChannelCount : (kChannelCount - 1U);
+    const std::uint8_t next = static_cast<std::uint8_t>(std::min(source, maxSource));
+    if(refSource_ == next) {
+        return;
+    }
+    refSource_ = next;
+    markRevisionChanged();
+}
+
 void ScopeModel::captureRefWaveform()
 {
-    const std::size_t ch = std::min<std::size_t>(selectedChannel_, kChannelCount - 1U);
+    captureRefWaveform(refSource_);
+}
+
+bool ScopeModel::exportRefWaveform(RefWaveformExport& out) const
+{
+    out = RefWaveformExport{};
+    if(!refValid_) {
+        return false;
+    }
+    out.valid = true;
+    out.channel = refChannel_;
+    out.peakMode = refPeakMode_;
+    out.capturedInverted = refCapturedInverted_;
+    out.voltageScale = refVoltageScale_;
+    out.startTime = refStartTime_;
+    out.spanSeconds = refSpanSeconds_;
+    out.voltsPerDiv = refVoltsPerDiv_;
+    out.secPerDiv = refSecPerDiv_;
+    constexpr std::size_t kOut = RefWaveformExport::kExportSamples;
+    if(refPeakMode_) {
+        constexpr std::size_t kOutPairs = kOut / 2U;
+        constexpr std::size_t kSrcPairs = kRefSampleCount / 2U;
+        for(std::size_t p = 0; p < kOutPairs; ++p) {
+            const std::size_t s0 = (p * kSrcPairs) / kOutPairs;
+            const std::size_t s1 = std::max(s0 + 1U, ((p + 1U) * kSrcPairs) / kOutPairs);
+            std::int16_t lo = refSamples_[s0 * 2U];
+            std::int16_t hi = refSamples_[s0 * 2U + 1U];
+            for(std::size_t s = s0 + 1U; s < s1 && s < kSrcPairs; ++s) {
+                lo = std::min(lo, refSamples_[s * 2U]);
+                hi = std::max(hi, refSamples_[s * 2U + 1U]);
+            }
+            out.samples[p * 2U] = lo;
+            out.samples[p * 2U + 1U] = hi;
+        }
+    }
+    else {
+        for(std::size_t i = 0; i < kOut; ++i) {
+            const std::size_t srcIdx = (i * (kRefSampleCount - 1U)) / (kOut - 1U);
+            out.samples[i] = refSamples_[srcIdx];
+        }
+    }
+    return true;
+}
+
+bool ScopeModel::importRefWaveform(const RefWaveformExport& in)
+{
+    if(!in.valid || in.channel >= kTraceCount ||
+       !std::isfinite(in.voltageScale) || in.voltageScale <= 0.0 ||
+       !std::isfinite(in.startTime) || !std::isfinite(in.spanSeconds) || in.spanSeconds <= 0.0 ||
+       !std::isfinite(in.voltsPerDiv) || in.voltsPerDiv <= 0.0f ||
+       !std::isfinite(in.secPerDiv) || in.secPerDiv <= 0.0f) {
+        return false;
+    }
+    constexpr std::size_t kIn = RefWaveformExport::kExportSamples;
+    if(in.peakMode) {
+        constexpr std::size_t kInPairs = kIn / 2U;
+        constexpr std::size_t kDstPairs = kRefSampleCount / 2U;
+        for(std::size_t p = 0; p < kDstPairs; ++p) {
+            const std::size_t src = std::min<std::size_t>((p * kInPairs) / kDstPairs, kInPairs - 1U);
+            refSamples_[p * 2U] = in.samples[src * 2U];
+            refSamples_[p * 2U + 1U] = in.samples[src * 2U + 1U];
+        }
+    }
+    else {
+        for(std::size_t i = 0; i < kRefSampleCount; ++i) {
+            const double pos = (static_cast<double>(i) / static_cast<double>(kRefSampleCount - 1U)) *
+                               static_cast<double>(kIn - 1U);
+            const std::size_t i0 = static_cast<std::size_t>(pos);
+            const std::size_t i1 = std::min<std::size_t>(i0 + 1U, kIn - 1U);
+            const double frac = pos - static_cast<double>(i0);
+            const double v = static_cast<double>(in.samples[i0]) +
+                             (static_cast<double>(in.samples[i1]) - static_cast<double>(in.samples[i0])) * frac;
+            refSamples_[i] = static_cast<std::int16_t>(std::clamp(std::lround(v), -32767L, 32767L));
+        }
+    }
+    refChannel_ = in.channel;
+    refPeakMode_ = in.peakMode;
+    refCapturedInverted_ = in.capturedInverted;
+    refVoltageScale_ = in.voltageScale;
+    refStartTime_ = in.startTime;
+    refSpanSeconds_ = in.spanSeconds;
+    refVoltsPerDiv_ = in.voltsPerDiv;
+    refSecPerDiv_ = in.secPerDiv;
+    refValid_ = true;
+    ++refGeneration_;
+    markRevisionChanged();
+    return true;
+}
+
+void ScopeModel::captureRefWaveform(std::size_t source)
+{
+    const bool allowMath = mathEnabled() && mathOperation() != MathOperation::Fft;
+    if(source >= kTraceCount || (source == kChannelCount && !allowMath)) {
+        return;
+    }
+    const std::size_t ch = source;
+    refSource_ = static_cast<std::uint8_t>(ch);
+    const bool isMath = (ch == kChannelCount);
     const double t0 = screenTime(0.0);
     const double span = screenTime(1.0) - t0;
     if(!(span > 0.0) || !std::isfinite(t0) || !std::isfinite(span)) {
         return;
     }
-    const auto& channel = channels()[ch];
+    const auto& channel = channels()[isMath ? mathSourceA() : ch];
     constexpr std::array<double, 4> kProbeScales{1.0, 10.0, 100.0, 1000.0};
-    const double probe = kProbeScales[static_cast<std::size_t>(std::clamp(channel.probeRatioIndex, 0, 3))];
+    const double probe = isMath ? 1.0 : kProbeScales[static_cast<std::size_t>(std::clamp(channel.probeRatioIndex, 0, 3))];
 
     double freqHz = 0.0;
-    if(externalCaptureActive_ && ch < externalCapture_.channelCount) {
+    if(isMath) {
+        freqHz = measurements(kChannelCount).frequencyHz;
+    } else if(externalCaptureActive_ && ch < externalCapture_.channelCount) {
         freqHz = rawMeasurements(ch).frequencyHz;
     } else {
         freqHz = channel.frequencyHz;
     }
     const double cyclesInSpan = (freqHz > 0.0 && std::isfinite(freqHz)) ? (span * freqHz) : 0.0;
-    const bool extValid = externalCaptureActive_ && ch < externalCapture_.channelCount &&
+    const bool extValid = !isMath && externalCaptureActive_ && ch < externalCapture_.channelCount &&
                           externalCapture_.channels[ch].samples != nullptr &&
                           externalCapture_.channels[ch].sampleCount >= 2U &&
                           externalCapture_.channels[ch].sampleRateHz > 0.0;
     const double rawSamplesInSpan = extValid ? (span * externalCapture_.channels[ch].sampleRateHz) : 0.0;
-    const bool usePeakMode = extValid
-        ? (rawSamplesInSpan > static_cast<double>(kRefSampleCount) &&
-           (cyclesInSpan > 32.0 || cyclesInSpan <= 0.0 || rawSamplesInSpan >= 8192.0))
-        : (cyclesInSpan > 32.0);
+    const bool usePeakMode = isMath
+        ? false
+        : (extValid
+            ? (rawSamplesInSpan > static_cast<double>(kRefSampleCount) &&
+               (cyclesInSpan > 32.0 || cyclesInSpan <= 0.0 || rawSamplesInSpan >= 8192.0))
+            : (cyclesInSpan > 32.0));
 
     std::array<double, kRefSampleCount> rawVolts{};
     if(usePeakMode) {
@@ -393,7 +552,9 @@ void ScopeModel::captureRefWaveform()
         if(extValid && channel.coupling != Coupling::GND) {
             const auto& cap = externalCapture_.channels[ch];
             const double q8ToVolts = cap.voltsPerCode / 256.0;
-            const double acShift = (channel.coupling == Coupling::AC) ? externalCaptureMeanVolts_[ch] : 0.0;
+            const double acShift = (channel.coupling == Coupling::AC && !externalCapture_.preProcessedAc)
+                                       ? externalCaptureMeanVolts_[ch]
+                                       : 0.0;
             const bool rollCyclic = (secondsPerDivision() >= 100e-3 || externalCapture_.rollSampleOffset != 0U);
             const std::size_t rollOff = externalCapture_.rollSampleOffset % cap.sampleCount;
             const double countD = static_cast<double>(cap.sampleCount);
@@ -536,8 +697,8 @@ void ScopeModel::captureRefWaveform()
     refSpanSeconds_ = span;
     refVoltageScale_ = scaleV;
     refPeakMode_ = usePeakMode;
-    refCapturedInverted_ = channel.invert;
-    refVoltsPerDiv_ = static_cast<float>(channel.voltsPerDivision * probe);
+    refCapturedInverted_ = isMath ? false : channel.invert;
+    refVoltsPerDiv_ = static_cast<float>(isMath ? std::max(scaleV / 4.0, 1e-3) : (channel.voltsPerDivision * probe));
     refSecPerDiv_ = static_cast<float>(secondsPerDivision());
     refChannel_ = static_cast<std::uint8_t>(ch);
     refValid_ = true;
@@ -545,13 +706,16 @@ void ScopeModel::captureRefWaveform()
     auto previous = settings_;
     settings_.refEnabled = true;
     commit(std::move(previous));
-    addNotification(NotificationSeverity::Info, "Reference waveform captured", true);
+    FixedString<63> msg;
+    if(isMath) msg = "Reference M1 captured";
+    else msg.format("Reference C%u captured", static_cast<unsigned>(ch + 1U));
+    addNotification(NotificationSeverity::Info, msg.view(), true);
 }
 
 void ScopeModel::toggleRefWaveform()
 {
     if(!refValid_) {
-        captureRefWaveform();
+        captureRefWaveform(selectedChannel_);
         return;
     }
     auto previous = settings_;

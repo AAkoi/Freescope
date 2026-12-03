@@ -20,6 +20,7 @@ extern "C" {
 #define FREESCOPE_AMP_SPEC_BINS 512u
 #define FREESCOPE_AMP_SPEC_PEAKS 5u
 #define FREESCOPE_SPEC_MAGIC 0x46535350u
+#define FREESCOPE_AMP_REF_SAMPLES 128u
 #define FREESCOPE_AMP_STATE_JSON_BYTES 1024u
 #define FREESCOPE_AMP_UI_JSON_BYTES 12288u
 
@@ -100,6 +101,20 @@ typedef struct {
 } FreescopeAmpSpectrum;
 
 typedef struct {
+    uint8_t valid;
+    uint8_t channel;
+    uint8_t peak_mode;
+    uint8_t inverted;
+    uint32_t ref_generation;
+    double voltage_scale;
+    double start_time;
+    double span_seconds;
+    float volts_per_div;
+    float sec_per_div;
+    int16_t samples[FREESCOPE_AMP_REF_SAMPLES];
+} FreescopeAmpRefSnapshot;
+
+typedef struct {
     uint32_t magic;
     uint32_t version;
     volatile uint32_t cpu0_ready;
@@ -137,6 +152,9 @@ typedef struct {
     /* CPU0-unified FFT spectrum & metrics (seqlock: odd while writing, even when stable). */
     volatile uint32_t spec_gen;
     FreescopeAmpSpectrum spectrum;
+    /* Reference waveform snapshot (seqlock: odd while writing, even when stable). */
+    volatile uint32_t ref_seq;
+    FreescopeAmpRefSnapshot ref_snap;
 } FreescopeAmpIpc;
 
 typedef struct {
@@ -196,6 +214,8 @@ int freescope_amp_ui_publish(volatile FreescopeAmpIpc *ipc, const char *json, si
 size_t freescope_amp_ui_copy(const volatile FreescopeAmpIpc *ipc, char *out, size_t capacity, uint32_t *generation);
 int freescope_amp_spec_publish(volatile FreescopeAmpIpc *ipc, const FreescopeAmpSpectrum *spec);
 int freescope_amp_spec_copy(const volatile FreescopeAmpIpc *ipc, FreescopeAmpSpectrum *out, uint32_t *generation);
+int freescope_amp_ref_publish(volatile FreescopeAmpIpc *ipc, const FreescopeAmpRefSnapshot *ref);
+int freescope_amp_ref_copy(const volatile FreescopeAmpIpc *ipc, FreescopeAmpRefSnapshot *out, uint32_t *generation);
 
 #ifdef __cplusplus
 }

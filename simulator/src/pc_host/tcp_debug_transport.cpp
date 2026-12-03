@@ -391,10 +391,34 @@ bool TcpDebugTransport::exchangeLine(std::intptr_t sock, std::string_view cmd,
     return false;
 }
 
-void TcpDebugTransport::updateRemoteStateFromJson(std::string_view jsonText)
+bool TcpDebugTransport::updateRemoteStateFromJson(std::string_view jsonText, std::intptr_t ctrlSock)
 {
     RemoteScopeState parsed{};
-    if(!parseStateJson(jsonText, parsed)) return;
+    if(!parseStateJson(jsonText, parsed)) return true;
+
+    if(parsed.refValid) {
+        if(cachedRefData_.valid && cachedRefGen_ == parsed.refGen &&
+           cachedRefData_.refGeneration == parsed.refGen) {
+            parsed.refData = cachedRefData_;
+        }
+        else if(ctrlSock != -1) {
+            std::string refResp;
+            if(!exchangeLine(ctrlSock, "REF?", refResp, 1000)) {
+                /* Tear down and reconnect on REF? I/O timeout so a late reply cannot desync subsequent lines. */
+                return false;
+            }
+            RemoteRefData fetched{};
+            if(parseRefLine(refResp, fetched) && fetched.refGeneration == parsed.refGen) {
+                cachedRefData_ = fetched;
+                cachedRefGen_ = parsed.refGen;
+                parsed.refData = fetched;
+            }
+        }
+    }
+    else {
+        cachedRefData_ = RemoteRefData{};
+        cachedRefGen_ = 0;
+    }
 
     {
         std::lock_guard<std::mutex> lock(scaleMutex_);
@@ -413,6 +437,7 @@ void TcpDebugTransport::updateRemoteStateFromJson(std::string_view jsonText)
     std::lock_guard<std::mutex> lock(statsMutex_);
     stats_.remoteState = parsed;
     ++stats_.remoteStateVersion;
+    return true;
 }
 
 void TcpDebugTransport::controlLoop()
@@ -447,16 +472,24 @@ void TcpDebugTransport::controlLoop()
             closeControlAndData();
             continue;
         }
+        const std::uint64_t epoch = connectionEpoch_.fetch_add(1, std::memory_order_acq_rel) + 1;
         {
             std::lock_guard<std::mutex> lock(statsMutex_);
             stats_.deviceIdn = idn;
             stats_.lastError.clear();
+            stats_.remoteState = RemoteScopeState{};
+            stats_.connectionEpoch = epoch;
         }
+        cachedRefData_ = RemoteRefData{};
+        cachedRefGen_ = 0;
 
         /* Query Zynq N2 STATE? (falls back gracefully if board is N1). */
         std::string stateResp;
         if(exchangeLine(ctrlSock, "STATE?", stateResp, 1000) && !stateResp.empty() && stateResp[0] == '{') {
-            updateRemoteStateFromJson(stateResp);
+            if(!updateRemoteStateFromJson(stateResp, ctrlSock)) {
+                closeControlAndData();
+                continue;
+            }
         }
 
         /* Configure streaming parameters and activate TCP waveform stream. */
@@ -517,7 +550,9 @@ void TcpDebugTransport::controlLoop()
                 else {
                     lastActivity = std::chrono::steady_clock::now();
                     if(syncReq->command == "STATE?" && !resp.empty() && resp[0] == '{') {
-                        updateRemoteStateFromJson(resp);
+                        if(!updateRemoteStateFromJson(resp, ctrlSock)) {
+                            linkAlive = false;
+                        }
                     }
                 }
                 continue;
@@ -551,7 +586,9 @@ void TcpDebugTransport::controlLoop()
                 if(exchangeLine(ctrlSock, "STATE?", resp, 1000)) {
                     lastActivity = now;
                     if(!resp.empty() && resp[0] == '{') {
-                        updateRemoteStateFromJson(resp);
+                        if(!updateRemoteStateFromJson(resp, ctrlSock)) {
+                            linkAlive = false;
+                        }
                     }
                 }
                 else {
@@ -617,9 +654,18 @@ void TcpDebugTransport::dataLoop()
             continue;
         }
 
+        const std::uint64_t dataEpoch = connectionEpoch_.load(std::memory_order_acquire);
         std::intptr_t dataSock = -1;
         if(!connectDataSocket(dataSock)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            continue;
+        }
+        if(connectionEpoch_.load(std::memory_order_acquire) != dataEpoch) {
+            std::lock_guard<std::mutex> lock(sockMutex_);
+            if(dataSock_ == dataSock) {
+                closeNativeSocket(dataSock_);
+                dataSock_ = -1;
+            }
             continue;
         }
 
@@ -630,7 +676,8 @@ void TcpDebugTransport::dataLoop()
         std::uint64_t windowBytes = 0;
 
         while(!stopRequested_.load(std::memory_order_acquire) &&
-              streamReady_.load(std::memory_order_acquire)) {
+              streamReady_.load(std::memory_order_acquire) &&
+              connectionEpoch_.load(std::memory_order_acquire) == dataEpoch) {
             if(!syncMagic(dataSock, rawBuf.data())) break;
             if(!recvExact(dataSock, rawBuf.data() + 4, kWaveV1HeaderBytes - 4)) break;
 
@@ -684,6 +731,7 @@ void TcpDebugTransport::dataLoop()
                     return false;
                 }
                 slot.receiveTimestampNs = steadyNowNs();
+                slot.connectionEpoch = dataEpoch;
                 frameSeq = slot.header.seq;
                 return true;
             });

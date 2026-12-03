@@ -385,7 +385,11 @@ void ScopeView::drawOverlays(lv_layer_t* layer, const DiagramGeometry& g)
         }
         const auto tbTxt = format::time(model_.refSecondsPerDivision());
         char refTag[40];
-        std::snprintf(refTag, sizeof(refTag), "REF C%u %s/", static_cast<unsigned>(refCh + 1), tbTxt.c_str());
+        if(refCh >= kChannelCount) {
+            std::snprintf(refTag, sizeof(refTag), "REF M1 %s/", tbTxt.c_str());
+        } else {
+            std::snprintf(refTag, sizeof(refTag), "REF C%u %s/", static_cast<unsigned>(refCh + 1), tbTxt.c_str());
+        }
         drawText(layer, refTag, ra.x2 - 170, ra.y1 + 6, 158, font(FontSize::Tiny), refCol, LV_TEXT_ALIGN_RIGHT);
     }
 

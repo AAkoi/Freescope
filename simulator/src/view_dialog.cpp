@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "ui_draw.hpp"
+#include "ui_i18n.hpp"
 
 namespace freescope {
 using namespace ui;
@@ -53,11 +54,11 @@ int tileToken(int tile, int direction)
     return tile * 3 + direction + 1;
 }
 
-void drawToggle(lv_layer_t* layer, int right, int cy, bool on, bool enabled)
+void drawToggle(lv_layer_t* layer, int right, int cy, bool on, bool enabled, bool zh)
 {
     const int x1 = right - 62;
     fillRect(layer, x1, cy - 13, right, cy + 13, on && enabled ? accent() : slateSteel());
-    drawText(layer, on ? "On" : "Off", x1, cy - 11, 62, font(FontSize::Tiny),
+    drawText(layer, i18n::tr(on ? "On" : "Off", zh), x1, cy - 11, 62, font(FontSize::Tiny),
              enabled ? textPrimary() : textDisabled(), LV_TEXT_ALIGN_CENTER);
 }
 
@@ -72,6 +73,7 @@ void ScopeView::dialogInput(lv_event_t* event)
 void ScopeView::drawDialog(lv_layer_t* layer)
 {
     dialogHits_.clear();
+    const bool zh = model_.isChinese();
     constexpr auto o = kDialogArea;
     const auto& d = model_.dialog();
     const lv_color_t well = wellSlate();
@@ -79,7 +81,7 @@ void ScopeView::drawDialog(lv_layer_t* layer)
 
     /* header */
     fillRect(layer, o.x1, o.y1, o.x2, o.y1 + kDialogHeaderH - 1, duskSlate(), dialogOpacity_);
-    drawText(layer, d.title, o.x1 + 22, o.y1 + 12, 220, font(FontSize::Body), textPrimary());
+    drawText(layer, i18n::tr(d.title.view(), zh), o.x1 + 22, o.y1 + 12, 220, font(FontSize::Body), textPrimary());
     /* Header dialog opacity slider (UI-012: live 65%-100% transparency control + % readout). */
     const int opLeft = o.x1 + 250;
     const int opRight = o.x2 - 216;
@@ -133,7 +135,7 @@ void ScopeView::drawDialog(lv_layer_t* layer)
             fillRect(layer, o.x1, y, o.x1 + kSectionRailW - 1, y + kSectionH - 2, duskSlate(), dialogOpacity_);
             fillRect(layer, o.x1, y, o.x1 + 4, y + kSectionH - 2, accent());
         }
-        drawText(layer, d.sections[i], o.x1 + 20, y + 20, kSectionRailW - 24, font(FontSize::Small),
+        drawText(layer, i18n::tr(d.sections[i].view(), zh), o.x1 + 20, y + 20, kSectionRailW - 24, font(FontSize::Small),
                  on ? textPrimary() : textSecondary());
         dialogHits_.push_back({{o.x1, y, o.x1 + kSectionRailW - 1, y + kSectionH - 2}, HitSection,
                                static_cast<int>(i), 0});
@@ -172,7 +174,8 @@ void ScopeView::drawDialog(lv_layer_t* layer)
             fillRect(layer, x, y, x + 3, y + kTileH - 1, accent());
         }
         if(t.kind != TileKind::Action) {
-            drawText(layer, t.title, x + 12, y + 5, w - 24, font(FontSize::Tiny), textSecondary());
+            const auto tileTitle = i18n::trDynamic(t.title.view(), zh);
+            drawText(layer, tileTitle, x + 12, y + 5, w - 24, font(FontSize::Tiny), textSecondary());
         }
         const int cy = y + 55;
         if(t.enabled && t.kind != TileKind::Slot && t.kind != TileKind::MeasurementItem) {
@@ -180,7 +183,7 @@ void ScopeView::drawDialog(lv_layer_t* layer)
         }
         switch(t.kind) {
             case TileKind::Toggle:
-                drawToggle(layer, x + w - 14, cy, t.on, t.enabled);
+                drawToggle(layer, x + w - 14, cy, t.on, t.enabled, zh);
                 break;
             case TileKind::Value:
                 drawText(layer, t.value, x + 98, cy - 14, w - 110, font(FontSize::Body, true), ink,
@@ -212,7 +215,7 @@ void ScopeView::drawDialog(lv_layer_t* layer)
                 }
                 break;
             }
-            case TileKind::Dropdown:
+            case TileKind::Dropdown: {
                 fillRect(layer, x + w - 44, y + 30, x + w - 1, y + kTileH - 1,
                          isOpenDropdown ? accent() : slateSteel());
                 if(isOpenDropdown) {
@@ -222,19 +225,24 @@ void ScopeView::drawDialog(lv_layer_t* layer)
                     dropdownTileW = w;
                 }
                 drawIcon(layer, Icon::Chevron, x + w - 22, cy, ink, 0.8);
-                drawText(layer, t.value, x + 12, cy - 14, w - 66, font(FontSize::Body, true), ink,
+                const auto dropVal = i18n::trDynamic(t.value.view(), zh);
+                drawText(layer, dropVal, x + 12, cy - 14, w - 66, font(FontSize::Body, true), ink,
                          LV_TEXT_ALIGN_RIGHT);
                 break;
-            case TileKind::Text:
-                drawText(layer, t.value, x + 12, cy - 14, w - 24, font(FontSize::Body), ink);
+            }
+            case TileKind::Text: {
+                const auto txtVal = i18n::trDynamic(t.value.view(), zh);
+                drawText(layer, txtVal, x + 12, cy - 14, w - 24, font(FontSize::Body), ink);
                 break;
-            case TileKind::Action:
+            }
+            case TileKind::Action: {
                 fillRect(layer, x, y, x + w - 1, y + kTileH - 1,
                          !t.enabled ? deepSlate() : (pressed ? accent() : slateSteel()));
-                drawText(layer, t.value.empty() ? std::string_view(t.title) : std::string_view(t.value),
-                         x, y + kTileH / 2 - 14, w,
+                const auto actTxt = i18n::trDynamic(t.value.empty() ? std::string_view(t.title) : std::string_view(t.value), zh);
+                drawText(layer, actTxt, x, y + kTileH / 2 - 14, w,
                          font(FontSize::Body, true), ink, LV_TEXT_ALIGN_CENTER);
                 break;
+            }
             case TileKind::MeasurementItem: {
                 constexpr int delW = 46;
                 const int delX = x + w - delW;
@@ -251,15 +259,16 @@ void ScopeView::drawDialog(lv_layer_t* layer)
                 const int buttonY = y + 32;
                 const int saveX = x + w - 214;
                 const int recallX = x + w - 108;
-                drawText(layer, t.value, x + 12, y + 43, w - 238, font(FontSize::Small),
+                const auto slotVal = i18n::trDynamic(t.value.view(), zh);
+                drawText(layer, slotVal, x + 12, y + 43, w - 238, font(FontSize::Small),
                          t.on ? textPrimary() : textSecondary());
                 fillRect(layer, saveX, buttonY, saveX + 95, buttonY + 43,
                          pressedTile_ == tileToken(idx, -1) ? accent() : slateSteel());
                 fillRect(layer, recallX, buttonY, recallX + 95, buttonY + 43,
                          pressedTile_ == tileToken(idx, 1) ? accent() : (t.on ? slateSteel() : deepSlate()));
-                drawText(layer, "Save", saveX, buttonY + 12, 96, font(FontSize::Small),
+                drawText(layer, i18n::tr("Save", zh), saveX, buttonY + 12, 96, font(FontSize::Small),
                          textPrimary(), LV_TEXT_ALIGN_CENTER);
-                drawText(layer, "Recall", recallX, buttonY + 12, 96, font(FontSize::Small),
+                drawText(layer, i18n::tr("Recall", zh), recallX, buttonY + 12, 96, font(FontSize::Small),
                          t.on ? textPrimary() : textDisabled(), LV_TEXT_ALIGN_CENTER);
                 dialogHits_.push_back({{saveX, buttonY, saveX + 95, buttonY + 43}, HitSlotSave, idx, -1});
                 dialogHits_.push_back({{recallX, buttonY, recallX + 95, buttonY + 43}, HitSlotRecall, idx, 1});
@@ -295,7 +304,8 @@ void ScopeView::drawDialog(lv_layer_t* layer)
                 const bool selected = static_cast<int>(k) == opts.selected;
                 fillRect(layer, ix, iy, ix + iw - 1, iy + kOptH - 2,
                          selected ? accent() : inkSlate());
-                drawText(layer, opts.labels[k], ix + 14, iy + 9, iw - 28,
+                const auto optLbl = i18n::trDynamic(opts.labels[k], zh);
+                drawText(layer, optLbl, ix + 14, iy + 9, iw - 28,
                          font(FontSize::Small, selected), textPrimary());
                 dialogHits_.push_back({{ix, iy, ix + iw - 1, iy + kOptH - 2},
                                        HitDropdownOption, static_cast<int>(k), openDropdownTile_});

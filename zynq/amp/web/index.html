@@ -179,7 +179,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--b);outline-offs
     <div class="dropov" id="dov"><div class="box" id="dbox"></div></div>
   </div>
   <div class="toast" id="toast"></div>
-  <div class="infopop" id="ipop"><div class="ih"><span>Notifications</span><div><button onclick="cmd('UI:INFO CLEAR')">Clear all</button> <button onclick="toggleInfo(0)">×</button></div></div><div class="ib" id="ibody"></div></div>
+  <div class="infopop" id="ipop"><div class="ih"><span data-t>Notifications</span><div><button data-t onclick="cmd('UI:INFO CLEAR')">Clear all</button> <button onclick="toggleInfo(0)">×</button></div></div><div class="ib" id="ibody"></div></div>
   <div class="rtbl" id="busTable">
     <div class="rtabs"><button class="on" onclick="cmd('UI:PAGE 10')">Bus Events</button>
       <div class="rpager"><button id="busPrev" aria-label="Previous bus event page" onclick="cmd('BUS:PAGE PREV')">&lt;</button><span id="busPage">1/1</span><button id="busNext" aria-label="Next bus event page" onclick="cmd('BUS:PAGE NEXT')">&gt;</button></div>
@@ -188,8 +188,8 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--b);outline-offs
   </div>
   <div class="rtbl" id="rtbl">
     <div class="rtabs">
-      <button id="rtM" class="on" onclick="rtTab=0;rRes()">Measure</button>
-      <button id="rtS" onclick="rtTab=1;rRes()">Statistics</button>
+      <button id="rtM" data-t class="on" onclick="rtTab=0;rRes()">Measure</button>
+      <button id="rtS" data-t onclick="rtTab=1;rRes()">Statistics</button>
       <div class="rpager" id="rtP" style="display:none"><button onclick="spg=Math.max(0,spg-1);rRes()">&lt;</button><span id="rtL">1/1</span><button onclick="spg++;rRes()">&gt;</button></div>
     </div>
     <div class="rbody" id="rbody"></div>
@@ -205,7 +205,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--b);outline-offs
     <aside class="nav">
       <input id="nsrc" placeholder="Search page..." autocomplete="off">
       <div id="nlst" style="display:flex;flex-direction:column;gap:2px;overflow:auto"></div>
-      <div class="nfoot"><button onclick="openActiveKP()"><span>⌨</span><span>Keypad</span></button><button id="stby" onclick="cmd('UI:STANDBY')"><span>⏻</span><span>Standby</span></button></div>
+      <div class="nfoot"><button onclick="openActiveKP()"><span>⌨</span><span data-t>Keypad</span></button><button id="stby" onclick="cmd('UI:STANDBY')"><span>⏻</span><span data-t>Standby</span></button></div>
     </aside>
   </div>
   <div class="kpop" id="kp">
@@ -218,9 +218,9 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--b);outline-offs
 </main>
 <div class="ghost" id="gh"></div>
 <div class="ctxm" id="ctxm"></div>
-<div class="modl" id="tmod"><h3 id="tmt"><span>Edit</span><button onclick="closeMod()" style="border:0;background:transparent;min-width:32px;min-height:32px">×</button></h3><input id="tmi"><div class="macts"><button onclick="closeMod()">Cancel</button><button class="on" style="background:var(--b)" onclick="saveMod()">Apply</button></div></div>
-<div class="modl" id="hmod"><h3><span>Keyboard &amp; Touch Shortcuts</span><button onclick="$('hmod').classList.remove('open')" style="border:0;background:transparent;min-width:32px;min-height:32px">×</button></h3><div style="font:11px/1.65 ui-monospace,Consolas,monospace;color:var(--mu)"><b>Space</b> Run/Stop · <b>A</b> AutoSet · <b>S</b> Single · <b>M</b> Menu<br><b>Z</b> Zoom · <b>C</b> Cursor · <b>F</b> Spectrum · <b>0</b> Zero Offset/H-Pos<br><b>1–4</b> Select Ch · <b>←/→</b> Timebase · <b>↑/↓</b> V/div<br><b>Ctrl+Z / Ctrl+Y</b> Undo/Redo · <b>Del</b> Delete · <b>Esc</b> Close<br><b>Wheel</b> Timebase · <b>Shift+Wheel</b> V/div · <b>Dbl-Click</b> Zero<br><b>Right-Click / Long-Press</b> Context Menu · <b>2-Finger Pinch</b> Zoom</div></div>
-<div class="modl" id="fmod" style="width:520px"><h3><span>Device Files (int: / sd:)</span><button onclick="$('fmod').classList.remove('open')" style="border:0;background:transparent;min-width:32px;min-height:32px">×</button></h3><div style="display:flex;gap:6px;align-items:center"><button onclick="loadFiles(0)">Refresh</button><button onclick="cmd('HCOP:IMM');setTimeout(()=>loadFiles(0),350)">Capture PNG</button><span id="fst" style="margin-left:auto;font:11px ui-monospace,Consolas,monospace;color:var(--mu)"></span></div><div id="flst" style="max-height:260px;overflow:auto;display:flex;flex-direction:column;gap:4px;font:11px ui-monospace,Consolas,monospace"></div></div>
+<div class="modl" id="tmod"><h3 id="tmt"><span>Edit</span><button onclick="closeMod()" style="border:0;background:transparent;min-width:32px;min-height:32px">×</button></h3><input id="tmi"><div class="macts"><button data-t onclick="closeMod()">Cancel</button><button data-t class="on" style="background:var(--b)" onclick="saveMod()">Apply</button></div></div>
+<div class="modl" id="hmod"><h3><span data-t>Keyboard &amp; Touch Shortcuts</span><button onclick="$('hmod').classList.remove('open')" style="border:0;background:transparent;min-width:32px;min-height:32px">×</button></h3><div style="font:11px/1.65 ui-monospace,Consolas,monospace;color:var(--mu)"><b>Space</b> Run/Stop · <b>A</b> AutoSet · <b>S</b> Single · <b>M</b> Menu<br><b>Z</b> Zoom · <b>C</b> Cursor · <b>F</b> Spectrum · <b>0</b> Zero Offset/H-Pos<br><b>1–4</b> Select Ch · <b>←/→</b> Timebase · <b>↑/↓</b> V/div<br><b>Ctrl+Z / Ctrl+Y</b> Undo/Redo · <b>Del</b> Delete · <b>Esc</b> Close<br><b>Wheel</b> Timebase · <b>Shift+Wheel</b> V/div · <b>Dbl-Click</b> Zero<br><b>Right-Click / Long-Press</b> Context Menu · <b>2-Finger Pinch</b> Zoom</div></div>
+<div class="modl" id="fmod" style="width:520px"><h3><span data-t>Device Files (int: / sd:)</span><button onclick="$('fmod').classList.remove('open')" style="border:0;background:transparent;min-width:32px;min-height:32px">×</button></h3><div style="display:flex;gap:6px;align-items:center"><button data-t onclick="loadFiles(0)">Refresh</button><button data-t onclick="cmd('HCOP:IMM');setTimeout(()=>loadFiles(0),350)">Capture PNG</button><span id="fst" style="margin-left:auto;font:11px ui-monospace,Consolas,monospace;color:var(--mu)"></span></div><div id="flst" style="max-height:260px;overflow:auto;display:flex;flex-direction:column;gap:4px;font:11px ui-monospace,Consolas,monospace"></div></div>
 <script>
 const $=id=>document.getElementById(id),cl=(v,a,b)=>v<a?a:v>b?b:v;
 const CC=['#FFEB00','#30F030','#FF6A00','#8A94FF','#12D6D0'];
@@ -251,6 +251,12 @@ for(let i=0;i<4;i++){
 }
 const clrP=()=>{seed=1;po.forEach(p=>p.pcv.getContext('2d').clearRect(0,0,p.pcv.width,p.pcv.height));};
 
+const TR={Undo:'撤销',Redo:'重做',Measure:'测量',Zoom:'缩放',AutoSet:'自动设置','Add<br>Spectrum':'添加<br>频谱',Delete:'删除','Add<br>Cursor':'添加<br>光标','Run /<br>Stop':'运行 /<br>停止',Preset:'默认复位',Single:'单次',
+  Trigger:'触发',Horizontal:'水平',Acquisition:'采集',Info:'消息',Clock:'时钟',Files:'文件',Menu:'菜单',On:'开',Off:'关',Save:'保存',Recall:'调出',
+  Statistics:'统计',Item:'项目',Current:'当前值',Mean:'均值',Min:'最小值',Max:'最大值',StdDev:'标准差',Count:'次数','Bus Events':'总线事件','No events':'暂无事件',Searching:'搜索中','Clear Ref':'清除参考',
+  Notifications:'通知消息','Clear all':'清空','No notifications':'暂无通知',Keypad:'键盘',Standby:'待机','Search page...':'搜索...',
+  Edit:'编辑',Cancel:'取消',Apply:'应用',Bksp:'退格',Clr:'清除','Keyboard & Touch Shortcuts':'快捷键与手势','Device Files (int: / sd:)':'设备文件',Refresh:'刷新','Capture PNG':'截图','No files':'暂无文件','Loading...':'加载中...'};
+const tr=s=>(!ui||ui.lang!=='zh'||s==null)?String(s??''):(TR[String(s)]||String(s));
 const TS=[[0,'Undo','M9 14 4 9l5-5M4 9h10a5 5 0 0 1 0 10h-3'],[1,'Redo','m15 14 5-5-5-5M20 9H10a5 5 0 0 0 0 10h3'],0,
   [2,'Measure','M4 17 17 4l3 3L7 20zM11 10l2 2M8 13l2 2'],[3,'Zoom','M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0ZM20 20l-5.5-5.5M10 7v6M7 10h6'],
   ['A','AutoSet','M3 4h18v14H3zM6 13l3-5 3 5 3-4 3 4'],[5,'Add<br>Spectrum','M4 18v-6M8 18V7M12 18V4M16 18V9M20 18v-5'],0,
@@ -262,24 +268,24 @@ function rTop(){
     if(!s)return'<div class="tgap"></div>';
     const [id,lb,d]=s,ia=id==='A',st=ia?[1,0]:(tb[id]||[1,0]),en=!!st[0],ac=!!st[1]&&id!==8;
     const ic=id===8?(run?'<polygon points="7,5 19,12 7,19" fill="#30D050" stroke="none"/>':'<rect x="6" y="6" width="12" height="12" fill="#E5483C" stroke="none"/>'):`<path d="${d}"/>`;
-    return`<button class="tbtn${ac?' on':''}${en?'':' dis'}" ${en?'':'disabled'} onclick="${ia?"cmd('ACQ:AUTO')":`cmd('UI:TB ${id}')`}"><svg viewBox="0 0 24 24">${ic}</svg><span>${lb}</span></button>`;
+    return`<button class="tbtn${ac?' on':''}${en?'':' dis'}" ${en?'':'disabled'} onclick="${ia?"cmd('ACQ:AUTO')":`cmd('UI:TB ${id}')`}"><svg viewBox="0 0 24 24">${ic}</svg><span>${tr(lb)}</span></button>`;
   }).join('');
-  h+=`<div class="tgap"></div><div class="tstack"><button class="${tb[10]&&tb[10][1]?'on':''}" onclick="cmd('UI:TB 10')">⚙</button><button class="${ui.sgl?'on':''}" onclick="cmd('ACQ:MODE SINGLE')">Single</button></div>`;
+  h+=`<div class="tgap"></div><div class="tstack"><button class="${tb[10]&&tb[10][1]?'on':''}" onclick="cmd('UI:TB 10')">⚙</button><button class="${ui.sgl?'on':''}" onclick="cmd('ACQ:MODE SINGLE')">${esc(tr('Single'))}</button></div>`;
   $('tools').innerHTML=h;
   const s=ui.hdr||{},tc=cl(s.tc||0,0,3),sl=s.rise?'M2 13h5l5-9h6':'M2 4h5l5 9h6';
-  const tsc=s.ts==='Roll'?'#14C8F0':s.ts==="Trig'd"?'#30D050':s.ts==='Stop'?'#E5483C':'var(--mu)';
+  const tsc=(s.ts==='Roll'||s.ts==='滚动')?'#14C8F0':(s.ts==="Trig'd"||s.ts==='已触发')?'#30D050':(s.ts==='Stop'||s.ts==='停止')?'#E5483C':'var(--mu)';
   $('status').innerHTML=
-    `<article class="scell clk" onclick="cmd('UI:PAGE 2')" ondblclick="event.stopPropagation();cmd('TRIG:LEVEL 0')" title="Click: Trigger · Dbl-click: 0 V"><h2>Trigger</h2><div class="sbody"><div class="srow"><span><b class="tchip" style="background:${CC[tc]}">C${tc+1}</b> ${esc(s.tt)}</span><span>${esc(s.tl)}</span><span class="sub">${esc(s.tm)}</span></div><div class="srow"><svg width="18" height="12" viewBox="0 0 20 16" stroke="#a8b6bf" fill="none" stroke-width="2"><path d="${sl}"/></svg><span style="color:${tsc};font-weight:700">${esc(s.ts)}</span></div></div></article>`+
-    `<article class="scell clk" onclick="cmd('UI:PAGE 1')" ondblclick="event.stopPropagation();cmd('UI:HPOS 0')" title="Click: Horizontal · Dbl-click: 0 s"><h2>Horizontal</h2><div class="sbody" style="align-items:center"><div>${esc(s.pd)}</div><div class="sub">${esc(s.hp)}</div></div></article>`+
-    `<article class="scell clk" onclick="cmd('UI:PAGE 3')"><h2>Acquisition</h2><div class="sbody"><div class="srow"><span>${esc(s.sr)}</span><span class="sub">${esc(s.am)}</span></div><div class="srow"><span class="sub">${esc(s.rl)}</span><span class="sub">${esc(s.hi)}</span></div></div></article>`+
-    `<article class="scell clk" onclick="toggleInfo()"><h2>Info</h2><div class="sbell"><svg width="18" height="18" viewBox="0 0 24 24" stroke="#a8b6bf" fill="none" stroke-width="2"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg>${s.nc?`<span class="nbadge">${s.nc}</span>`:''}</div></article>`+
-    `<article class="scell"><h2>Clock</h2><div class="sbody" style="align-items:center"><div class="sub">${esc(s.dt)}</div><div>${esc(s.tz)}</div></div></article>`+
+    `<article class="scell clk" onclick="cmd('UI:PAGE 2')" ondblclick="event.stopPropagation();cmd('TRIG:LEVEL 0')" title="Click: Trigger · Dbl-click: 0 V"><h2>${esc(tr('Trigger'))}</h2><div class="sbody"><div class="srow"><span><b class="tchip" style="background:${CC[tc]}">C${tc+1}</b> ${esc(s.tt)}</span><span>${esc(s.tl)}</span><span class="sub">${esc(s.tm)}</span></div><div class="srow"><svg width="18" height="12" viewBox="0 0 20 16" stroke="#a8b6bf" fill="none" stroke-width="2"><path d="${sl}"/></svg><span style="color:${tsc};font-weight:700">${esc(s.ts)}</span></div></div></article>`+
+    `<article class="scell clk" onclick="cmd('UI:PAGE 1')" ondblclick="event.stopPropagation();cmd('UI:HPOS 0')" title="Click: Horizontal · Dbl-click: 0 s"><h2>${esc(tr('Horizontal'))}</h2><div class="sbody" style="align-items:center"><div>${esc(s.pd)}</div><div class="sub">${esc(s.hp)}</div></div></article>`+
+    `<article class="scell clk" onclick="cmd('UI:PAGE 3')"><h2>${esc(tr('Acquisition'))}</h2><div class="sbody"><div class="srow"><span>${esc(s.sr)}</span><span class="sub">${esc(s.am)}</span></div><div class="srow"><span class="sub">${esc(s.rl)}</span><span class="sub">${esc(s.hi)}</span></div></div></article>`+
+    `<article class="scell clk" onclick="toggleInfo()"><h2>${esc(tr('Info'))}</h2><div class="sbell"><svg width="18" height="18" viewBox="0 0 24 24" stroke="#a8b6bf" fill="none" stroke-width="2"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg>${s.nc?`<span class="nbadge">${s.nc}</span>`:''}</div></article>`+
+    `<article class="scell"><h2>${esc(tr('Clock'))}</h2><div class="sbody" style="align-items:center"><div class="sub">${esc(s.dt)}</div><div>${esc(s.tz)}</div></div></article>`+
     `<article class="brand" title="Shortcuts (?)" onclick="$('hmod').classList.toggle('open')"><svg width="30" height="24" viewBox="0 0 36 28" stroke="#f2f5f7" fill="none" stroke-width="2.4"><path d="M2 20h7l5-15 6 19 6-11h8"/></svg></article>`;
 }
 function rDbar(){
   if(!ui)return;const ds=ui.dset||['Diagram Set 1'],a=ui.dsa||0;
-  $('dbar').innerHTML=ds.map((n,i)=>`<span class="dtab${i===a?' on':''}" onclick="cmd('UI:DSET SEL ${i}')">${esc(n)}${i?`<span class="dx" onclick="event.stopPropagation();cmd('UI:DSET CLOSE ${i}')">×</span>`:''}</span>`).join('')+
-    `<button class="dplus" onclick="cmd('UI:DSET ADD')">+</button><div class="dpill"><button onclick="openFiles()">Files</button><button onclick="savePng()">PNG</button><button onclick="saveCsv()">CSV</button><button onclick="$('hmod').classList.toggle('open')" title="Shortcuts (?)">?</button><span id="pp">UI ${cfps} · WS ${wfps} FPS · Drops ${drp}</span></div>`;
+  $('dbar').innerHTML=ds.map((n,i)=>`<span class="dtab${i===a?' on':''}" onclick="cmd('UI:DSET SEL ${i}')">${esc(tr(n))}${i?`<span class="dx" onclick="event.stopPropagation();cmd('UI:DSET CLOSE ${i}')">×</span>`:''}</span>`).join('')+
+    `<button class="dplus" onclick="cmd('UI:DSET ADD')">+</button><div class="dpill"><button onclick="openFiles()">${esc(tr('Files'))}</button><button onclick="savePng()">PNG</button><button onclick="saveCsv()">CSV</button><button onclick="$('hmod').classList.toggle('open')" title="Shortcuts (?)">?</button><span id="pp">UI ${cfps} · WS ${wfps} FPS · Drops ${drp}</span></div>`;
 }
 function rSig(){
   if(!ui)return;
@@ -288,14 +294,14 @@ function rSig(){
     if(!c.e)return`<button class="chpill" style="border-top-color:${col};color:${col}" onclick="cmd('CH${i+1}:STATE ON');cmd('UI:SELECT ${i+1}')"><span>+</span><span>${esc(c.n)}</span></button>`;
     const cc=i>=4?"cmd('UI:MATH OFF')":`cmd('CH${i+1}:STATE OFF')`;
     const dbl=i<4?`ondblclick="event.stopPropagation();cmd('UI:VOFF ${i+1} 0');cmd('CH${i+1}:OFFSET 0')"` : '';
-    return`<div class="card${c.s?' sel':''}" style="${c.s?`border-color:${col}`:''}" onpointerdown="onCD(event,${i})" onwheel="onCW(event,${i})" ${dbl} oncontextmenu="showCtx(event,${i})" title="Drag: Split/Overlay · Wheel: V/div · Dbl-click: Zero Offset"><div class="chh" style="background:${col}"><span>${esc(c.n)}</span><button class="chx" onpointerdown="event.stopPropagation()" onclick="event.stopPropagation();${cc}">−</button></div><div class="chb"><span class="sc">${esc(c.sc)}</span><span style="text-align:right">${esc(c.bw)}<br>${esc(c.cp)}</span></div><div class="chf">${esc(c.of)}</div></div>`;
+    return`<div class="card${c.s?' sel':''}" style="${c.s?`border-color:${col}`:''}" onpointerdown="onCD(event,${i})" onwheel="onCW(event,${i})" ${dbl} oncontextmenu="showCtx(event,${i})" title="Drag: Split/Overlay · Wheel: V/div · Dbl-click: Zero Offset"><div class="chh" style="background:${col}"><span>${esc(c.n)}</span><button class="chx" onpointerdown="event.stopPropagation()" onclick="event.stopPropagation();${cc}">−</button></div><div class="chb"><span class="sc">${esc(c.sc)}</span><span style="text-align:right">${esc(tr(c.bw))}<br>${esc(c.cp)}</span></div><div class="chf">${esc(c.of)}</div></div>`;
   }).join('');
   const ac=['#12d6d0','#b8b0d8','#ff70c8'];
   $('acts').innerHTML=(ui.act||[]).map((a,i)=>{
-    const fn=i===0?"cmd('UI:PAGE 9')":i===1?'togRef()':"cmd('UI:TB 5')",on=i===1?(!!ui.ref||!!a.a):!!a.a;
-    const ex=i===1?` ondblclick="event.stopPropagation();cmd('UI:REF CAPTURE')" title="Click: Show/Hide Ref · Dbl-click: Re-capture"`:'';
-    return`<button class="${on?'on':''}" style="border-top-color:${ac[i]}" onclick="${fn}"${ex}><span>${a.p?'+':''}</span><span>${esc(a.l)}</span></button>`;
-  }).join('')+`<button class="mbtn${ui.menu?' on':''}" onclick="cmd('UI:MENU TOGGLE')"><span>☰</span><span>Menu</span></button>`;
+    const fn=i===0?"cmd('UI:MATH ON')":i===1?'togRef()':"cmd('UI:TB 5')",on=i===1?(!!ui.ref||!!a.a):!!a.a;
+    const ex=i===1?` ondblclick="event.stopPropagation();cmd('UI:REF CAPTURE '+((ui.sel||0)+1))" title="Click: Show/Hide Ref · Dbl-click: Capture selected channel"`:'';
+    return`<button class="${on?'on':''}" style="border-top-color:${ac[i]}" onclick="${fn}"${ex}><span>${a.p?'+':''}</span><span>${esc(tr(a.l))}</span></button>`;
+  }).join('')+`<button class="mbtn${ui.menu?' on':''}" onclick="cmd('UI:MENU TOGGLE')"><span>☰</span><span>${esc(tr('Menu'))}</span></button>`;
 }
 function togRef(){cmd('UI:REF TOGGLE');}
 
@@ -311,7 +317,7 @@ function rRes(){
     if(!mr.length){pg.style.display='none';bd.innerHTML='<div style="color:var(--mu);padding:12px 6px">No configured measurements (click Add measurement)</div>';return;}
     const ps=Math.max(1,Math.ceil(mr.length/2));spg=cl(spg,0,ps-1);
     pg.style.display=ps>1?'flex':'none';$('rtL').textContent=`${spg+1}/${ps}`;
-    bd.innerHTML='<table class="stbl"><thead><tr><th>Item</th><th>Current</th><th>Mean</th><th>Min</th><th>Max</th><th>StdDev</th><th>Count</th></tr></thead><tbody>'+
+    bd.innerHTML='<table class="stbl"><thead><tr><th>'+tr('Item')+'</th><th>'+tr('Current')+'</th><th>'+tr('Mean')+'</th><th>'+tr('Min')+'</th><th>'+tr('Max')+'</th><th>'+tr('StdDev')+'</th><th>'+tr('Count')+'</th></tr></thead><tbody>'+
       mr.slice(spg*2,spg*2+2).map(r=>`<tr><td style="color:${CC[r.s]||CC[4]};font-weight:700">${r.s<4?'C'+(r.s+1):'M1'} ${MN[r.t]||''}</td><td><b>${r.v?fmtM(r.t,r.c):'---'}</b></td><td>${r.v&&r.n?fmtM(r.t,r.m):'---'}</td><td>${r.v&&r.n?fmtM(r.t,r.lo):'---'}</td><td>${r.v&&r.n?fmtM(r.t,r.hi):'---'}</td><td>${r.v&&r.n>1?fmtM(r.t,r.sd):'---'}</td><td>${r.n}</td></tr>`).join('')+'</tbody></table>';
   }else{
     pg.style.display='none';const cs=[];
@@ -328,12 +334,13 @@ function renderBusTable(){
   if(!bus||!bus.on)return;
   const overlayWidth=ui.menu?($('ov').getBoundingClientRect().width||Math.min(680,innerWidth*.65)):0;
   table.style.width=overlayWidth?'calc(100% - '+Math.round(overlayWidth)+'px)':'100%';
+  const bbtn=table.querySelector('.rtabs button');if(bbtn)bbtn.textContent=tr('Bus Events');
   $('busPage').textContent=bus.page+'/'+bus.pages;
   $('busPrev').disabled=bus.page<=1;
   $('busNext').disabled=bus.page>=bus.pages;
   const rows=bus.events.filter(event=>event.length>4);
   const body=$('busRows');
-  body.innerHTML=bus.busy?'Searching':!rows.length?'No events':rows.map(event=>{
+  body.innerHTML=bus.busy?esc(tr('Searching')):!rows.length?esc(tr('No events')):rows.map(event=>{
     const color='#'+event[3].toString(16).padStart(6,'0');
     return '<div class="mitem" style="border-left-color:'+color+'"><span>'+esc(event[4])+
       '</span><b style="color:'+color+'">'+esc(event[2])+'</b></div>';
@@ -359,40 +366,40 @@ function drawBusRibbon(g,w,d,bus){
 function rMenu(){
   const ov=$('ov'),dd=$('ddp');
   if(!ui||!ui.menu){ov.classList.remove('open');dd.classList.remove('open');ddo=-1;closeKP();return;}
-  ov.classList.add('open');const d=ui.dlg||{};$('dt').textContent=d.t||'';
+  ov.classList.add('open');const d=ui.dlg||{};$('dt').textContent=tr(d.t||'');
   const ct=$('ctabs');
   if(d.tabs&&d.tabs.length){ct.style.display='flex';ct.innerHTML=d.tabs.map((t,i)=>`<div class="ctab${i===d.at?' on':''}" style="border-top-color:${CC[i]}" onclick="cmd('UI:SELECT ${i+1}')">${esc(t)}${d.te&&d.te[i]?'<span class="dot"></span>':''}</div>`).join('');}else ct.style.display='none';
   const sr=$('srail');
-  if(d.secs&&d.secs.length){sr.style.display='block';sr.innerHTML=d.secs.map((s,i)=>`<div class="sitem${i===d.as?' on':''}" onclick="cmd('UI:SEC ${i}')">${esc(s)}</div>`).join('');}else sr.style.display='none';
+  if(d.secs&&d.secs.length){sr.style.display='block';sr.innerHTML=d.secs.map((s,i)=>`<div class="sitem${i===d.as?' on':''}" onclick="cmd('UI:SEC ${i}')">${esc(tr(s))}</div>`).join('');}else sr.style.display='none';
   const ts=d.tiles||[];if(ddo>=ts.length||!ts[ddo]||ts[ddo].k!==3){ddo=-1;dd.classList.remove('open');}
   $('tgrid').innerHTML=ts.map((t,i)=>{
     const cls=`tile${t.cs>=2?' span2':''}${i===d.act&&t.e&&t.k!==5&&t.k!==7?' act':''}${t.e?'':' dis'}`;
-    if(t.k===5)return`<div class="${cls} kact" onclick="cmd('UI:TILE ${i} 0')">${esc(t.v||t.t)}</div>`;
+    if(t.k===5)return`<div class="${cls} kact" onclick="cmd('UI:TILE ${i} 0')">${esc(tr(t.v||t.t))}</div>`;
     let b='';
-    if(t.k===0)b=`<button class="togb${t.on?' on':''}" onclick="cmd('UI:TILE ${i} 0')">${t.on?'On':'Off'}</button>`;
+    if(t.k===0)b=`<button class="togb${t.on?' on':''}" onclick="cmd('UI:TILE ${i} 0')">${esc(tr(t.on?'On':'Off'))}</button>`;
     else if(t.k===1)b=`<button class="stepb" onclick="cmd('UI:TILE ${i} -1')">−</button><button class="stepb" onclick="cmd('UI:TILE ${i} 1')">+</button><span class="vval" onclick="openKP(${i},'${esc(t.t)}',${t.u||0})">${esc(t.v)}</span>`;
-    else if(t.k===2){const g=t.t==='Grid intensity'?1:0;b=`<div class="slrow"><input type="range" min="0" max="100" value="${Math.max(0,t.p||0)}" oninput="this.nextElementSibling.textContent=this.value+'%';cmdT('UI:SLIDER ${g} '+this.value)" onchange="cmd('UI:SLIDER ${g} '+this.value)"><span>${esc(t.v)}</span></div>`;}
-    else if(t.k===3)b=`<div class="ddrow" onclick="openDD(event,${i})"><span class="dv">${esc(t.v)}</span><span class="da">▼</span></div>`;
-    else if(t.k===4)b=`<span class="vval" style="text-align:left" onclick="editTxt(${i},'${esc(t.t)}','${esc(t.v)}')">${esc(t.v)}</span>`;
-    else if(t.k===6)b=`<span style="color:var(--mu);font-size:11px">${esc(t.v)}</span><div class="slotbtns"><button onclick="cmd('UI:TILE ${i} -1')">Save</button><button ${t.on?'':'disabled'} onclick="cmd('UI:TILE ${i} 1')">Recall</button></div>`;
+    else if(t.k===2){const g=(t.t==='Grid intensity'||t.t==='网格亮度')?1:0;b=`<div class="slrow"><input type="range" min="0" max="100" value="${Math.max(0,t.p||0)}" oninput="this.nextElementSibling.textContent=this.value+'%';cmdT('UI:SLIDER ${g} '+this.value)" onchange="cmd('UI:SLIDER ${g} '+this.value)"><span>${esc(t.v)}</span></div>`;}
+    else if(t.k===3)b=`<div class="ddrow" onclick="openDD(event,${i})"><span class="dv">${esc(tr(t.v))}</span><span class="da">▼</span></div>`;
+    else if(t.k===4)b=`<span class="vval" style="text-align:left" onclick="editTxt(${i},'${esc(t.t)}','${esc(t.v)}')">${esc(tr(t.v))}</span>`;
+    else if(t.k===6)b=`<span style="color:var(--mu);font-size:11px">${esc(tr(t.v))}</span><div class="slotbtns"><button onclick="cmd('UI:TILE ${i} -1')">${esc(tr('Save'))}</button><button ${t.on?'':'disabled'} onclick="cmd('UI:TILE ${i} 1')">${esc(tr('Recall'))}</button></div>`;
     else if(t.k===7)b=`<span class="vval" style="cursor:default">${esc(t.v)}</span><button class="delx" onpointerdown="event.stopPropagation()" onclick="event.stopPropagation();cmd('UI:TILE ${i} -1')">×</button>`;
-    return`<div class="${cls}"><div class="tt">${esc(t.t)}</div><div class="tv">${b}</div></div>`;
+    return`<div class="${cls}"><div class="tt">${esc(tr(t.t))}</div><div class="tv">${b}</div></div>`;
   }).join('');
   const q=($('nsrc').value||'').trim().toLowerCase();
-  $('nlst').innerHTML=(ui.nav||[]).filter(n=>!q||n.l.toLowerCase().includes(q)).map(n=>`<button class="nitem${n.s?' on':''}" ${n.e?'':'disabled'} onclick="cmd('UI:PAGE ${n.pg}')">${esc(n.l)}</button>`).join('');
+  $('nlst').innerHTML=(ui.nav||[]).filter(n=>!q||n.l.toLowerCase().includes(q)||tr(n.l).toLowerCase().includes(q)).map(n=>`<button class="nitem${n.s?' on':''}" ${n.e?'':'disabled'} onclick="cmd('UI:PAGE ${n.pg}')">${esc(tr(n.l))}</button>`).join('');
   $('stby').classList.toggle('stby',!ui.run);
 }
 function openDD(ev,idx){
   ev.stopPropagation();const dd=$('ddp');
   if(ddo===idx){ddo=-1;dd.classList.remove('open');return;}
   const t=ui&&ui.dlg&&ui.dlg.tiles[idx];if(!t||!t.o)return;ddo=idx;
-  const tr=ev.currentTarget.closest('.tile').getBoundingClientRect(),dr=$('dlg').getBoundingClientRect();
+  const trc=ev.currentTarget.closest('.tile').getBoundingClientRect(),dr=$('dlg').getBoundingClientRect();
   dd.className='ddpop open'+(t.o.length>6?' c2':'');
-  dd.innerHTML=t.o.map((l,k)=>`<button class="${k===t.os?'on':''}" onclick="ddo=-1;$('ddp').classList.remove('open');cmd('UI:DROPOPT ${idx} ${k}')">${esc(l)}</button>`).join('');
-  const pw=t.o.length>6?(dr.width-124):tr.width,rh=innerWidth<=1180?46:34,eh=Math.ceil(t.o.length/(t.o.length>6?2:1))*rh+8,tb=tr.bottom-dr.top+2;
-  dd.style.cssText=`width:${Math.max(150,pw)}px;left:${cl(tr.left-dr.left,10,dr.width-pw-8)}px;top:${tb+eh>dr.height-6?Math.max(42,tr.top-dr.top-eh-2):tb}px`;
+  dd.innerHTML=t.o.map((l,k)=>`<button class="${k===t.os?'on':''}" onclick="ddo=-1;$('ddp').classList.remove('open');cmd('UI:DROPOPT ${idx} ${k}')">${esc(tr(l))}</button>`).join('');
+  const pw=t.o.length>6?(dr.width-124):trc.width,rh=innerWidth<=1180?46:34,eh=Math.ceil(t.o.length/(t.o.length>6?2:1))*rh+8,tb=trc.bottom-dr.top+2;
+  dd.style.cssText=`width:${Math.max(150,pw)}px;left:${cl(trc.left-dr.left,10,dr.width-pw-8)}px;top:${tb+eh>dr.height-6?Math.max(42,trc.top-dr.top-eh-2):tb}px`;
 }
-function editTxt(i,t,v){tmiIdx=i;$('tmt').firstChild.textContent='Edit '+t;$('tmi').value=v||'';$('tmod').classList.add('open');setTimeout(()=>$('tmi').focus(),30);}
+function editTxt(i,t,v){tmiIdx=i;$('tmt').firstChild.textContent=tr('Edit')+' '+tr(t);$('tmi').value=v||'';$('tmod').classList.add('open');setTimeout(()=>$('tmi').focus(),30);}
 function closeMod(){tmiIdx=-1;$('tmod').classList.remove('open');}
 function saveMod(){if(tmiIdx>=0)cmd(`UI:TTEXT ${tmiIdx} ${$('tmi').value}`);closeMod();}
 function openActiveKP(){
@@ -403,7 +410,7 @@ function openActiveKP(){
 }
 function showCtx(ev,ch){
   ev.preventDefault();ev.stopPropagation();
-  const c=typeof ch==='number'&&ch<4?ch:(ui?ui.sel:0),cm=$('ctxm');
+  const rawC=typeof ch==='number'&&ch<=4?ch:(ui?ui.sel:0),c=Math.min(rawC,3),cm=$('ctxm');
   const items=[
     [`Zero C${c+1} Offset`,()=>cmd(`UI:VOFF ${c+1} 0`)],
     ['Center H-Pos (0 s)',()=>cmd('UI:HPOS 0')],
@@ -416,11 +423,11 @@ function showCtx(ev,ch){
     ['Toggle Zoom (Z)',()=>cmd('UI:TB 3')],
     ['Toggle Spectrum (F)',()=>cmd('UI:TB 5')],
     0,
-    [`Capture Ref (C${c+1})`,()=>{cmd(`UI:SELECT ${c+1}`);cmd('UI:REF CAPTURE');}],
+    [`Capture Ref (${rawC<4?'C'+(rawC+1):'M1'})`,()=>cmd(`UI:REF CAPTURE ${rawC+1}`)],
     ['Clear Ref',()=>cmd('UI:REF CLEAR')],
     ['Shortcuts (?)',()=>$('hmod').classList.add('open')]
   ];
-  cm.innerHTML=items.map((x,i)=>!x?'<div class="csep"></div>':`<button data-ci="${i}">${esc(x[0])}</button>`).join('');
+  cm.innerHTML=items.map((x,i)=>!x?'<div class="csep"></div>':`<button data-ci="${i}">${esc(tr(x[0]))}</button>`).join('');
   cm.querySelectorAll('button').forEach(b=>b.onclick=()=>{cm.classList.remove('open');items[+b.dataset.ci][1]();});
   cm.classList.add('open');
   const cr=cm.getBoundingClientRect();
@@ -429,16 +436,16 @@ function showCtx(ev,ch){
 }
 
 function openKP(idx,title,uk){
-  kpt=idx;kpb='';$('kpt').textContent=title||'Keypad';$('kpd').textContent='0';
+  kpt=idx;kpb='';$('kpt').textContent=tr(title||'Keypad');$('kpd').textContent='0';
   const us=UN[uk]||UN[0],ks=['7','8','9','Bksp',us[0],'4','5','6','Clr',us[1]||0,'1','2','3','±',us[2]||0,'0','.','00','Esc',us[3]||['Apply',1]];
-  $('kpg').innerHTML=ks.map(k=>!k?'<span></span>':Array.isArray(k)?`<button class="ku" onclick="kpGo(${k[1]})">${k[0]}</button>`:`<button class="${k==='Esc'||k==='Clr'?'kc':''}" onclick="kpK('${k}')">${k}</button>`).join('');
+  $('kpg').innerHTML=ks.map(k=>!k?'<span></span>':Array.isArray(k)?`<button class="ku" onclick="kpGo(${k[1]})">${tr(k[0])}</button>`:`<button class="${k==='Esc'||k==='Clr'?'kc':''}" onclick="kpK('${k}')">${tr(k)}</button>`).join('');
   $('kp').classList.add('open');
 }
 function closeKP(){kpt=-1;$('kp').classList.remove('open');}
 function kpK(k){if(k==='Esc')return closeKP();kpb=k==='Clr'?'':k==='Bksp'?kpb.slice(0,-1):k==='±'?(kpb[0]==='-'?kpb.slice(1):'-'+kpb):(k==='.'&&kpb.includes('.'))?kpb:kpb+k;$('kpd').textContent=kpb||'0';}
 function kpGo(m){const v=parseFloat(kpb);if(kpt>=0&&Number.isFinite(v))cmd(`UI:TVAL ${kpt} ${v*m}`);closeKP();}
 function toggleInfo(f){iopen=typeof f==='boolean'?f:!iopen;$('ipop').classList.toggle('show',iopen);if(iopen){cmd('UI:INFO READ');rInfo();}}
-function rInfo(){const l=(ui&&ui.notifs)||[];$('ibody').innerHTML=l.length?l.map(([s,t])=>`<div class="ni" style="border-left-color:${s===2?'var(--r)':s===1?'#ffeb00':'var(--b)'}">${esc(t)}</div>`).join(''):'<div style="color:var(--mu);padding:8px">No notifications</div>';}
+function rInfo(){const l=(ui&&ui.notifs)||[];$('ibody').innerHTML=l.length?l.map(([s,t])=>`<div class="ni" style="border-left-color:${s===2?'var(--r)':s===1?'#ffeb00':'var(--b)'}">${esc(t)}</div>`).join(''):`<div style="color:var(--mu);padding:8px">${esc(tr('No notifications'))}</div>`;}
 
 const getPanes=()=>ui&&Array.isArray(ui.panes)?(ui.panes.length?ui.panes:[0]):[1,4,2,8];
 function layP(){
@@ -603,7 +610,7 @@ function drawW(){
         g.save();g.strokeStyle='rgba(184,176,216,0.88)';g.lineWidth=1.8*d;g.lineJoin='round';g.setLineDash([7*d,4*d]);g.beginPath();
         for(let k=0;k<rn;k++){const x=rx0+(k/(rn-1))*rw,y=cl(cy-(rd[k]/1000)*(h/10),2,h-2);k?g.lineTo(x,y):g.moveTo(x,y);}g.stroke();g.restore();
       }
-      g.fillStyle='#b8b0d8';g.font=`700 ${Math.round(9*d)}px ui-monospace,Consolas,monospace`;g.textAlign='right';g.textBaseline='top';g.fillText(ui.refm||('REF C'+(rch+1)),w-14*d,6*d);
+      g.fillStyle='#b8b0d8';g.font=`700 ${Math.round(9*d)}px ui-monospace,Consolas,monospace`;g.textAlign='right';g.textBaseline='top';g.fillText(ui.refm||(rch>=4?'REF M1':'REF C'+(rch+1)),w-14*d,6*d);
     };
     if(!mk){
       if(refOn&&pi===0){
@@ -757,10 +764,12 @@ function drawW(){
 
 function syncDom(){
   if(!ui)return;
-  const kt=JSON.stringify([ui.tb,ui.run,ui.sgl,ui.hdr]);if(kt!==kTop){kTop=kt;rTop();}
-  const kd=JSON.stringify([ui.dset,ui.dsa]);if(kd!==kDb){kDb=kd;rDbar();}
-  const ks=JSON.stringify([ui.cards,ui.act,ui.menu,ron]);if(ks!==kSig){kSig=ks;rSig();}
-  const km=JSON.stringify([ui.menu,ui.dlg,ui.nav,ui.run,$('nsrc').value]);if(km!==kMen){kMen=km;rMenu();}
+  const kt=JSON.stringify([ui.lang,ui.tb,ui.run,ui.sgl,ui.hdr]);if(kt!==kTop){kTop=kt;rTop();}
+  const kd=JSON.stringify([ui.lang,ui.dset,ui.dsa]);if(kd!==kDb){kDb=kd;rDbar();}
+  const ks=JSON.stringify([ui.lang,ui.cards,ui.act,ui.menu,ron]);if(ks!==kSig){kSig=ks;rSig();}
+  const km=JSON.stringify([ui.lang,ui.menu,ui.dlg,ui.nav,ui.run,$('nsrc').value]);if(km!==kMen){kMen=km;rMenu();}
+  document.querySelectorAll('[data-t]').forEach(e=>{e._t=e._t||e.textContent;e.textContent=tr(e._t);});
+  $('nsrc').placeholder=tr('Search page...');
   rRes();
   renderBusTable();
   if(iopen)rInfo();
@@ -776,7 +785,7 @@ function applyUi(nx){
   if(pdn)defUi=1;else syncDom();
   const nt=ui.toast||'';
   if(!nt){ltst='';clearTimeout(ttim);$('toast').classList.remove('show');}
-  else if(nt!==ltst){ltst=nt;$('toast').textContent=nt;$('toast').classList.add('show');clearTimeout(ttim);ttim=setTimeout(()=>$('toast').classList.remove('show'),3000);}
+  else if(nt!==ltst){ltst=nt;$('toast').textContent=tr(nt);$('toast').classList.add('show');clearTimeout(ttim);ttim=setTimeout(()=>$('toast').classList.remove('show'),3000);}
   if((ui.panes||[]).join(',')!==pp)layP();else drawW();
 }
 addEventListener('pointerdown',()=>{pdn=1;},true);
@@ -814,7 +823,7 @@ function openFiles(){$('fmod').classList.add('open');loadFiles(0);}
 let fcur=0,fitems=[];
 async function loadFiles(cur){
   if(!cur){fcur=0;fitems=[];}
-  $('fst').textContent='Loading...';
+  $('fst').textContent=tr('Loading...');
   try{
     const r=await fetch(`/fs/list?path=&cursor=${cur}`);
     if(!r.ok){$('fst').textContent=`HTTP ${r.status}`;if(!cur)$('flst').innerHTML='<div style="color:var(--mu)">Storage backend unavailable</div>';return;}
@@ -822,7 +831,7 @@ async function loadFiles(cur){
     fitems=cur?fitems.concat(j.entries||[]):j.entries||[];fcur=j.next_cursor||0;
     $('fst').textContent=`${fitems.length} item(s)${j.eof?'':' (+more)'}`;
     const rows=fitems.map((e,i)=>`<div style="display:flex;align-items:center;gap:6px;padding:4px 6px;background:var(--i);border-left:2px solid var(--b)"><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(e.name)}">${esc(e.name)}</span><span style="color:var(--mu)">${e.dir?'DIR':(e.size+' B')}</span>${e.dir?'':`<a href="/fs/file?path=${encodeURIComponent(e.name)}" download style="color:var(--cy);text-decoration:none;padding:2px 6px;background:var(--s)">DL</a>`}<button onclick="mvFile(${i})">Mv</button><button onclick="delFile(${i})" style="color:var(--r)">×</button></div>`).join('');
-    $('flst').innerHTML=(rows||'<div style="color:var(--mu)">No files</div>')+(j.eof?'':`<button onclick="loadFiles(${fcur})">Load more...</button>`);
+    $('flst').innerHTML=(rows||`<div style="color:var(--mu)">${esc(tr('No files'))}</div>`)+(j.eof?'':`<button onclick="loadFiles(${fcur})">Load more...</button>`);
   }catch{$('fst').textContent='Offline';}
 }
 async function delFile(i){const p=fitems[i]&&fitems[i].name;if(!p)return;try{const r=await fetch(`/fs/file?path=${encodeURIComponent(p)}`,{method:'DELETE'});if(!r.ok){$('fst').textContent=`Delete failed (HTTP ${r.status})`;return;}loadFiles(0);}catch{$('fst').textContent='Delete failed (offline)';}}

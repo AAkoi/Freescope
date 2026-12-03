@@ -32,6 +32,7 @@ extern double deep_last_tb;
 extern std::size_t g_roll_sample_offset;
 
 const ExternalCaptureView& activeCaptureView();
+void prepareInstrumentAutoSet();
 void updateRollOffset(std::uint32_t nowUs);
 bool stepAcquisition(std::uint64_t nowCycles);
 void invalidateUiRevision();

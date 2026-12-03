@@ -129,6 +129,22 @@ const ExternalCaptureView& activeCaptureView()
     return captureSlot(capture_index).view;
 }
 
+void prepareInstrumentAutoSet()
+{
+    single_shot_armed = false;
+    /* Switch out of any decimated deep-memory capture to the full-rate 250 MSa/s slot
+       BEFORE ScopeModel::autoset() measures the signal, so all entry points (touchscreen,
+       STM32 key, SCPI) run AutoSet once on unaliased data with coherent activeCaptureView(). */
+    const auto& curView = activeCaptureView();
+    if (curView.channelCount > 0u && curView.channels[0].sampleRateHz < 249.0e6) {
+        deep_mode_active = false;
+        capture_index = 0u;
+        deepMemoryPool().cancelStaging();
+        (void)model.ingestExternalCapture(captureSlot(0u).view);
+    }
+    deep_config_dirty = true;
+}
+
 void updateRollOffset(std::uint32_t nowUs)
 {
     const ExternalCaptureView& active = activeCaptureView();

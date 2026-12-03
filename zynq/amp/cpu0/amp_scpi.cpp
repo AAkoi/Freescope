@@ -1,6 +1,7 @@
 #include "amp_cpu0_internal.hpp"
 
 #include "bus_scpi.hpp"
+#include "capture_pipeline.hpp"
 #include "core_fft.hpp"
 #include "deep_memory.hpp"
 #include "scope_view.hpp"
@@ -100,6 +101,7 @@ bool applyCommand(const char* command, char* response, std::size_t capacity)
         static constexpr double kProbeMults[4] = {1.0, 10.0, 100.0, 1000.0};
         const auto& st = model.channels()[channel - 1u];
         const double probe = kProbeMults[std::clamp(st.probeRatioIndex, 0, 3)];
+        model.setChannelOffsetVolts(channel - 1u, 0.0);
         model.setChannelOffsetDivisions(channel - 1u, (value / 1000.0) / (st.voltsPerDivision * probe));
         return true;
     }
@@ -188,7 +190,6 @@ bool applyCommand(const char* command, char* response, std::size_t capacity)
         return true;
     }
     if (std::strcmp(command, "ACQ:AUTO") == 0) {
-        single_shot_armed = false;
         model.dispatch(UiAction::AutoSetup);
         return true;
     }
@@ -357,25 +358,47 @@ bool applyCommand(const char* command, char* response, std::size_t capacity)
         model.clearNotifications();
         return true;
     }
+    if (std::strcmp(command, "UI:MATH ON") == 0) {
+        if (!model.mathEnabled()) {
+            model.configureMath(true, model.mathOperation(), model.mathSourceA(), model.mathSourceB());
+        }
+        model.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::Math));
+        return true;
+    }
     if (std::strcmp(command, "UI:MATH OFF") == 0) {
         model.configureMath(false, model.mathOperation(), model.mathSourceA(), model.mathSourceB());
         return true;
     }
+    if (std::sscanf(command, "UI:MATH OP %u%n", &channel, &consumed) == 1 &&
+        command[consumed] == '\0' && channel <= 9u) {
+        model.configureMath(model.mathEnabled(), static_cast<MathOperation>(channel),
+                            model.mathSourceA(), model.mathSourceB());
+        return true;
+    }
     if (std::strcmp(command, "UI:HELP") == 0) {
-        static constexpr const char* kHelp[10] = {
+        static constexpr const char* kHelp[11] = {
             "Vertical: tap values for keypad, drag C1-C4 cards to split/overlay panes",
             "Horizontal: wheel/drag pane for timebase & position, drag Zoom handles",
             "Trigger: drag right-edge T badge directly or tap Level for keypad",
             "Acquisition: Sample / PeakDetect / HighRes / Average + History frame",
             "Measurement: Add up to 8 live metrics, tap x to delete or Clear all",
             "Cursor: drag X1/X2 and Y1/Y2 directly on the active cursor pane",
-            "Spectrum: live 1024-pt dBV FFT on selected channel with adjustable Span",
-            "Save/Recall: store and recall up to 3 complete oscilloscope setups",
-            "Settings: Waveform/Grid intensity, Digital Phosphor Persistence & Dots",
-            "Math: real-time Add/Sub/Mul/Invert/FFT trace M1 on selected sources",
+            "Spectrum: live FFT in dBV on selected channel with adjustable Span",
+            "Save/Recall: store up to 3 setups, manage files, and capture Ref C1-C4/M1",
+            "Settings: Waveform/Grid intensity, Persistence, Trace style & Language",
+            "Math: real-time Add/Sub/Mul/Div/Invert/FFT trace M1 on selected sources",
+            "Bus: decode UART/I2C/SPI/CAN/LIN signals and search 10 Mpts records",
         };
-        const int pIdx = std::clamp(static_cast<int>(model.page()), 0, 9);
+        const int pIdx = std::clamp(static_cast<int>(model.page()), 0, 10);
         model.showInfoToast(kHelp[pIdx]);
+        return true;
+    }
+    if (std::strcmp(command, "UI:LANG EN") == 0) {
+        model.setLanguage("English");
+        return true;
+    }
+    if (std::strcmp(command, "UI:LANG ZH") == 0) {
+        model.setLanguage("Chinese");
         return true;
     }
     if (std::strcmp(command, "UI:STANDBY") == 0) {
@@ -417,7 +440,30 @@ bool applyCommand(const char* command, char* response, std::size_t capacity)
         return true;
     }
     if (std::strcmp(command, "UI:REF CAPTURE") == 0) {
+        if (model.refSource() >= kChannelCount &&
+            (!model.mathEnabled() || model.mathOperation() == MathOperation::Fft)) {
+            std::snprintf(response, capacity, "ERR math waveform unavailable\n");
+            return false;
+        }
         model.captureRefWaveform();
+        return true;
+    }
+    if (std::sscanf(command, "UI:REF CAPTURE %u%n", &channel, &consumed) == 1 &&
+        command[consumed] == '\0' && channel >= 1u && channel <= 5u) {
+        if (channel == 5u && (!model.mathEnabled() || model.mathOperation() == MathOperation::Fft)) {
+            std::snprintf(response, capacity, "ERR math waveform unavailable\n");
+            return false;
+        }
+        model.captureRefWaveform(channel - 1u);
+        return true;
+    }
+    if (std::sscanf(command, "UI:REF SOURCE %u%n", &channel, &consumed) == 1 &&
+        command[consumed] == '\0' && channel >= 1u && channel <= 5u) {
+        if (channel == 5u && (!model.mathEnabled() || model.mathOperation() == MathOperation::Fft)) {
+            std::snprintf(response, capacity, "ERR math waveform unavailable\n");
+            return false;
+        }
+        model.setRefSource(channel - 1u);
         return true;
     }
     if (std::strcmp(command, "UI:REF TOGGLE") == 0) {

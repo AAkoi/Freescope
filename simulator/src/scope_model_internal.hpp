@@ -24,6 +24,23 @@ inline constexpr std::array<double, kTimebaseCount> kSecondsPerDivision{
 inline constexpr std::array<double, 7> kSimulationSpectrumSpansHz{
     100e3, 200e3, 500e3, 1e6, 2e6, 5e6, 10e6,
 };
+/* HMCAD1511 physical sample rate ladder (1ch <= 1 GSa/s, 2ch <= 500 MSa/s, 3-4ch <= 250 MSa/s). */
+inline constexpr std::array<double, 30> kHardwareSampleRatesHz{
+    1.0e9, 500e6, 250e6, 200e6, 125e6, 100e6, 50e6, 25e6, 20e6, 10e6,
+    5e6, 2.5e6, 2e6, 1e6, 500e3, 250e3, 200e3, 100e3, 50e3, 25e3,
+    20e3, 10e3, 5e3, 2.5e3, 2e3, 1e3, 500.0, 250.0, 200.0, 100.0,
+};
+inline double snapHardwareSampleRateHz(double desiredHz, double maxHz)
+{
+    const double cap = std::clamp(maxHz, kHardwareSampleRatesHz.back(), kHardwareSampleRatesHz.front());
+    const double target = std::clamp(desiredHz, kHardwareSampleRatesHz.back(), cap);
+    for(const double rate : kHardwareSampleRatesHz) {
+        if(rate <= cap * (1.0 + 1e-9) && rate <= target * (1.0 + 1e-9)) {
+            return rate;
+        }
+    }
+    return kHardwareSampleRatesHz.back();
+}
 inline constexpr double kSimulationSamplesPerDivision = 250;
 inline constexpr double kSimulationPulseDuty = 0.22;
 inline constexpr double kSimulationPulseLow = -0.25;

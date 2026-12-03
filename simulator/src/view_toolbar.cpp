@@ -1,6 +1,7 @@
 #include "scope_view.hpp"
 
 #include "ui_draw.hpp"
+#include "ui_i18n.hpp"
 
 namespace freescope {
 using namespace ui;
@@ -85,8 +86,8 @@ void ScopeView::drawToolbar(lv_layer_t* layer)
             iconColor = running ? runGreen() : stopRed();
         }
         drawIcon(layer, icon, x + kToolButtonW / 2, 22, iconColor);
-        drawText(layer, tool.caption, x, tool.twoLines ? 42 : 61, kToolButtonW - 1, caption,
-                 ink, LV_TEXT_ALIGN_CENTER);
+        drawText(layer, i18n::tr(tool.caption, model_.isChinese()), x, tool.twoLines ? 42 : 61,
+                 kToolButtonW - 1, caption, ink, LV_TEXT_ALIGN_CENTER);
         toolbarHits_.push_back({{x, 0, x + kToolButtonW - 1, kToolbarH - 1},
                                 hitId, state.enabled ? 1 : 0, 0});
     }
@@ -102,7 +103,7 @@ void ScopeView::drawToolbar(lv_layer_t* layer)
              singlePressed ? pressedBlue() : (singleArmed ? accent() : slateSteel()));
     fillRect(layer, x, kToolbarH / 2 - 1, x + kGearW - 1, kToolbarH / 2 - 1, deepSlate());
     drawIcon(layer, Icon::Gear, x + kGearW / 2, 20, textPrimary(), 0.8);
-    drawText(layer, "Single", x, kToolbarH / 2 + 12, kGearW, caption,
+    drawText(layer, i18n::tr("Single", model_.isChinese()), x, kToolbarH / 2 + 12, kGearW, caption,
              singleArmed ? textPrimary() : textSecondary(), LV_TEXT_ALIGN_CENTER);
     toolbarHits_.push_back({{x, 0, x + kGearW - 1, kToolbarH / 2 - 1},
                             static_cast<int>(ToolbarCommand::Settings), 1, 0});

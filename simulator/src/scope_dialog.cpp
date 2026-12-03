@@ -105,7 +105,7 @@ enum class ScopeModel::TileControl {
     DisplayIntensity, Persistence, GridIntensity, TraceStyle, Backlight, ClearPersistence,
     ZoomEnable, ZoomWindow, QuickAddRipple, QuickAddPwm, MemoryDepth,
     SpectrumFftSize, SpectrumAvgMode, ResetSpectrumAvg,
-    TriggerUpperLevel, TriggerLowerLevel, XyMode, CaptureRef, ClearRef,
+    TriggerUpperLevel, TriggerLowerLevel, XyMode, RefSource, RefEnable, CaptureRef, ClearRef,
     BusEnable, BusType, BusSource1, BusSource2, BusSource3, BusBaud, BusThreshold,
     BusDemo, BusSearchMode, BusSearchValue, BusSearchError, BusSearchNext,
     BusAuto, BusHysteresis, BusOrder, BusPolarity, BusSample, BusFormat, BusLinLength,
@@ -418,6 +418,8 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
                 Kind::Dropdown, 1, 1);
             action(Control::ClearPersistence, "Clear persistence", 0, 2,
                    displaySettings().persistence != PersistenceMode::Off);
+            add(Control::Language, "Language", isChinese() ? u8"\u4E2D\u6587" : "English",
+                Kind::Dropdown, 1, 2);
             break;
         }
         case MenuPage::SaveRecall: {
@@ -452,8 +454,15 @@ DialogState ScopeModel::buildDialog(StaticVector<TileControl, kDialogTileCapacit
                     add(slotControls[slotIndex], title, value, Kind::Slot, 0, row, 2,
                         saved.has_value());
                 }
-                action(Control::CaptureRef, "Capture Ref", 0, 3, true);
-                action(Control::ClearRef, "Clear Ref", 1, 3, refValid());
+                const bool allowMathRef = mathEnabled() && mathOperation() != MathOperation::Fft;
+                const std::size_t refSrc = std::min<std::size_t>(
+                    refSource_, allowMathRef ? kChannelCount : (kChannelCount - 1U));
+                add(Control::RefSource, "Ref source", traceLabel(refSrc), Kind::Dropdown, 0, 3);
+                add(Control::RefEnable, "Show Ref", "", Kind::Toggle, 1, 3, 1, refEnabled(), refValid());
+                FixedString<24> capLabel;
+                capLabel.format("Capture Ref (%s)", traceLabel(refSrc).c_str());
+                action(Control::CaptureRef, capLabel.view(), 0, 4, true);
+                action(Control::ClearRef, "Clear Ref", 1, 4, refValid());
             } else {
                 constexpr std::array<std::string_view, 3> kPolicyNames{"Auto (SD>Int)", "Internal", "SD only"};
                 action(Control::StorageSavePng, "Save PNG", 0, 0, true);
@@ -548,6 +557,9 @@ void ScopeModel::editTile(int index, int steps)
                 }
             }
             reflowDiagrams(kChannelCount);
+        }
+        if((!enabled || operation == MathOperation::Fft) && refSource_ >= kChannelCount) {
+            refSource_ = 0U;
         }
     };
     switch(controls[static_cast<std::size_t>(index)]) {
@@ -783,8 +795,20 @@ void ScopeModel::editTile(int index, int steps)
         case Control::XyMode:
             settings_.xyMode = !settings_.xyMode;
             break;
+        case Control::RefSource: {
+            const bool allowMathRef = mathEnabled() && mathOperation() != MathOperation::Fft;
+            const int count = static_cast<int>(kChannelCount + (allowMathRef ? 1U : 0U));
+            refSource_ = static_cast<std::uint8_t>(cycleIndex(static_cast<int>(refSource_), steps, count));
+            markRevisionChanged();
+            return;
+        }
+        case Control::RefEnable:
+            if(refValid()) {
+                settings_.refEnabled = !settings_.refEnabled;
+            }
+            break;
         case Control::CaptureRef:
-            captureRefWaveform();
+            captureRefWaveform(refSource_);
             return;
         case Control::ClearRef:
             clearRefWaveform();
@@ -1002,9 +1026,11 @@ void ScopeModel::editTile(int index, int steps)
                                      item.pathTruncated ? nullptr : item.path.c_str());
             }
             return;
+        case Control::Language:
+            settings_.language = isChinese() ? "English" : "Chinese";
+            break;
         case Control::None:
         case Control::Label:
-        case Control::Language:
             break;
     }
 }
@@ -1210,6 +1236,19 @@ DropdownOptionList ScopeModel::dropdownOptions(int tileIndex) const
                 push(storageFiles_[i].path.view());
             }
             list.selected = static_cast<int>(storageSelectedIndex_);
+            break;
+        case TileControl::RefSource: {
+            const bool allowMathRef = mathEnabled() && mathOperation() != MathOperation::Fft;
+            push("C1"); push("C2"); push("C3"); push("C4");
+            if(allowMathRef) push("M1");
+            list.selected = static_cast<int>(std::min<std::size_t>(
+                refSource_, allowMathRef ? kChannelCount : (kChannelCount - 1U)));
+            break;
+        }
+        case TileControl::Language:
+            push("English");
+            push(u8"\u4E2D\u6587");
+            list.selected = isChinese() ? 1 : 0;
             break;
         default:
             break;

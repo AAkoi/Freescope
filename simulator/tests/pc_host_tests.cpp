@@ -225,6 +225,7 @@ void testMockTransportRecorderAndModelIngest()
     ext.channelCount = kChannelCount;
     ext.triggerTimeSeconds = frame->triggerTimeSeconds;
     ext.revision = 1;
+    ext.adcSampleRateHz = frame->adcSampleRateHz;
     for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
         ext.channels[ch].samples = frame->samplesQ88[ch].data();
         ext.channels[ch].sampleCount = frame->pointsPerChannel;
@@ -235,6 +236,8 @@ void testMockTransportRecorderAndModelIngest()
     }
     CHECK(model.ingestExternalCapture(ext));
     CHECK(model.externalCapture() != nullptr);
+    CHECK(std::abs(frame->adcSampleRateHz - 100.0e6) < 1.0);
+    CHECK(model.statusHeader().sampleRate == "100 MSa/s");
 
     mock.stop();
     recorder.stop();
@@ -544,6 +547,7 @@ void testUsb3VirtualDeviceStreamFaultsHotplugAnd10MptsResume()
     ext.channelCount = kChannelCount;
     ext.triggerTimeSeconds = frame->triggerTimeSeconds;
     ext.revision = 1;
+    ext.adcSampleRateHz = frame->adcSampleRateHz;
     for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
         ext.channels[ch].samples = frame->samplesQ88[ch].data();
         ext.channels[ch].sampleCount = frame->pointsPerChannel;
@@ -554,6 +558,8 @@ void testUsb3VirtualDeviceStreamFaultsHotplugAnd10MptsResume()
     }
     CHECK(model.ingestExternalCapture(ext));
     CHECK(model.externalCapture() != nullptr);
+    CHECK(std::abs(frame->adcSampleRateHz - 250.0e6) < 1.0);
+    CHECK(model.statusHeader().sampleRate == "250 MSa/s");
 
     /* Inject faults: drop + seq jump + CRC corruption + slow consumer overflow */
     vdev->injectDropNextFrame();
@@ -705,6 +711,95 @@ int main()
     testUsb3Reserved();
     testUsb3V3TlvProtocolAndForwardCompat();
     testUsb3VirtualDeviceStreamFaultsHotplugAnd10MptsResume();
+    /* Verify extended AMP STATE? JSON parsing (rate + bidirectional UI fields + truncation rejection). */
+    {
+        RemoteScopeState ext{};
+        const std::string ampJson =
+            "{\"tb_ns\":2000,\"rate\":250000000,\"hpos\":-1250,\"mdepth\":3,\"atype\":2,\"ttype\":1,"
+            "\"xy\":1,\"ref\":1,\"rval\":1,\"rgen\":7,\"rch\":1,\"rsrc\":4,\"math\":1,\"mop\":2,\"lang\":1,"
+            "\"acq\":\"RUN\",\"trig_src\":2,\"trig_edge\":\"FALL\",\"trig_mv\":150,\"pers\":2,\"style\":0,\"int\":75,"
+            "\"ch\":[{\"on\":true,\"mv\":5000000,\"off\":3500000,\"c\":1,\"inv\":1,\"p\":1000},"
+            "{\"on\":true,\"mv\":500,\"off\":-50,\"c\":0,\"inv\":0,\"p\":1},"
+            "{\"on\":false,\"mv\":200,\"off\":0,\"c\":0,\"inv\":0,\"p\":1},"
+            "{\"on\":false,\"mv\":200,\"off\":0,\"c\":0,\"inv\":0,\"p\":1}]}";
+        CHECK(parseStateJson(ampJson, ext));
+        CHECK(ext.valid && ext.hasExtended);
+        CHECK(ext.sampleRateHz == 250000000ULL);
+        CHECK(ext.timebaseNsDiv == 2000U);
+        CHECK(ext.hposMilliDivs == -1250);
+        CHECK(ext.memoryDepth == 3U && ext.acqType == 2U && ext.trigType == 1U);
+        CHECK(ext.persistence == 2U && ext.traceStyle == 0U && ext.intensity == 75);
+        CHECK(ext.xyMode && ext.refEnabled && ext.refValid && ext.refGen == 7U &&
+              ext.refChannel == 1U && ext.refSource == 4U &&
+              ext.mathEnabled && ext.mathOp == 2U && ext.chinese);
+        CHECK(ext.channels[0].enabled && ext.channels[0].coupling == 1U && ext.channels[0].invert &&
+              ext.channels[0].probeRatio == 1000U && ext.channels[0].voltsPerDivMv == 5000000U &&
+              ext.channels[0].offsetMv == 3500000);
+        RemoteScopeState trunc{};
+        CHECK(!parseStateJson(ampJson.substr(0, ampJson.size() - 5), trunc));
+    }
+
+    /* Verify REF? snapshot export -> wire format -> parseRefLine -> import into Math-OFF model. */
+    {
+        ScopeModel srcModel;
+        srcModel.configureMath(true, MathOperation::Add, 0, 1);
+        srcModel.captureRefWaveform(kChannelCount);
+        CHECK(srcModel.refValid() && srcModel.refChannel() == kChannelCount);
+        ScopeModel::RefWaveformExport exp{};
+        CHECK(srcModel.exportRefWaveform(exp));
+        std::uint64_t vsB = 0, t0B = 0, spB = 0;
+        std::uint32_t vdB = 0, sdB = 0;
+        std::memcpy(&vsB, &exp.voltageScale, 8);
+        std::memcpy(&t0B, &exp.startTime, 8);
+        std::memcpy(&spB, &exp.spanSeconds, 8);
+        std::memcpy(&vdB, &exp.voltsPerDiv, 4);
+        std::memcpy(&sdB, &exp.secPerDiv, 4);
+        char line[1024]{};
+        const std::uint32_t refGen = srcModel.refGeneration();
+        int n = std::snprintf(line, sizeof(line), "R %u %u %u %08lX %016llX %016llX %016llX %08lX %08lX ",
+                              static_cast<unsigned>(exp.channel), exp.peakMode ? 1U : 0U,
+                              exp.capturedInverted ? 1U : 0U, static_cast<unsigned long>(refGen),
+                              static_cast<unsigned long long>(vsB), static_cast<unsigned long long>(t0B),
+                              static_cast<unsigned long long>(spB), static_cast<unsigned long>(vdB),
+                              static_cast<unsigned long>(sdB));
+        CHECK(n > 0);
+        static const char kHex[] = "0123456789ABCDEF";
+        std::size_t pos = static_cast<std::size_t>(n);
+        for(std::size_t i = 0; i < RemoteRefData::kSampleCount; ++i) {
+            const std::uint16_t u = static_cast<std::uint16_t>(exp.samples[i]);
+            line[pos++] = kHex[(u >> 12) & 0xFU];
+            line[pos++] = kHex[(u >> 8) & 0xFU];
+            line[pos++] = kHex[(u >> 4) & 0xFU];
+            line[pos++] = kHex[u & 0xFU];
+        }
+        line[pos] = '\0';
+        RemoteRefData parsed{};
+        CHECK(parseRefLine(line, parsed));
+        CHECK(parsed.valid && parsed.channel == kChannelCount && parsed.refGeneration == refGen);
+        ScopeModel dstModel; /* Math is OFF on dstModel! */
+        CHECK(!dstModel.mathEnabled());
+        ScopeModel::RefWaveformExport imp{};
+        imp.valid = parsed.valid;
+        imp.channel = parsed.channel;
+        imp.peakMode = parsed.peakMode;
+        imp.capturedInverted = parsed.inverted;
+        imp.voltageScale = parsed.voltageScale;
+        imp.startTime = parsed.startTime;
+        imp.spanSeconds = parsed.spanSeconds;
+        imp.voltsPerDiv = parsed.voltsPerDiv;
+        imp.secPerDiv = parsed.secPerDiv;
+        imp.samples = parsed.samples;
+        CHECK(dstModel.importRefWaveform(imp));
+        CHECK(dstModel.refValid() && dstModel.refChannel() == kChannelCount);
+        /* Verify imported time-domain M1 Ref preserves voltage scaling even when Math is switched to FFT. */
+        double loOff = 0.0, hiOff = 0.0;
+        CHECK(dstModel.sampleRefScreenRange(0.0, 1.0, loOff, hiOff));
+        dstModel.configureMath(true, MathOperation::Fft, 0, 1);
+        double loFft = 0.0, hiFft = 0.0;
+        CHECK(dstModel.sampleRefScreenRange(0.0, 1.0, loFft, hiFft));
+        CHECK(std::abs(loFft - loOff) < 1e-6 && std::abs(hiFft - hiOff) < 1e-6);
+    }
+
     std::puts("pc_host_tests PASSED (all assertions)");
     return 0;
 }

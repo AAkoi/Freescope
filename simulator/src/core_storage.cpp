@@ -806,7 +806,7 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
            !readBool(restoredRefCapturedInverted) ||
            !std::isfinite(restored.triggerUpperLevel) || !std::isfinite(restored.triggerLowerLevel) ||
            restored.triggerLowerLevel > restored.triggerUpperLevel ||
-           restoredRefChannel >= kChannelCount ||
+           restoredRefChannel >= kTraceCount ||
            !std::isfinite(restoredRefVoltsPerDiv) || restoredRefVoltsPerDiv <= 0.0f ||
            !std::isfinite(restoredRefSecPerDiv) || restoredRefSecPerDiv <= 0.0f ||
            !std::isfinite(restoredRefStartTime) || std::fabs(restoredRefStartTime) > 1.0e6 ||
@@ -923,7 +923,6 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
     if(restoredSelectedChannel >= kChannelCount || restoredSection < 0 || restoredSection >= 5 ||
        restoredActiveTile < 0 || restoredTraces.empty() ||
        !std::isfinite(restoredAutoTime) || !std::isfinite(restoredTriggerElapsed) ||
-       (restoredPage == MenuPage::Math && !restored.mathEnabled) ||
        (restored.historyFrame.has_value() &&
         (*restored.historyFrame < restoredTraces.front().index || *restored.historyFrame > restoredTraces.back().index)) ||
        static_cast<std::size_t>(restored.presetSlot) >= kSettingsSlotCount || restored.presetSlot < 0 ||
@@ -960,6 +959,8 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
     resetBus();
     refValid_ = restoredRefValid;
     refChannel_ = restoredRefChannel;
+    const bool allowMathRef = settings_.mathEnabled && settings_.mathOperation != MathOperation::Fft;
+    refSource_ = (restoredRefChannel == kChannelCount && !allowMathRef) ? 0U : restoredRefChannel;
     refVoltsPerDiv_ = restoredRefVoltsPerDiv;
     refSecPerDiv_ = restoredRefSecPerDiv;
     refStartTime_ = restoredRefStartTime;

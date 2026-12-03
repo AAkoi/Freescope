@@ -6,6 +6,7 @@
 
 #include "scope_format.hpp"
 #include "ui_draw.hpp"
+#include "ui_i18n.hpp"
 
 namespace freescope {
 using namespace ui;
@@ -155,13 +156,15 @@ void ScopeView::drawToast(lv_layer_t* layer)
     const int y = bottomLimit - height - 14;
     fillRect(layer, x, y, x + width - 1, y + height - 1, deepSlate());
     fillRect(layer, x, y, x + 5, y + height - 1, accent());
-    drawText(layer, toast.text, x + 20, y + 13, width - 40, font(FontSize::Small), textPrimary());
+    const auto txt = i18n::trDynamic(toast.text.view(), model_.isChinese());
+    drawText(layer, txt, x + 20, y + 13, width - 40, font(FontSize::Small), textPrimary());
     diagramHits_.push_back({{x, y, x + width - 1, y + height - 1}, HitToast, 0, 0});
 }
 
 void ScopeView::drawNotificationPopover(lv_layer_t* layer)
 {
     if(!infoOpen_) return;
+    const bool zh = model_.isChinese();
     constexpr int width = 420;
     constexpr int headerHeight = 42;
     constexpr int rowHeight = 48;
@@ -173,15 +176,15 @@ void ScopeView::drawNotificationPopover(lv_layer_t* layer)
     fillRect(layer, x, y, x + width - 1, y + height - 1, wellSlate());
     strokeRect(layer, x, y, x + width - 1, y + height - 1, deepSlate(), 1);
     fillRect(layer, x, y, x + width - 1, y + headerHeight - 1, deepSlate());
-    drawText(layer, "Notifications", x + 16, y + 11, 220, font(FontSize::Small, true), textPrimary());
+    drawText(layer, i18n::tr("Notifications", zh), x + 16, y + 11, 220, font(FontSize::Small, true), textPrimary());
     const int clearX = x + width - 94;
     fillRect(layer, clearX, y + 6, x + width - 7, y + headerHeight - 7, slateSteel());
-    drawText(layer, "Clear", clearX, y + 10, 87, font(FontSize::Tiny), textPrimary(), LV_TEXT_ALIGN_CENTER);
+    drawText(layer, i18n::tr("Clear", zh), clearX, y + 10, 87, font(FontSize::Tiny), textPrimary(), LV_TEXT_ALIGN_CENTER);
     diagramHits_.push_back({{x, y, x + width - 1, y + height - 1}, HitInfoPanel, 0, 0});
     diagramHits_.push_back({{clearX, y + 6, x + width - 7, y + headerHeight - 7}, HitInfoClear, 0, 0});
 
     if(items.empty()) {
-        drawText(layer, "No notifications", x + 16, y + headerHeight + 16, width - 32,
+        drawText(layer, i18n::tr("No notifications", zh), x + 16, y + headerHeight + 16, width - 32,
                  font(FontSize::Small), textSecondary());
         return;
     }
@@ -193,11 +196,12 @@ void ScopeView::drawNotificationPopover(lv_layer_t* layer)
         const std::string_view severityLabel = item.severity == NotificationSeverity::Error ? "Error" :
             (item.severity == NotificationSeverity::Warning ? "Warn" : "Info");
         fillRect(layer, x + 10, rowY + 8, x + 13, rowY + rowHeight - 9, severityColor);
-        drawText(layer, severityLabel, x + 20, rowY + 15, 42, font(FontSize::Tiny), textSecondary());
+        drawText(layer, i18n::tr(severityLabel, zh), x + 20, rowY + 15, 42, font(FontSize::Tiny), textSecondary());
         char timestamp[24]{};
         std::snprintf(timestamp, sizeof(timestamp), "%.0f s", item.timestampSeconds);
         drawText(layer, timestamp, x + 64, rowY + 15, 54, font(FontSize::Tiny), textSecondary());
-        drawText(layer, item.text, x + 126, rowY + 13, width - 138, font(FontSize::Small), textPrimary());
+        const auto itemTxt = i18n::trDynamic(item.text.view(), zh);
+        drawText(layer, itemTxt, x + 126, rowY + 13, width - 138, font(FontSize::Small), textPrimary());
         if(row + 1 < visible) {
             drawLine(layer, x + 14, rowY + rowHeight - 1, x + width - 14,
                      rowY + rowHeight - 1, deepSlate(), 1);
@@ -455,11 +459,14 @@ void ScopeView::drawDiagramPane(lv_layer_t* layer, const DiagramGeometry& g, int
         /* Magnify the visible window: the zoom pane spans the selected
            widthFraction of the main trace, so it always shows fewer cycles. */
         const double rows = static_cast<double>(zh);
-        for(std::uint32_t ch = 0; ch < kChannelCount; ++ch) {
-            if((mask & (1U << ch)) == 0U || !model_.channels()[ch].enabled) {
+        for(std::size_t ch = 0; ch < kTraceCount; ++ch) {
+            const bool isMath = (ch == kChannelCount);
+            const bool enabled = isMath ? (model_.mathEnabled() && model_.mathOperation() != MathOperation::Fft)
+                                        : model_.channels()[ch].enabled;
+            if((mask & (1U << ch)) == 0U || !enabled) {
                 continue;
             }
-            const lv_color_t color = channelColor(ch);
+            const lv_color_t color = isMath ? mathTeal() : channelColor(ch);
             int previousX = -1;
             int previousY = 0;
             for(int px = 0; px <= zw; px += 2) {
@@ -505,15 +512,17 @@ void ScopeView::drawTabs(lv_layer_t* layer, const DiagramGeometry& g)
     const std::size_t active = model_.activeDiagramSet();
     int x = g.areas[0].x1 + kAxisGutter + 12;
     const int y = g.areas[0].y1 + 4;
+    const bool zh = model_.isChinese();
     for(std::size_t i = 0; i < sets.size(); ++i) {
         const bool on = i == active;
         const bool closable = sets.size() > 1;
-        const int width = textWidth(sets[i].name, font(FontSize::Small)) + 36 + (closable ? 34 : 0);
+        const auto tabName = i18n::trDynamic(sets[i].name.view(), zh);
+        const int width = textWidth(tabName, font(FontSize::Small)) + 36 + (closable ? 34 : 0);
         fillRect(layer, x, y, x + width - 1, y + kTabH - 1, on ? slateSteel() : duskSlate());
         if(on) {
             fillRect(layer, x, y + kTabH - 3, x + width - 1, y + kTabH - 1, accent());
         }
-        drawText(layer, sets[i].name, x + 18, y + 4, width - 36, font(FontSize::Small),
+        drawText(layer, tabName, x + 18, y + 4, width - 36, font(FontSize::Small),
                  textPrimary());
         diagramHits_.push_back({{x, y, x + width - 1 - (closable ? 34 : 0), y + kTabH - 1}, 1,
                                 static_cast<int>(i), 0});
@@ -575,6 +584,7 @@ void ScopeView::drawResultTable(lv_layer_t* layer)
     if(!table.visible) {
         return;
     }
+    const bool zh = model_.isChinese();
     constexpr int kStrip = kResultTabH;
     const int top = kDiagramY + kDiagramH - kResultTableH;
     const int usableRight = model_.menuOpen() ? (kDialogArea.x1 - 8) : (kScreenW - 8);
@@ -590,16 +600,16 @@ void ScopeView::drawResultTable(lv_layer_t* layer)
     fillRect(layer, statisticsTab_ ? firstTabW : 0, top + kStrip - 2,
              (statisticsTab_ ? firstTabW : 0) + (statisticsTab_ ? secondTabW : firstTabW) - 1,
              top + kStrip - 1, accent());
-    drawText(layer, "Measure", 0, top + (kStrip - 20) / 2, firstTabW, font(FontSize::Small),
+    drawText(layer, i18n::tr("Measure", zh), 0, top + (kStrip - 20) / 2, firstTabW, font(FontSize::Small),
              statisticsTab_ ? textSecondary() : textPrimary(), LV_TEXT_ALIGN_CENTER);
-    drawText(layer, "Statistics", firstTabW, top + (kStrip - 20) / 2, secondTabW, font(FontSize::Small),
+    drawText(layer, i18n::tr("Statistics", zh), firstTabW, top + (kStrip - 20) / 2, secondTabW, font(FontSize::Small),
              statisticsTab_ ? textPrimary() : textSecondary(), LV_TEXT_ALIGN_CENTER);
 
     const auto& configured = model_.measurementResults();
     const int bodyTop = top + kStrip + 4;
     if(statisticsTab_) {
         if(configured.empty()) {
-            drawText(layer, "No configured measurements (click Add measurement in Measurement menu)",
+            drawText(layer, i18n::tr("No configured measurements (click Add measurement in Measurement menu)", zh),
                      16, bodyTop + 14, usableRight - 24, font(FontSize::Tiny), textSecondary());
             return;
         }
@@ -630,7 +640,7 @@ void ScopeView::drawResultTable(lv_layer_t* layer)
         const int colW = std::max(100, (usableRight - 24) / 7);
         const char* headers[7] = {"Item", "Current", "Mean", "Min", "Max", "StdDev", "Count"};
         for(int c = 0; c < 7; ++c) {
-            drawText(layer, headers[c], 12 + c * colW, bodyTop, colW - 6, font(FontSize::Tiny),
+            drawText(layer, i18n::tr(headers[c], zh), 12 + c * colW, bodyTop, colW - 6, font(FontSize::Tiny),
                      textSecondary(), c == 0 ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_RIGHT);
         }
         drawLine(layer, 12, bodyTop + 19, usableRight - 12, bodyTop + 19, deepSlate(), 1);
@@ -646,7 +656,7 @@ void ScopeView::drawResultTable(lv_layer_t* layer)
             else {
                 itemLabel = "M1 ";
             }
-            itemLabel.append(shortMeasurementName(r.type));
+            itemLabel.append(i18n::tr(shortMeasurementName(r.type), zh));
             const lv_color_t chCol = r.source < kChannelCount ? channelColor(r.source) : mathTeal();
             drawText(layer, itemLabel, 12, ry, colW - 6, font(FontSize::Tiny, true), chCol);
             const auto curr = r.valid ? formatResultMetric(r.type, r.current) : FixedString<63>("---");

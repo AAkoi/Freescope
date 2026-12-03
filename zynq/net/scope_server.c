@@ -188,6 +188,53 @@ size_t freescope_scope_server_handle_command(const char *line, char *out, size_t
         out[length] = '\0';
         return length;
     }
+    if (strcmp(line, "REF?") == 0) {
+        FreescopeAmpRefSnapshot ref;
+        uint32_t gen = 0u;
+        if (!freescope_amp_ref_copy(g_amp_ipc, &ref, &gen) || !ref.valid) {
+            static const char kNone[] = "NONE\n";
+            if (out_cap < sizeof(kNone)) return 0u;
+            memcpy(out, kNone, sizeof(kNone));
+            return sizeof(kNone) - 1u;
+        }
+        uint64_t vs_bits = 0u, t0_bits = 0u, sp_bits = 0u;
+        uint32_t vd_bits = 0u, sd_bits = 0u;
+        memcpy(&vs_bits, &ref.voltage_scale, sizeof(vs_bits));
+        memcpy(&t0_bits, &ref.start_time, sizeof(t0_bits));
+        memcpy(&sp_bits, &ref.span_seconds, sizeof(sp_bits));
+        memcpy(&vd_bits, &ref.volts_per_div, sizeof(vd_bits));
+        memcpy(&sd_bits, &ref.sec_per_div, sizeof(sd_bits));
+        /* Fixed exact length: "R c p i " (8) + gen (9) + 3*(16+1) + 2*(8+1) + 512 + "\n\0" = 600 bytes */
+        if (out_cap < 86u + FREESCOPE_AMP_REF_SAMPLES * 4u + 2u) return 0u;
+        static const char kHex[] = "0123456789ABCDEF";
+        size_t pos = 0u;
+        out[pos++] = 'R'; out[pos++] = ' ';
+        out[pos++] = (char)('0' + (ref.channel < 5u ? ref.channel : 0u)); out[pos++] = ' ';
+        out[pos++] = ref.peak_mode ? '1' : '0'; out[pos++] = ' ';
+        out[pos++] = ref.inverted ? '1' : '0'; out[pos++] = ' ';
+        for (int sh = 28; sh >= 0; sh -= 4) out[pos++] = kHex[(ref.ref_generation >> sh) & 0xFu];
+        out[pos++] = ' ';
+        uint64_t f64[3] = {vs_bits, t0_bits, sp_bits};
+        for (size_t k = 0u; k < 3u; ++k) {
+            for (int sh = 60; sh >= 0; sh -= 4) out[pos++] = kHex[(f64[k] >> sh) & 0xFu];
+            out[pos++] = ' ';
+        }
+        uint32_t f32[2] = {vd_bits, sd_bits};
+        for (size_t k = 0u; k < 2u; ++k) {
+            for (int sh = 28; sh >= 0; sh -= 4) out[pos++] = kHex[(f32[k] >> sh) & 0xFu];
+            out[pos++] = ' ';
+        }
+        for (size_t i = 0u; i < FREESCOPE_AMP_REF_SAMPLES; ++i) {
+            uint16_t u = (uint16_t)ref.samples[i];
+            out[pos++] = kHex[(u >> 12) & 0xFu];
+            out[pos++] = kHex[(u >> 8) & 0xFu];
+            out[pos++] = kHex[(u >> 4) & 0xFu];
+            out[pos++] = kHex[u & 0xFu];
+        }
+        out[pos++] = '\n';
+        out[pos] = '\0';
+        return pos;
+    }
     if (is_amp_scope_command(line)) {
         if (strlen(line) >= FREESCOPE_AMP_COMMAND_BYTES) {
             const char too_long[] = "ERR command too long\n";

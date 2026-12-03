@@ -50,7 +50,8 @@ int probeIndexFromRatio(std::uint16_t ratio)
 
 double effectiveChannelOffsetVolts(const ChannelState& ch)
 {
-    return (ch.offsetVolts + ch.offsetDivisions * ch.voltsPerDivision) * probeScaleOf(ch.probeRatioIndex);
+    const double sign = ch.invert ? -1.0 : 1.0;
+    return (ch.offsetVolts * sign + ch.offsetDivisions * ch.voltsPerDivision) * probeScaleOf(ch.probeRatioIndex);
 }
 
 void setVerticalDropdownInModel(ScopeModel& model, std::size_t ch, int section,
@@ -156,9 +157,27 @@ HostController::ControlSnapshot HostController::captureSnapshot(const ScopeModel
     snap.running = model.isRunning();
     snap.captureMode = model.captureMode();
     snap.secondsPerDivision = model.secondsPerDivision();
+    snap.horizontalPosDivs = model.horizontalPositionDivisions();
     snap.triggerSource = model.triggerSource();
     snap.triggerLevelVolts = model.triggerLevelVolts();
     snap.triggerSlope = model.triggerSlope();
+    snap.triggerType = model.triggerType();
+    snap.memoryDepth = model.memoryDepth();
+    snap.acqMode = model.acquisitionMode();
+    snap.persistence = model.displaySettings().persistence;
+    snap.traceStyle = model.displaySettings().traceStyle;
+    snap.intensity = model.displaySettings().intensity;
+    snap.xyMode = model.xyMode();
+    snap.autoSetGen = model.autoSetGeneration();
+    snap.selectedChannel = model.selectedChannelIndex();
+    snap.refGen = model.refGeneration();
+    snap.refValid = model.refValid();
+    snap.refEnabled = model.refEnabled();
+    snap.refChannel = model.refChannel();
+    snap.refSource = model.refSource();
+    snap.mathEnabled = model.mathEnabled();
+    snap.mathOp = model.mathOperation();
+    snap.chinese = model.isChinese();
     const auto& channels = model.channels();
     for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
         snap.chEnabled[ch] = channels[ch].enabled;
@@ -195,6 +214,11 @@ void HostController::startActiveTransport(ScopeModel& model)
     }
     transport_ = std::shared_ptr<ITransport>(createTransport(cfg).release());
     lastRemoteStateVersion_ = 0;
+    lastConnectionEpoch_ = 0;
+    lastRemoteRefGen_ = 0;
+    lastRemoteRefWasAuthoritative_ = false;
+    connectedFrameIngested_ = false;
+    pendingRemoteRefCapture_ = false;
     lastSynced_ = captureSnapshot(model);
     lastSyncedRevision_ = model.revision();
     if(transport_) {
@@ -216,6 +240,11 @@ void HostController::stopActiveTransport(ScopeModel& model)
     }
     model.clearExternalCapture();
     lastRemoteStateVersion_ = 0;
+    lastConnectionEpoch_ = 0;
+    lastRemoteRefGen_ = 0;
+    lastRemoteRefWasAuthoritative_ = false;
+    connectedFrameIngested_ = false;
+    pendingRemoteRefCapture_ = false;
     lastSynced_ = captureSnapshot(model);
     lastSyncedRevision_ = model.revision();
 }
@@ -505,6 +534,9 @@ void HostController::applyRemoteStateToModel(ScopeModel& model, const RemoteScop
         const double effVDiv = model.channels()[ch].voltsPerDivision * probe;
         if(effVDiv > 0.0) {
             const double offDivs = (static_cast<double>(rch.offsetMv) * 1e-3) / effVDiv;
+            if(!nearlyEqual(model.channels()[ch].offsetVolts, 0.0, 1e-4, 1e-6)) {
+                model.setChannelOffsetVolts(ch, 0.0);
+            }
             if(!nearlyEqual(model.channels()[ch].offsetDivisions, offDivs, 1e-3, 1e-3)) {
                 model.setChannelOffsetDivisions(ch, offDivs);
             }
@@ -513,6 +545,107 @@ void HostController::applyRemoteStateToModel(ScopeModel& model, const RemoteScop
     const double trigV = static_cast<double>(remote.trigLevelMv) * 1e-3;
     if(!nearlyEqual(model.triggerLevelVolts(), trigV)) {
         model.setTriggerLevelVolts(trigV);
+    }
+
+    if(remote.hasExtended) {
+        const double hposDivs = static_cast<double>(remote.hposMilliDivs) * 1e-3;
+        if(!nearlyEqual(model.horizontalPositionDivisions(), hposDivs, 1e-3, 1e-3)) {
+            model.setHorizontalPositionDivisions(hposDivs);
+        }
+        const auto wantDepth = static_cast<MemoryDepth>(std::min<unsigned>(remote.memoryDepth, 4U));
+        if(model.memoryDepth() != wantDepth) {
+            model.setMemoryDepth(wantDepth);
+        }
+        const auto wantAcq = static_cast<AcquisitionMode>(std::min<unsigned>(remote.acqType, 4U));
+        if(model.acquisitionMode() != wantAcq) {
+            model.setAcquisitionMode(wantAcq, model.averageCount());
+        }
+        const auto wantTrigType = static_cast<TriggerType>(std::min<unsigned>(remote.trigType, 4U));
+        if(model.triggerType() != wantTrigType) {
+            model.configureTrigger(wantTrigType, model.triggerSlope(),
+                                   model.pulseCondition(), model.pulseWidthSeconds(),
+                                   model.triggerNoiseReject());
+        }
+        const auto wantPers = static_cast<PersistenceMode>(std::min<unsigned>(remote.persistence, 2U));
+        if(model.displaySettings().persistence != wantPers) {
+            model.setPersistenceMode(wantPers);
+        }
+        const auto wantStyle = remote.traceStyle == 0U ? TraceStyle::Dots : TraceStyle::Vectors;
+        if(model.displaySettings().traceStyle != wantStyle) {
+            model.setTraceStyle(wantStyle);
+        }
+        const int wantInt = std::clamp<int>(remote.intensity, 0, 100);
+        if(model.displaySettings().intensity != wantInt) {
+            model.setDisplayIntensity(false, wantInt);
+        }
+        if(model.xyMode() != remote.xyMode) {
+            model.setXyMode(remote.xyMode);
+        }
+        const auto wantMathOp = static_cast<MathOperation>(std::min<unsigned>(remote.mathOp, 9U));
+        if(model.mathEnabled() != remote.mathEnabled || model.mathOperation() != wantMathOp) {
+            model.configureMath(remote.mathEnabled, wantMathOp,
+                                model.mathSourceA(), model.mathSourceB());
+        }
+        if(!remote.refValid) {
+            pendingRemoteRefCapture_ = false;
+            lastRemoteRefGen_ = remote.refGen;
+            lastRemoteRefWasAuthoritative_ = true;
+            if(model.refValid()) {
+                model.clearRefWaveform();
+            }
+        }
+        else {
+            const bool haveAuthRef = (remote.refData.valid && remote.refData.refGeneration == remote.refGen);
+            const bool needRef = (!model.refValid() || remote.refGen != lastRemoteRefGen_ ||
+                                  model.refChannel() != remote.refChannel ||
+                                  (haveAuthRef && !lastRemoteRefWasAuthoritative_));
+            if(needRef) {
+                if(haveAuthRef) {
+                    ScopeModel::RefWaveformExport exp{};
+                    exp.valid = true;
+                    exp.channel = remote.refData.channel;
+                    exp.peakMode = remote.refData.peakMode;
+                    exp.capturedInverted = remote.refData.inverted;
+                    exp.voltageScale = remote.refData.voltageScale;
+                    exp.startTime = remote.refData.startTime;
+                    exp.spanSeconds = remote.refData.spanSeconds;
+                    exp.voltsPerDiv = remote.refData.voltsPerDiv;
+                    exp.secPerDiv = remote.refData.secPerDiv;
+                    exp.samples = remote.refData.samples;
+                    if(model.importRefWaveform(exp)) {
+                        lastRemoteRefGen_ = remote.refGen;
+                        lastRemoteRefWasAuthoritative_ = true;
+                        pendingRemoteRefCapture_ = false;
+                    }
+                }
+                else if(!remote.hasExtended &&
+                        (remote.refChannel < kChannelCount ||
+                         (model.mathEnabled() && model.mathOperation() != MathOperation::Fft))) {
+                    if(connectedFrameIngested_) {
+                        model.captureRefWaveform(remote.refChannel);
+                        lastRemoteRefGen_ = remote.refGen;
+                        lastRemoteRefWasAuthoritative_ = false;
+                        pendingRemoteRefCapture_ = false;
+                    }
+                    else {
+                        pendingRemoteRefCapture_ = true;
+                        pendingRemoteRefChannel_ = remote.refChannel;
+                        pendingRemoteRefSource_ = remote.refSource;
+                        pendingRemoteRefEnabled_ = remote.refEnabled;
+                        pendingRemoteRefGen_ = remote.refGen;
+                    }
+                }
+            }
+            if(model.refValid() && model.refEnabled() != remote.refEnabled) {
+                model.toggleRefWaveform();
+            }
+        }
+        if(remote.refSource < kTraceCount && model.refSource() != remote.refSource) {
+            model.setRefSource(remote.refSource);
+        }
+        if(model.isChinese() != remote.chinese) {
+            model.setLanguage(remote.chinese ? "Chinese" : "English");
+        }
     }
 
     lastSynced_ = captureSnapshot(model);
@@ -527,7 +660,116 @@ void HostController::syncModelChangesToDevice(const ScopeModel& model)
     const ControlSnapshot cur = captureSnapshot(model);
     secondsSinceUserEdit_ = 0.0;
 
-    transport_->setFallbackScaling(cur.chVoltsPerDiv, cur.secondsPerDivision, 100.0e6);
+    transport_->setFallbackScaling(cur.chVoltsPerDiv, cur.secondsPerDivision, model.effectiveSampleRateHz());
+
+    /* Sync channel frontend config (enable, probe, coupling, invert) BEFORE AutoSet so
+       enabling/selecting a channel immediately before AutoSet is never dropped. */
+    for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+        const std::string prefix = "CH" + std::to_string(ch + 1);
+        if(cur.chEnabled[ch] != lastSynced_.chEnabled[ch]) {
+            transport_->enqueueCommand(prefix + (cur.chEnabled[ch] ? ":STATE ON" : ":STATE OFF"));
+        }
+        if(cur.chProbeIndex[ch] != lastSynced_.chProbeIndex[ch]) {
+            static constexpr int kProbes[4] = {1, 10, 100, 1000};
+            transport_->enqueueCommand(prefix + ":PROBE " +
+                                       std::to_string(kProbes[std::clamp(cur.chProbeIndex[ch], 0, 3)]));
+        }
+        if(cur.chCoupling[ch] != lastSynced_.chCoupling[ch]) {
+            const char* cStr = cur.chCoupling[ch] == Coupling::AC ? ":COUP AC"
+                                                                  : (cur.chCoupling[ch] == Coupling::GND ? ":COUP GND" : ":COUP DC");
+            transport_->enqueueCommand(prefix + cStr);
+        }
+        if(cur.chInvert[ch] != lastSynced_.chInvert[ch]) {
+            transport_->enqueueCommand(prefix + (cur.chInvert[ch] ? ":INV ON" : ":INV OFF"));
+        }
+    }
+
+    const bool autoSetTriggered = (cur.autoSetGen != lastSynced_.autoSetGen);
+    if(autoSetTriggered) {
+        const unsigned sel = static_cast<unsigned>(std::min<std::size_t>(cur.selectedChannel, kChannelCount - 1U) + 1U);
+        transport_->enqueueCommand("UI:SELECT " + std::to_string(sel));
+        transport_->enqueueCommand("ACQ:AUTO");
+    }
+
+    if(cur.memoryDepth != lastSynced_.memoryDepth) {
+        static constexpr const char* kDepthCmds[5] = {"AUTO", "4K", "64K", "1M", "10M"};
+        transport_->enqueueCommand(
+            std::string("ACQ:MDEPTH ") + kDepthCmds[std::clamp(static_cast<int>(cur.memoryDepth), 0, 4)]);
+    }
+
+    if(cur.acqMode != lastSynced_.acqMode) {
+        static constexpr const char* kAcqCmds[5] = {"SAMPLE", "PEAK", "HIRES", "AVG", "ENV"};
+        transport_->enqueueCommand(
+            std::string("ACQ:TYPE ") + kAcqCmds[std::clamp(static_cast<int>(cur.acqMode), 0, 4)]);
+    }
+
+    if(cur.triggerType != lastSynced_.triggerType) {
+        static constexpr const char* kTrigCmds[5] = {"EDGE", "WIDTH", "RUNT", "WINDOW", "SLEW"};
+        transport_->enqueueCommand(
+            std::string("TRIG:TYPE ") + kTrigCmds[std::clamp(static_cast<int>(cur.triggerType), 0, 4)]);
+    }
+
+    if(cur.persistence != lastSynced_.persistence) {
+        const char* p = cur.persistence == PersistenceMode::Short ? "SHORT"
+                                                                  : (cur.persistence == PersistenceMode::Infinite ? "INF" : "OFF");
+        transport_->enqueueCommand(std::string("DISP:PERS ") + p);
+    }
+
+    if(cur.traceStyle != lastSynced_.traceStyle) {
+        transport_->enqueueCommand(cur.traceStyle == TraceStyle::Dots ? "DISP:STYLE DOTS" : "DISP:STYLE VEC");
+    }
+
+    if(cur.intensity != lastSynced_.intensity) {
+        transport_->enqueueCommand("DISP:INT " + std::to_string(std::clamp(cur.intensity, 0, 100)));
+    }
+
+    if(cur.xyMode != lastSynced_.xyMode) {
+        transport_->enqueueCommand(cur.xyMode ? "DISP:XY ON" : "DISP:XY OFF");
+    }
+
+    if(cur.mathEnabled != lastSynced_.mathEnabled) {
+        transport_->enqueueCommand(cur.mathEnabled ? "UI:MATH ON" : "UI:MATH OFF");
+    }
+
+    if(cur.mathOp != lastSynced_.mathOp) {
+        transport_->enqueueCommand("UI:MATH OP " + std::to_string(static_cast<unsigned>(cur.mathOp)));
+    }
+
+    if(cur.refGen != lastSynced_.refGen) {
+        if(cur.refValid) {
+            transport_->enqueueCommand("UI:REF CAPTURE " + std::to_string(cur.refChannel + 1U));
+            if(!cur.refEnabled) {
+                transport_->enqueueCommand("UI:REF TOGGLE");
+            }
+            if(cur.refSource != cur.refChannel) {
+                transport_->enqueueCommand("UI:REF SOURCE " + std::to_string(cur.refSource + 1U));
+            }
+        }
+        else {
+            transport_->enqueueCommand("UI:REF CLEAR");
+            if(cur.refSource != lastSynced_.refSource) {
+                transport_->enqueueCommand("UI:REF SOURCE " + std::to_string(cur.refSource + 1U));
+            }
+        }
+    }
+    else {
+        if(cur.refSource != lastSynced_.refSource) {
+            transport_->enqueueCommand("UI:REF SOURCE " + std::to_string(cur.refSource + 1U));
+        }
+        if(cur.refEnabled != lastSynced_.refEnabled && cur.refValid) {
+            transport_->enqueueCommand("UI:REF TOGGLE");
+        }
+    }
+
+    if(cur.chinese != lastSynced_.chinese) {
+        transport_->enqueueCommand(cur.chinese ? "UI:LANG ZH" : "UI:LANG EN");
+    }
+
+    if(autoSetTriggered) {
+        lastSynced_ = cur;
+        lastSyncedRevision_ = model.revision();
+        return;
+    }
 
     if(cur.running != lastSynced_.running || cur.captureMode != lastSynced_.captureMode) {
         if(!cur.running) {
@@ -541,10 +783,16 @@ void HostController::syncModelChangesToDevice(const ScopeModel& model)
         }
     }
 
-    if(!nearlyEqual(cur.secondsPerDivision, lastSynced_.secondsPerDivision)) {
+    if(!nearlyEqual(cur.secondsPerDivision, lastSynced_.secondsPerDivision, 1e-4, 1e-12)) {
         const long nsDiv = std::clamp(
             static_cast<long>(std::lround(cur.secondsPerDivision * 1e9)), 20L, 500000000L);
         transport_->enqueueCommand("TIM:SCALE " + std::to_string(nsDiv));
+    }
+
+    if(!nearlyEqual(cur.horizontalPosDivs, lastSynced_.horizontalPosDivs, 1e-3, 1e-3)) {
+        const long hposMilli = std::clamp(
+            static_cast<long>(std::lround(cur.horizontalPosDivs * 1000.0)), -5000L, 5000L);
+        transport_->enqueueCommand("UI:HPOS " + std::to_string(hposMilli));
     }
 
     if(cur.triggerSource != lastSynced_.triggerSource) {
@@ -566,22 +814,6 @@ void HostController::syncModelChangesToDevice(const ScopeModel& model)
 
     for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
         const std::string prefix = "CH" + std::to_string(ch + 1);
-        if(cur.chEnabled[ch] != lastSynced_.chEnabled[ch]) {
-            transport_->enqueueCommand(prefix + (cur.chEnabled[ch] ? ":STATE ON" : ":STATE OFF"));
-        }
-        if(cur.chProbeIndex[ch] != lastSynced_.chProbeIndex[ch]) {
-            static constexpr int kProbes[4] = {1, 10, 100, 1000};
-            transport_->enqueueCommand(prefix + ":PROBE " +
-                                       std::to_string(kProbes[std::clamp(cur.chProbeIndex[ch], 0, 3)]));
-        }
-        if(cur.chCoupling[ch] != lastSynced_.chCoupling[ch]) {
-            const char* cStr = cur.chCoupling[ch] == Coupling::AC ? ":COUP AC"
-                                                                  : (cur.chCoupling[ch] == Coupling::GND ? ":COUP GND" : ":COUP DC");
-            transport_->enqueueCommand(prefix + cStr);
-        }
-        if(cur.chInvert[ch] != lastSynced_.chInvert[ch]) {
-            transport_->enqueueCommand(prefix + (cur.chInvert[ch] ? ":INV ON" : ":INV OFF"));
-        }
         if(!nearlyEqual(cur.chVoltsPerDiv[ch], lastSynced_.chVoltsPerDiv[ch])) {
             const long mv = std::clamp(
                 static_cast<long>(std::lround(cur.chVoltsPerDiv[ch] * 1000.0)), 10L, 5000000L);
@@ -589,7 +821,7 @@ void HostController::syncModelChangesToDevice(const ScopeModel& model)
         }
         if(!nearlyEqual(cur.chOffsetVolts[ch], lastSynced_.chOffsetVolts[ch])) {
             const long mv = std::clamp(
-                static_cast<long>(std::lround(cur.chOffsetVolts[ch] * 1000.0)), -5000000L, 5000000L);
+                static_cast<long>(std::lround(cur.chOffsetVolts[ch] * 1000.0)), -50000000L, 50000000L);
             transport_->enqueueCommand(prefix + ":OFFSET " + std::to_string(mv));
         }
     }
@@ -617,39 +849,94 @@ void HostController::tick(ScopeModel& model, ScopeView& view, double dtSeconds)
 
     if(transport_) {
         const TransportStats st = transport_->stats();
+        if(st.connectionEpoch != lastConnectionEpoch_) {
+            lastConnectionEpoch_ = st.connectionEpoch;
+            connectedFrameIngested_ = false;
+            lastRemoteRefGen_ = 0;
+            lastRemoteRefWasAuthoritative_ = false;
+            pendingRemoteRefCapture_ = false;
+        }
         if(st.remoteState.valid && st.remoteStateVersion != lastRemoteStateVersion_ &&
            (lastRemoteStateVersion_ == 0 || secondsSinceUserEdit_ >= 0.5)) {
             applyRemoteStateToModel(model, st.remoteState);
+            const double rateHz = st.remoteState.sampleRateHz > 0
+                                      ? static_cast<double>(st.remoteState.sampleRateHz)
+                                      : model.effectiveSampleRateHz();
+            transport_->setFallbackScaling(lastSynced_.chVoltsPerDiv, lastSynced_.secondsPerDivision, rateHz);
             lastRemoteStateVersion_ = st.remoteStateVersion;
         }
 
         if(transport_->popLatestFrame(*pendingFrame_, displaySkippedFrames_)) {
-            if(model.isRunning() || ingestedFrames_ == 0) {
+            const bool staleConnectionFrame =
+                (st.connectionEpoch != 0 && pendingFrame_->connectionEpoch != st.connectionEpoch);
+            /* AMP CPU0 freezes the underlying capture on STOP and only re-slices the V1 display window
+               when timebase/hpos/vertical controls change; legacy non-AMP servers do not freeze phase on STOP. */
+            const bool ampStoppedV1Refresh = (!pendingFrame_->hasMetaV2 && st.remoteState.hasExtended);
+            if(!staleConnectionFrame &&
+               (model.isRunning() || !connectedFrameIngested_ || ampStoppedV1Refresh)) {
                 std::swap(activeFrame_, pendingFrame_);
+                const std::size_t nPts = std::max<std::size_t>(1, activeFrame_->pointsPerChannel);
                 ExternalCaptureView ext{};
                 ext.channelCount = kChannelCount;
-                ext.triggerTimeSeconds = activeFrame_->triggerTimeSeconds;
+                ext.preProcessedAc = !activeFrame_->hasMetaV2;
+                /* Zynq AMP V1 stream is already a screen-window slice across [screenTime(0), screenTime(1)]
+                   (with hpos, triggerDelay, busPan, and current timebase baked in). Map [screenTime(0),
+                   screenTime(1)] directly onto samples [0 .. nPts - 1] so all offsets & timebase transitions stay exact. */
+                const double t0 = model.screenTime(0.0);
+                const double t1 = model.screenTime(1.0);
+                const double v1Span = std::max(1e-12, t1 - t0);
+                const double v1EffRate = (nPts > 1U) ? (static_cast<double>(nPts - 1U) / v1Span)
+                                                     : activeFrame_->effectiveSampleRateHz;
+                ext.triggerTimeSeconds = activeFrame_->hasMetaV2 ? activeFrame_->triggerTimeSeconds : (-t0);
                 ext.revision = ++ingestedFrames_;
+                ext.adcSampleRateHz = (!activeFrame_->hasMetaV2 && st.remoteState.valid && st.remoteState.sampleRateHz > 0)
+                                          ? static_cast<double>(st.remoteState.sampleRateHz)
+                                          : activeFrame_->adcSampleRateHz;
                 for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
                     auto& dst = ext.channels[ch];
+                    const bool inv = model.channels()[ch].invert;
+                    if(!activeFrame_->hasMetaV2 && inv) {
+                        /* Zynq AMP V1 samples already include channel inversion; undo it before
+                           ingesting so ScopeModel's displayDivisions()/measurements invert once. */
+                        for(std::size_t i = 0; i < nPts; ++i) {
+                            const int neg = -static_cast<int>(activeFrame_->samplesQ88[ch][i]);
+                            activeFrame_->samplesQ88[ch][i] = static_cast<std::int16_t>(std::clamp(neg, -32768, 32767));
+                        }
+                    }
                     dst.samples = activeFrame_->samplesQ88[ch].data();
                     dst.maximumSamples = nullptr;
-                    dst.sampleCount = std::max<std::size_t>(1, activeFrame_->pointsPerChannel);
+                    dst.sampleCount = nPts;
                     dst.firstSample = 0;
-                    dst.sampleRateHz = activeFrame_->effectiveSampleRateHz;
-                    dst.voltsPerCode = activeFrame_->voltsPerCode[ch] > 0.0
+                    dst.sampleRateHz = activeFrame_->hasMetaV2 ? activeFrame_->effectiveSampleRateHz : v1EffRate;
+                    const double unprobedVCode = 5.0 * model.channels()[ch].voltsPerDivision / 125.0;
+                    dst.voltsPerCode = (activeFrame_->hasMetaV2 && activeFrame_->voltsPerCode[ch] > 0.0)
                                            ? activeFrame_->voltsPerCode[ch]
-                                           : (5.0 * model.channels()[ch].voltsPerDivision / 125.0);
-                    const double probe = probeScaleOf(model.channels()[ch].probeRatioIndex);
-                    /* Zynq AMP V1 stream encodes screen-space divisions (with offsetDivisions baked in);
-                       undo the baked screen shift so true Volts & displayDivisions() never double-offset. */
+                                           : unprobedVCode;
+                    /* Zynq AMP V1 stream encodes screen-space divisions (with invert & offsetDivisions baked in);
+                       undo the baked screen shift in un-probed ADC volts so displayDivisions() matches 1:1. */
+                    const double sign = inv ? -1.0 : 1.0;
                     dst.offsetVolts = activeFrame_->hasMetaV2
                                           ? activeFrame_->offsetVolts[ch]
                                           : (-model.channels()[ch].offsetDivisions *
-                                             model.channels()[ch].voltsPerDivision * probe);
+                                             model.channels()[ch].voltsPerDivision * sign);
                     dst.measurements = activeFrame_->measurements[ch];
                 }
-                (void)model.ingestExternalCapture(ext);
+                if(model.ingestExternalCapture(ext)) {
+                    connectedFrameIngested_ = true;
+                }
+                if(pendingRemoteRefCapture_ && connectedFrameIngested_) {
+                    model.captureRefWaveform(pendingRemoteRefChannel_);
+                    lastRemoteRefGen_ = pendingRemoteRefGen_;
+                    pendingRemoteRefCapture_ = false;
+                    if(model.refValid() && model.refEnabled() != pendingRemoteRefEnabled_) {
+                        model.toggleRefWaveform();
+                    }
+                    if(pendingRemoteRefSource_ < kTraceCount && model.refSource() != pendingRemoteRefSource_) {
+                        model.setRefSource(pendingRemoteRefSource_);
+                    }
+                    lastSynced_ = captureSnapshot(model);
+                    lastSyncedRevision_ = model.revision();
+                }
             }
         }
     }

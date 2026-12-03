@@ -160,8 +160,12 @@ double ScopeModel::sampleAnalogVoltage(std::size_t ch, double t) const
             const double countD = static_cast<double>(capture.sampleCount);
             position = std::fmod(position, countD);
             if(position < 0.0) position += countD;
-        } else if(position < 0.0 || position > static_cast<double>(capture.sampleCount - 1)) {
-            return 0.0;
+        } else {
+            const double maxPos = static_cast<double>(capture.sampleCount - 1);
+            if(position < -1e-6 || position > maxPos + 1e-6) {
+                return 0.0;
+            }
+            position = std::clamp(position, 0.0, maxPos);
         }
         const auto firstRaw = static_cast<std::size_t>(position) % capture.sampleCount;
         const std::size_t rollOff = externalCapture_.rollSampleOffset % capture.sampleCount;
@@ -197,7 +201,9 @@ double ScopeModel::sampleAnalogVoltage(std::size_t ch, double t) const
             code = firstCode + (nextCode - firstCode) * fraction;
         }
         const double rawVolts = code * (capture.voltsPerCode / 256.0) + capture.offsetVolts;
-        const double acShift = channel.coupling == Coupling::AC ? externalCaptureMeanVolts_[ch] : 0.0;
+        const double acShift = (channel.coupling == Coupling::AC && !externalCapture_.preProcessedAc)
+                                   ? externalCaptureMeanVolts_[ch]
+                                   : 0.0;
         return (rawVolts - acShift) * probe;
     }
     const auto& trace = currentTrace();

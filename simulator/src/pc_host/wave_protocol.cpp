@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 namespace freescope::pc_host {
 namespace {
@@ -530,6 +532,7 @@ bool decodeWaveFrame(const std::uint8_t* frameBytes, std::size_t frameLen,
        (!hasMetaV2 || rawSpan < windowSeconds * 0.85 || rawSpan > windowSeconds * 1.15)) {
         effectiveRate = static_cast<double>(hdr.pointCount - 1) / windowSeconds;
     }
+    out.adcSampleRateHz = nominalRate;
     out.effectiveSampleRateHz = effectiveRate;
     const std::int64_t trigOffPs = (hasMetaV3 && tlv.hasTriggerOffsetPs)
                                        ? tlv.triggerOffsetPs
@@ -581,7 +584,13 @@ bool decodeWaveFrame(const std::uint8_t* frameBytes, std::size_t frameLen,
 
 bool parseStateJson(std::string_view text, RemoteScopeState& out)
 {
-    if(text.find('{') == std::string_view::npos || text.find('}') == std::string_view::npos) {
+    while(!text.empty() && (text.front() == ' ' || text.front() == '\t' || text.front() == '\r' || text.front() == '\n')) {
+        text.remove_prefix(1);
+    }
+    while(!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r' || text.back() == '\n')) {
+        text.remove_suffix(1);
+    }
+    if(text.size() < 2 || text.front() != '{' || text.back() != '}') {
         return false;
     }
     RemoteScopeState parsed{};
@@ -632,6 +641,73 @@ bool parseStateJson(std::string_view text, RemoteScopeState& out)
     if(extractJsonInt(text, "\"crc\"", num)) {
         parsed.crcEnabled = (num != 0);
     }
+    if(extractJsonInt(text, "\"hpos\"", num)) {
+        parsed.hasExtended = true;
+        parsed.hposMilliDivs = static_cast<std::int32_t>(std::clamp<std::int64_t>(num, -5000, 5000));
+    }
+    if(extractJsonInt(text, "\"mdepth\"", num) && num >= 0 && num <= 4) {
+        parsed.hasExtended = true;
+        parsed.memoryDepth = static_cast<std::uint8_t>(num);
+    }
+    if(extractJsonInt(text, "\"atype\"", num) && num >= 0 && num <= 4) {
+        parsed.hasExtended = true;
+        parsed.acqType = static_cast<std::uint8_t>(num);
+    }
+    if(extractJsonInt(text, "\"ttype\"", num) && num >= 0 && num <= 4) {
+        parsed.hasExtended = true;
+        parsed.trigType = static_cast<std::uint8_t>(num);
+    }
+    if(extractJsonInt(text, "\"pers\"", num) && num >= 0 && num <= 2) {
+        parsed.hasExtended = true;
+        parsed.persistence = static_cast<std::uint8_t>(num);
+    }
+    if(extractJsonInt(text, "\"style\"", num) && num >= 0 && num <= 1) {
+        parsed.hasExtended = true;
+        parsed.traceStyle = static_cast<std::uint8_t>(num);
+    }
+    if(extractJsonInt(text, "\"int\"", num) && num >= 0 && num <= 100) {
+        parsed.hasExtended = true;
+        parsed.intensity = static_cast<std::int32_t>(num);
+    }
+    if(extractJsonInt(text, "\"xy\"", num)) {
+        parsed.hasExtended = true;
+        parsed.xyMode = (num != 0);
+    }
+    if(extractJsonInt(text, "\"ref\"", num)) {
+        parsed.hasExtended = true;
+        parsed.refEnabled = (num != 0);
+    }
+    if(extractJsonInt(text, "\"rval\"", num)) {
+        parsed.hasExtended = true;
+        parsed.refValid = (num != 0);
+    }
+    if(extractJsonInt(text, "\"rgen\"", num) && num >= 0) {
+        parsed.hasExtended = true;
+        parsed.refGen = static_cast<std::uint32_t>(num);
+    }
+    bool hasRefCh = false;
+    if(extractJsonInt(text, "\"rch\"", num) && num >= 0 && num <= 4) {
+        parsed.hasExtended = true;
+        parsed.refChannel = static_cast<std::uint8_t>(num);
+        hasRefCh = true;
+    }
+    if(extractJsonInt(text, "\"rsrc\"", num) && num >= 0 && num <= 4) {
+        parsed.hasExtended = true;
+        parsed.refSource = static_cast<std::uint8_t>(num);
+        if(!hasRefCh) parsed.refChannel = parsed.refSource;
+    }
+    if(extractJsonInt(text, "\"math\"", num)) {
+        parsed.hasExtended = true;
+        parsed.mathEnabled = (num != 0);
+    }
+    if(extractJsonInt(text, "\"mop\"", num) && num >= 0 && num <= 9) {
+        parsed.hasExtended = true;
+        parsed.mathOp = static_cast<std::uint8_t>(num);
+    }
+    if(extractJsonInt(text, "\"lang\"", num)) {
+        parsed.hasExtended = true;
+        parsed.chinese = (num != 0);
+    }
 
     const auto chPos = text.find("\"ch\"");
     if(chPos != std::string_view::npos) {
@@ -672,6 +748,75 @@ bool parseStateJson(std::string_view text, RemoteScopeState& out)
         }
     }
 
+    parsed.valid = true;
+    out = parsed;
+    return true;
+}
+
+bool parseRefLine(std::string_view text, RemoteRefData& out)
+{
+    out = RemoteRefData{};
+    while(!text.empty() && (text.front() == ' ' || text.front() == '\t' || text.front() == '\r' || text.front() == '\n')) {
+        text.remove_prefix(1);
+    }
+    while(!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r' || text.back() == '\n')) {
+        text.remove_suffix(1);
+    }
+    if(text.size() < 2 || text[0] != 'R' || text[1] != ' ') {
+        return false;
+    }
+    std::string buf(text);
+    unsigned ch = 0, peak = 0, inv = 0;
+    unsigned long genBits = 0;
+    unsigned long long vsBits = 0, t0Bits = 0, spBits = 0;
+    unsigned long vdBits = 0, sdBits = 0;
+    int hexPos = 0;
+    if(std::sscanf(buf.c_str(), "R %u %u %u %lX %llX %llX %llX %lX %lX %n",
+                   &ch, &peak, &inv, &genBits, &vsBits, &t0Bits, &spBits, &vdBits, &sdBits, &hexPos) != 9) {
+        return false;
+    }
+    if(ch > 4U || hexPos <= 0) return false;
+    const std::size_t expectedHex = RemoteRefData::kSampleCount * 4U;
+    if(buf.size() < static_cast<std::size_t>(hexPos) + expectedHex) {
+        return false;
+    }
+    auto hexVal = [](char c) -> int {
+        if(c >= '0' && c <= '9') return c - '0';
+        if(c >= 'A' && c <= 'F') return 10 + (c - 'A');
+        if(c >= 'a' && c <= 'f') return 10 + (c - 'a');
+        return -1;
+    };
+    RemoteRefData parsed{};
+    parsed.channel = static_cast<std::uint8_t>(ch);
+    parsed.peakMode = (peak != 0U);
+    parsed.inverted = (inv != 0U);
+    parsed.refGeneration = static_cast<std::uint32_t>(genBits);
+    std::uint64_t vsU64 = static_cast<std::uint64_t>(vsBits);
+    std::uint64_t t0U64 = static_cast<std::uint64_t>(t0Bits);
+    std::uint64_t spU64 = static_cast<std::uint64_t>(spBits);
+    std::uint32_t vdU32 = static_cast<std::uint32_t>(vdBits);
+    std::uint32_t sdU32 = static_cast<std::uint32_t>(sdBits);
+    std::memcpy(&parsed.voltageScale, &vsU64, sizeof(parsed.voltageScale));
+    std::memcpy(&parsed.startTime, &t0U64, sizeof(parsed.startTime));
+    std::memcpy(&parsed.spanSeconds, &spU64, sizeof(parsed.spanSeconds));
+    std::memcpy(&parsed.voltsPerDiv, &vdU32, sizeof(parsed.voltsPerDiv));
+    std::memcpy(&parsed.secPerDiv, &sdU32, sizeof(parsed.secPerDiv));
+    if(!std::isfinite(parsed.voltageScale) || parsed.voltageScale <= 0.0 ||
+       !std::isfinite(parsed.startTime) || !std::isfinite(parsed.spanSeconds) || parsed.spanSeconds <= 0.0 ||
+       !std::isfinite(parsed.voltsPerDiv) || parsed.voltsPerDiv <= 0.0f ||
+       !std::isfinite(parsed.secPerDiv) || parsed.secPerDiv <= 0.0f) {
+        return false;
+    }
+    const char* hp = buf.c_str() + hexPos;
+    for(std::size_t i = 0; i < RemoteRefData::kSampleCount; ++i) {
+        const int h3 = hexVal(hp[i * 4U]);
+        const int h2 = hexVal(hp[i * 4U + 1U]);
+        const int h1 = hexVal(hp[i * 4U + 2U]);
+        const int h0 = hexVal(hp[i * 4U + 3U]);
+        if(h3 < 0 || h2 < 0 || h1 < 0 || h0 < 0) return false;
+        const std::uint16_t u = static_cast<std::uint16_t>((h3 << 12) | (h2 << 8) | (h1 << 4) | h0);
+        parsed.samples[i] = static_cast<std::int16_t>(u);
+    }
     parsed.valid = true;
     out = parsed;
     return true;

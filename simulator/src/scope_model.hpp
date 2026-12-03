@@ -168,6 +168,8 @@ struct ExternalCaptureView {
     double triggerTimeSeconds = 0.0;
     std::uint64_t revision = 0;
     std::size_t rollSampleOffset = 0;
+    double adcSampleRateHz = 0.0;
+    bool preProcessedAc = false;
 };
 
 enum class UiAction {
@@ -203,13 +205,32 @@ public:
         double x1Fraction = 1.0;
         double coveredSamples = 0.0;
     };
+    struct RefWaveformExport {
+        static constexpr std::size_t kExportSamples = 128;
+        bool valid = false;
+        std::uint8_t channel = 0;
+        bool peakMode = false;
+        bool capturedInverted = false;
+        double voltageScale = 1.0;
+        double startTime = -5.0e-6;
+        double spanSeconds = 10.0e-6;
+        float voltsPerDiv = 0.2f;
+        float secPerDiv = 1.0e-6f;
+        std::array<std::int16_t, kExportSamples> samples{};
+    };
 
     bool refEnabled() const;
     bool refValid() const;
     std::size_t refChannel() const { return refChannel_; }
+    std::size_t refSource() const { return refSource_; }
     double refSecondsPerDivision() const { return static_cast<double>(refSecPerDiv_); }
     double refVoltsPerDivision() const { return static_cast<double>(refVoltsPerDiv_); }
     bool refPeakMode() const { return refPeakMode_; }
+    double maxAdcSampleRateHz() const;
+    double effectiveSampleRateHz() const;
+    std::uint32_t autoSetGeneration() const { return autoSetGeneration_; }
+    std::string_view language() const { return settings_.language.view(); }
+    bool isChinese() const;
     RefScreenSpan refScreenSpan() const;
     bool sampleRefScreenRange(double screenFrac0, double screenFrac1,
                               double& outLoDiv, double& outHiDiv) const;
@@ -311,6 +332,7 @@ public:
     bool setTimebaseSecondsPerDivision(double secondsPerDivision);
     void dropChannel(std::size_t ch, std::size_t targetDiagram, DropZone zone);
     void setChannelOffsetDivisions(std::size_t ch, double divisions);
+    void setChannelOffsetVolts(std::size_t ch, double volts);
     void setCursorFraction(int which, double fraction);
     void setCursorYVolts(int which, double volts);
     void setZoomWindow(double centerFraction, double widthFraction);
@@ -318,9 +340,14 @@ public:
     void setTriggerLevelVolts(double volts);
     void setTriggerWindowLevels(double lowerVolts, double upperVolts);
     void setXyMode(bool enabled);
+    void setRefSource(std::size_t source);
     void captureRefWaveform();
+    void captureRefWaveform(std::size_t source);
+    bool exportRefWaveform(RefWaveformExport& out) const;
+    bool importRefWaveform(const RefWaveformExport& in);
     void toggleRefWaveform();
     void clearRefWaveform();
+    void setLanguage(std::string_view language);
     void setHorizontalPositionDivisions(double divisions);
     void setTileText(int index, std::string_view value);
     ValueUnitKind tileUnitKind(int index) const;
@@ -374,6 +401,12 @@ public:
     std::size_t storageSelectedIndex() const { return storageSelectedIndex_; }
     const std::array<StorageFileItem, kStorageFileListCapacity>& storageFiles() const { return storageFiles_; }
     void setStorageActionHandler(StorageActionHandler handler, void* ctx);
+    using PreAutoSetHook = void (*)(void* ctx);
+    void setPreAutoSetHook(PreAutoSetHook hook, void* ctx)
+    {
+        preAutoSetHook_ = hook;
+        preAutoSetCtx_ = ctx;
+    }
     void setStorageSnapshot(const StorageFileItem* items, std::size_t count,
                             bool sdOnline, std::string_view statusText);
     void requestStorageAction(StorageUiAction action, const char* arg = nullptr);
@@ -540,10 +573,12 @@ private:
     float refVoltsPerDiv_ = 0.2f;
     float refSecPerDiv_ = 1.0e-6f;
     std::uint8_t refChannel_ = 0;
+    std::uint8_t refSource_ = 0;
     bool refPeakMode_ = false;
     bool refCapturedInverted_ = false;
     bool refValid_ = false;
     std::uint32_t refGeneration_ = 0;
+    std::uint32_t autoSetGeneration_ = 0;
     EditGroup lastEditGroup_ = EditGroup::None;
     int lastEditTarget_ = -1;
     ExternalCaptureView externalCapture_{};
@@ -584,6 +619,8 @@ private:
     FixedString<63> storageStatus_{"Ready"};
     StorageActionHandler storageHandler_ = nullptr;
     void* storageHandlerCtx_ = nullptr;
+    PreAutoSetHook preAutoSetHook_ = nullptr;
+    void* preAutoSetCtx_ = nullptr;
 
     mutable std::uint64_t cachedRevision_ = 0;
     mutable std::uint64_t cachedWaveformRevision_ = 0;

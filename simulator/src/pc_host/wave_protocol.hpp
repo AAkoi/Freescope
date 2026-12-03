@@ -88,6 +88,8 @@ struct DecodedWaveFrame {
     bool crcChecked = false;
     bool crcValid = true;
     std::uint64_t receiveTimestampNs = 0;
+    std::uint64_t connectionEpoch = 0;
+    double adcSampleRateHz = 250.0e6;
     double effectiveSampleRateHz = 100.0e6;
     double triggerTimeSeconds = 0.0;
     std::size_t pointsPerChannel = 0;
@@ -107,6 +109,21 @@ struct RemoteChannelState {
     std::uint16_t probeRatio = 1;
 };
 
+struct RemoteRefData {
+    static constexpr std::size_t kSampleCount = 128;
+    bool valid = false;
+    std::uint8_t channel = 0;
+    bool peakMode = false;
+    bool inverted = false;
+    std::uint32_t refGeneration = 0;
+    double voltageScale = 1.0;
+    double startTime = -5.0e-6;
+    double spanSeconds = 10.0e-6;
+    float voltsPerDiv = 0.2f;
+    float secPerDiv = 1.0e-6f;
+    std::array<std::int16_t, kSampleCount> samples{};
+};
+
 struct RemoteScopeState {
     bool valid = false;
     std::uint8_t acqMode = 1; /* 0=STOP, 1=RUN, 2=SINGLE */
@@ -119,6 +136,24 @@ struct RemoteScopeState {
     bool trigRising = true;
     std::uint8_t trigEdge = 0; /* 0=RISE, 1=FALL, 2=BOTH */
     bool crcEnabled = true;
+    bool hasExtended = false;
+    std::int32_t hposMilliDivs = 0;
+    std::uint8_t memoryDepth = 0;
+    std::uint8_t acqType = 0;
+    std::uint8_t trigType = 0;
+    std::uint8_t persistence = 0;
+    std::uint8_t traceStyle = 0;
+    std::int32_t intensity = 100;
+    bool xyMode = false;
+    bool refValid = false;
+    bool refEnabled = false;
+    std::uint8_t refChannel = 0;
+    std::uint8_t refSource = 0;
+    std::uint32_t refGen = 0;
+    bool mathEnabled = false;
+    std::uint8_t mathOp = 0;
+    bool chinese = false;
+    RemoteRefData refData{};
     std::array<RemoteChannelState, kMaxWaveChannels> channels{};
 };
 
@@ -144,5 +179,6 @@ bool decodeWaveFrame(const std::uint8_t* frameBytes, std::size_t frameLen,
                      DecodedWaveFrame& out);
 
 bool parseStateJson(std::string_view text, RemoteScopeState& out);
+bool parseRefLine(std::string_view text, RemoteRefData& out);
 
 } // namespace freescope::pc_host

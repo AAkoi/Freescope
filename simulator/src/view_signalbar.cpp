@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "ui_draw.hpp"
+#include "ui_i18n.hpp"
 
 namespace freescope {
 using namespace ui;
@@ -51,8 +52,8 @@ void ScopeView::drawSignalBar(lv_layer_t* layer)
         drawText(layer, card.name, x + 10, kSignalBarY + 2, 60, font(FontSize::Small, true), hex(0x000000));
         drawLine(layer, x + kCardW - 30, kSignalBarY + 13, x + kCardW - 14, kSignalBarY + 13, hex(0x000000), 2);
         drawText(layer, card.scale, x + 10, kSignalBarY + 30, 150, font(FontSize::Value, true), textPrimary());
-        drawText(layer, card.bandwidth, x + 150, kSignalBarY + 34, 130, font(FontSize::Tiny), textPrimary(),
-                 LV_TEXT_ALIGN_RIGHT);
+        drawText(layer, i18n::tr(card.bandwidth.view(), model_.isChinese()), x + 150, kSignalBarY + 34, 130,
+                 font(FontSize::Tiny), textPrimary(), LV_TEXT_ALIGN_RIGHT);
         drawText(layer, card.coupling, x + 150, kSignalBarY + 54, 130, font(FontSize::Tiny), textPrimary(),
                  LV_TEXT_ALIGN_RIGHT);
         drawText(layer, card.offset, x + 10, kSignalBarY + 72, 120, font(FontSize::Tiny), textSecondary());
@@ -83,10 +84,12 @@ void ScopeView::drawSignalBar(lv_layer_t* layer)
     }
     /* Activator strip: state and labels come from the model so a lit Math or
        Spec key reflects the instrument, and every key is clickable. */
+    const bool zh = model_.isChinese();
     const auto& activators = model_.activators();
     static const lv_color_t strips[3] = {mathTeal(), refViolet(), specPink()};
     for(std::size_t i = 0; i < activators.size() && i < 3; ++i) {
-        drawActivator(layer, ax, strips[i], activators[i].plus ? "+" : "", activators[i].label,
+        const auto actLabel = i18n::trDynamic(activators[i].label.view(), zh);
+        drawActivator(layer, ax, strips[i], activators[i].plus ? "+" : "", actLabel.view(),
                       activators[i].active);
         signalHits_.push_back({{ax, kSignalBarY, ax + kActivatorW - 2, kScreenH - 1}, HitActivator,
                                static_cast<int>(i), 0});
@@ -98,7 +101,7 @@ void ScopeView::drawSignalBar(lv_layer_t* layer)
     fillRect(layer, menuX, kSignalBarY, kScreenW - 1, kScreenH - 1,
              open ? accent() : (pressed ? pressedBlue() : slateSteel()));
     drawIcon(layer, Icon::Menu, menuX + kMenuButtonW / 2, kSignalBarY + 34, textPrimary(), 0.9);
-    drawText(layer, "Menu", menuX, kSignalBarY + 60, kMenuButtonW, font(FontSize::Small), textPrimary(),
+    drawText(layer, i18n::tr("Menu", zh), menuX, kSignalBarY + 60, kMenuButtonW, font(FontSize::Small), textPrimary(),
              LV_TEXT_ALIGN_CENTER);
     signalHits_.push_back({{menuX, kSignalBarY, kScreenW - 1, kScreenH - 1}, HitMenu, 0, 0});
 }
@@ -177,7 +180,7 @@ void ScopeView::onSignalInput(lv_event_code_t code, const lv_point_t& p)
                 model_.dispatch(UiAction::SelectChannel, hit->a);
             }
             else if(hit->kind == HitActivator) {
-                /* Math opens Math; Ref opens Save/Recall setups; Spec toggles the spectrum. */
+                /* Math enables M1 if off & opens Math; Ref toggles/captures; Spec toggles spectrum. */
                 if(hit->a == 2) {
                     model_.dispatch(UiAction::Toolbar, static_cast<int>(ToolbarCommand::AddSpectrum));
                 }
@@ -185,10 +188,10 @@ void ScopeView::onSignalInput(lv_event_code_t code, const lv_point_t& p)
                     model_.toggleRefWaveform();
                 }
                 else {
-                    model_.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::Math));
-                    if(!model_.menuOpen()) {
-                        model_.dispatch(UiAction::ToggleMenu);
+                    if(!model_.mathEnabled()) {
+                        model_.configureMath(true, model_.mathOperation(), model_.mathSourceA(), model_.mathSourceB());
                     }
+                    model_.dispatch(UiAction::SelectPage, static_cast<int>(MenuPage::Math));
                 }
             }
             else {

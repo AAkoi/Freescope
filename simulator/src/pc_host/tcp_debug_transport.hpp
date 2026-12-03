@@ -50,7 +50,7 @@ private:
     bool recvExact(std::intptr_t sock, std::uint8_t* dst, std::size_t len);
     bool syncMagic(std::intptr_t sock, std::uint8_t headerOut[4]);
     void closeControlAndData();
-    void updateRemoteStateFromJson(std::string_view jsonText);
+    bool updateRemoteStateFromJson(std::string_view jsonText, std::intptr_t ctrlSock);
 
     TransportConfig config_;
     SpscRing<DecodedWaveFrame, 8> ring_;
@@ -58,6 +58,7 @@ private:
     std::atomic<bool> stopRequested_{false};
     std::atomic<TransportState> state_{TransportState::Disconnected};
     std::atomic<bool> streamReady_{false};
+    std::atomic<std::uint64_t> connectionEpoch_{0};
     std::atomic<FrameRecorder*> recorder_{nullptr};
 
     std::thread ctrlThread_;
@@ -75,6 +76,8 @@ private:
 
     mutable std::mutex statsMutex_;
     TransportStats stats_{};
+    std::uint32_t cachedRefGen_ = 0;
+    RemoteRefData cachedRefData_{};
 
     std::mutex sockMutex_;
     std::intptr_t ctrlSock_ = -1;

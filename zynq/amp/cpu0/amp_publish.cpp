@@ -134,6 +134,8 @@ void publishWave(std::uint32_t timestampUs)
     if (avg_new_capture && model.isRunning() && avg_count < avg_n) ++avg_count;
     const std::uint32_t avg_eff = avg_count > 0u ? avg_count : 1u;
 
+    std::uint64_t ch_mv[4]{};
+    std::int64_t ch_off_mv[4]{};
     for (std::size_t ch = 0u; ch < 4u; ++ch) {
         const auto& state = model.channels()[ch];
         const double probe = kProbeMults[std::clamp(state.probeRatioIndex, 0, 3)];
@@ -142,9 +144,15 @@ void publishWave(std::uint32_t timestampUs)
             wave.channel_mask |= static_cast<std::uint8_t>(1u << ch);
             ++enabled_count;
         }
-        wave.volts_per_div_uv[ch] = static_cast<std::uint32_t>(state.voltsPerDivision * probe * 1.0e6);
-        const double total_off_v = (state.offsetVolts + state.offsetDivisions * state.voltsPerDivision) * probe;
-        wave.offset_uv[ch] = static_cast<std::int32_t>(std::lround(total_off_v * 1.0e6));
+        const double vdiv_v = state.voltsPerDivision * probe;
+        const double total_off_v = (state.offsetVolts * sign + state.offsetDivisions * state.voltsPerDivision) * probe;
+        ch_mv[ch] = static_cast<std::uint64_t>(std::max<std::int64_t>(1, std::llround(vdiv_v * 1000.0)));
+        ch_off_mv[ch] = static_cast<std::int64_t>(std::llround(total_off_v * 1000.0));
+        wave.volts_per_div_uv[ch] = static_cast<std::uint32_t>(
+            std::clamp(std::llround(vdiv_v * 1.0e6), 1LL, static_cast<long long>(UINT32_MAX)));
+        wave.offset_uv[ch] = static_cast<std::int32_t>(
+            std::clamp(std::llround(total_off_v * 1.0e6),
+                       static_cast<long long>(INT32_MIN), static_cast<long long>(INT32_MAX)));
         wave.offset_div_milli[ch] = static_cast<std::int32_t>(state.offsetDivisions * 1000.0);
         wave.ch_coupling[ch] = static_cast<std::uint8_t>(
             (state.coupling == Coupling::AC ? 1u : (state.coupling == Coupling::GND ? 8u : 0u)) |
@@ -510,15 +518,31 @@ void publishWave(std::uint32_t timestampUs)
                           (model.triggerSlope() == TriggerSlope::Both ? "BOTH" : "RISE");
     const auto& disp = model.displaySettings();
     std::snprintf(wave.state_json, sizeof(wave.state_json),
-        "{\"tb_ns\":%lu,\"acq\":\"%s\",\"trig_src\":%u,\"trig_edge\":\"%s\",\"trig_mv\":%ld,\"model_revision\":%lu,"
+        "{\"tb_ns\":%lu,\"rate\":%llu,\"hpos\":%ld,\"mdepth\":%u,\"atype\":%u,\"ttype\":%u,\"xy\":%u,\"ref\":%u,\"rval\":%u,\"rgen\":%lu,\"rch\":%u,\"rsrc\":%u,\"math\":%u,\"mop\":%u,\"lang\":%u,"
+        "\"acq\":\"%s\",\"trig_src\":%u,\"trig_edge\":\"%s\",\"trig_mv\":%ld,\"model_revision\":%lu,"
         "\"pane_count\":%u,\"panes\":[%lu,%lu,%lu,%lu],\"cursor\":%u,\"menu\":%u,\"zoom\":%u,\"meas_on\":%u,\"sel\":%u,"
         "\"arr\":\"%s\",\"curx\":[%u,%u],\"pers\":%u,\"style\":%u,\"int\":%d,\"pgen\":%lu,\"ch\":["
-        "{\"on\":%s,\"mv\":%lu,\"off\":%ld,\"c\":%u,\"inv\":%u,\"p\":%u},"
-        "{\"on\":%s,\"mv\":%lu,\"off\":%ld,\"c\":%u,\"inv\":%u,\"p\":%u},"
-        "{\"on\":%s,\"mv\":%lu,\"off\":%ld,\"c\":%u,\"inv\":%u,\"p\":%u},"
-        "{\"on\":%s,\"mv\":%lu,\"off\":%ld,\"c\":%u,\"inv\":%u,\"p\":%u}],\"meas\":["
+        "{\"on\":%s,\"mv\":%llu,\"off\":%lld,\"c\":%u,\"inv\":%u,\"p\":%u},"
+        "{\"on\":%s,\"mv\":%llu,\"off\":%lld,\"c\":%u,\"inv\":%u,\"p\":%u},"
+        "{\"on\":%s,\"mv\":%llu,\"off\":%lld,\"c\":%u,\"inv\":%u,\"p\":%u},"
+        "{\"on\":%s,\"mv\":%llu,\"off\":%lld,\"c\":%u,\"inv\":%u,\"p\":%u}],\"meas\":["
         "[%ld,%ld,%ld,%ld],[%ld,%ld,%ld,%ld],[%ld,%ld,%ld,%ld],[%ld,%ld,%ld,%ld]]}",
-        static_cast<unsigned long>(wave.timebase_ns_div), model.isRunning() ? "RUN" : "STOP",
+        static_cast<unsigned long>(wave.timebase_ns_div),
+        static_cast<unsigned long long>(wave.sample_rate_hz),
+        static_cast<long>(std::lround(model.horizontalPositionDivisions() * 1000.0)),
+        static_cast<unsigned>(model.memoryDepth()),
+        static_cast<unsigned>(model.acquisitionMode()),
+        static_cast<unsigned>(model.triggerType()),
+        model.xyMode() ? 1u : 0u,
+        model.refEnabled() ? 1u : 0u,
+        model.refValid() ? 1u : 0u,
+        static_cast<unsigned long>(model.refGeneration()),
+        static_cast<unsigned>(model.refChannel()),
+        static_cast<unsigned>(model.refSource()),
+        model.mathEnabled() ? 1u : 0u,
+        static_cast<unsigned>(model.mathOperation()),
+        model.isChinese() ? 1u : 0u,
+        model.isRunning() ? "RUN" : "STOP",
         static_cast<unsigned>(wave.trig_source + 1u), edgeStr,
         static_cast<long>(wave.trig_level_uv / 1000), static_cast<unsigned long>(wave.model_revision),
         static_cast<unsigned>(wave.active_pane_count), static_cast<unsigned long>(wave.pane_masks[0]),
@@ -531,14 +555,40 @@ void publishWave(std::uint32_t timestampUs)
         static_cast<unsigned>(wave.cursor_x_milli[0]), static_cast<unsigned>(wave.cursor_x_milli[1]),
         static_cast<unsigned>(disp.persistence), static_cast<unsigned>(disp.traceStyle),
         disp.intensity, static_cast<unsigned long>(model.persistenceGeneration()),
-        model.channels()[0].enabled ? "true" : "false", static_cast<unsigned long>(wave.volts_per_div_uv[0] / 1000u), static_cast<long>(wave.offset_uv[0] / 1000), static_cast<unsigned>(model.channels()[0].coupling), model.channels()[0].invert ? 1u : 0u, kProbeInts[std::clamp(model.channels()[0].probeRatioIndex, 0, 3)],
-        model.channels()[1].enabled ? "true" : "false", static_cast<unsigned long>(wave.volts_per_div_uv[1] / 1000u), static_cast<long>(wave.offset_uv[1] / 1000), static_cast<unsigned>(model.channels()[1].coupling), model.channels()[1].invert ? 1u : 0u, kProbeInts[std::clamp(model.channels()[1].probeRatioIndex, 0, 3)],
-        model.channels()[2].enabled ? "true" : "false", static_cast<unsigned long>(wave.volts_per_div_uv[2] / 1000u), static_cast<long>(wave.offset_uv[2] / 1000), static_cast<unsigned>(model.channels()[2].coupling), model.channels()[2].invert ? 1u : 0u, kProbeInts[std::clamp(model.channels()[2].probeRatioIndex, 0, 3)],
-        model.channels()[3].enabled ? "true" : "false", static_cast<unsigned long>(wave.volts_per_div_uv[3] / 1000u), static_cast<long>(wave.offset_uv[3] / 1000), static_cast<unsigned>(model.channels()[3].coupling), model.channels()[3].invert ? 1u : 0u, kProbeInts[std::clamp(model.channels()[3].probeRatioIndex, 0, 3)],
+        model.channels()[0].enabled ? "true" : "false", static_cast<unsigned long long>(ch_mv[0]), static_cast<long long>(ch_off_mv[0]), static_cast<unsigned>(model.channels()[0].coupling), model.channels()[0].invert ? 1u : 0u, kProbeInts[std::clamp(model.channels()[0].probeRatioIndex, 0, 3)],
+        model.channels()[1].enabled ? "true" : "false", static_cast<unsigned long long>(ch_mv[1]), static_cast<long long>(ch_off_mv[1]), static_cast<unsigned>(model.channels()[1].coupling), model.channels()[1].invert ? 1u : 0u, kProbeInts[std::clamp(model.channels()[1].probeRatioIndex, 0, 3)],
+        model.channels()[2].enabled ? "true" : "false", static_cast<unsigned long long>(ch_mv[2]), static_cast<long long>(ch_off_mv[2]), static_cast<unsigned>(model.channels()[2].coupling), model.channels()[2].invert ? 1u : 0u, kProbeInts[std::clamp(model.channels()[2].probeRatioIndex, 0, 3)],
+        model.channels()[3].enabled ? "true" : "false", static_cast<unsigned long long>(ch_mv[3]), static_cast<long long>(ch_off_mv[3]), static_cast<unsigned>(model.channels()[3].coupling), model.channels()[3].invert ? 1u : 0u, kProbeInts[std::clamp(model.channels()[3].probeRatioIndex, 0, 3)],
         static_cast<long>(wave.meas_freq_hz[0]), static_cast<long>(wave.meas_vpp_uv[0]), static_cast<long>(wave.meas_rms_uv[0]), static_cast<long>(wave.meas_mean_uv[0]),
         static_cast<long>(wave.meas_freq_hz[1]), static_cast<long>(wave.meas_vpp_uv[1]), static_cast<long>(wave.meas_rms_uv[1]), static_cast<long>(wave.meas_mean_uv[1]),
         static_cast<long>(wave.meas_freq_hz[2]), static_cast<long>(wave.meas_vpp_uv[2]), static_cast<long>(wave.meas_rms_uv[2]), static_cast<long>(wave.meas_mean_uv[2]),
         static_cast<long>(wave.meas_freq_hz[3]), static_cast<long>(wave.meas_vpp_uv[3]), static_cast<long>(wave.meas_rms_uv[3]), static_cast<long>(wave.meas_mean_uv[3]));
+    /* Publish compact Ref waveform snapshot to IPC BEFORE wave/STATE? so any reader that sees
+       a new rgen in STATE? is guaranteed to see the matching ref_snap already published. */
+    static std::uint32_t lastRefPublishedGen = ~std::uint32_t{0};
+    const std::uint32_t curRefGen = model.refGeneration();
+    if (curRefGen != lastRefPublishedGen) {
+        FreescopeAmpRefSnapshot snap{};
+        ScopeModel::RefWaveformExport exp{};
+        if (model.exportRefWaveform(exp)) {
+            snap.valid = 1u;
+            snap.channel = exp.channel;
+            snap.peak_mode = exp.peakMode ? 1u : 0u;
+            snap.inverted = exp.capturedInverted ? 1u : 0u;
+            snap.ref_generation = curRefGen;
+            snap.voltage_scale = exp.voltageScale;
+            snap.start_time = exp.startTime;
+            snap.span_seconds = exp.spanSeconds;
+            snap.volts_per_div = exp.voltsPerDiv;
+            snap.sec_per_div = exp.secPerDiv;
+            for (std::size_t i = 0u; i < FREESCOPE_AMP_REF_SAMPLES; ++i) {
+                snap.samples[i] = exp.samples[i];
+            }
+        }
+        (void)freescope_amp_ref_publish(ipc, &snap);
+        lastRefPublishedGen = curRefGen;
+    }
+
     (void)freescope_amp_publish_wave(ipc, &wave);
     ipc->model_revision = wave.model_revision;
     ipc->waveform_revision = wave.waveform_revision;

@@ -33,6 +33,7 @@ set(AMP_HOST_CORE
     ${AMP_SCOPE_MODEL_SOURCES}
     "${FREESCOPE_ROOT}/simulator/src/scope_dialog.cpp"
     "${FREESCOPE_ROOT}/simulator/src/scope_format.cpp"
+    "${FREESCOPE_ROOT}/simulator/src/ui_i18n.cpp"
     "${FREESCOPE_ROOT}/simulator/src/core_fft.cpp"
     "${FREESCOPE_ROOT}/simulator/src/core_storage.cpp"
     "${FREESCOPE_ROOT}/simulator/src/core_bus.cpp"

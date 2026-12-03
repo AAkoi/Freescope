@@ -1,5 +1,6 @@
 #include "ui_json.hpp"
 #include "scope_format.hpp"
+#include "ui_i18n.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -124,6 +125,19 @@ void strItem(Out& out, std::string_view text)
 
 std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
 {
+    const bool zh = m.isChinese();
+    auto trStr = [zh](Out& out, std::string_view text) {
+        if(!zh) {
+            out.str(text);
+        } else {
+            const auto t = freescope::i18n::trDynamic(text, true);
+            out.str(t.view());
+        }
+    };
+    auto trItem = [&](Out& out, std::string_view text) {
+        out.item();
+        trStr(out, text);
+    };
     for(int pass = 0; pass < 2; ++pass) {
         const bool lite = pass == 1;
         Out o(buffer, capacity);
@@ -136,17 +150,17 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
         o.key("hdr");
         o.open('{');
         o.key("tc"); o.num(static_cast<long long>(h.triggerChannel));
-        o.key("tt"); o.str(h.triggerType.view());
+        o.key("tt"); trStr(o, h.triggerType.view());
         o.key("tl"); o.str(h.triggerLevel.view());
-        o.key("tm"); o.str(h.triggerMode.view());
-        o.key("ts"); o.str(h.triggerState.view());
+        o.key("tm"); trStr(o, h.triggerMode.view());
+        o.key("ts"); trStr(o, h.triggerState.view());
         o.key("rise"); o.boolean(h.triggerRising);
         o.key("pd"); o.str(h.timePerDiv.view());
         o.key("hp"); o.str(h.horizontalPos.view());
         o.key("sr"); o.str(h.sampleRate.view());
         o.key("rl"); o.str(h.recordLength.view());
-        o.key("am"); o.str(h.acquisitionMode.view());
-        o.key("hi"); o.str(h.history.view());
+        o.key("am"); trStr(o, h.acquisitionMode.view());
+        o.key("hi"); trStr(o, h.history.view());
         o.key("nc"); o.num(h.notificationCount);
         o.key("ns"); o.num(static_cast<int>(h.notificationSeverity));
         o.key("dt"); o.str(h.date.view());
@@ -179,7 +193,7 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
             o.key("s"); o.boolean(card.selected);
             o.key("sc"); o.str(card.scale.view());
             o.key("of"); o.str(card.offset.view());
-            o.key("bw"); o.str(card.bandwidth.view());
+            o.key("bw"); trStr(o, card.bandwidth.view());
             o.key("cp"); o.str(card.coupling.view());
             o.close('}');
         }
@@ -190,7 +204,7 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
         for(const ActivatorState& a : m.activators()) {
             o.item();
             o.open('{');
-            o.key("l"); o.str(a.label.view());
+            o.key("l"); trStr(o, a.label.view());
             o.key("p"); o.boolean(a.plus);
             o.key("a"); o.boolean(a.active);
             o.close('}');
@@ -202,7 +216,7 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
         for(const NavItemState& n : m.navItems()) {
             o.item();
             o.open('{');
-            o.key("l"); o.str(n.label.view());
+            o.key("l"); trStr(o, n.label.view());
             o.key("pg"); o.num(n.page);
             o.key("e"); o.boolean(n.enabled);
             o.key("s"); o.boolean(n.selected);
@@ -215,7 +229,7 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
 
         o.key("dset");
         o.open('[');
-        for(const DiagramSetState& d : m.diagramSets()) strItem(o, d.name.view());
+        for(const DiagramSetState& d : m.diagramSets()) trItem(o, d.name.view());
         o.close(']');
         o.key("dsa"); o.num(static_cast<long long>(m.activeDiagramSet()));
 
@@ -247,13 +261,19 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
         o.key("roll"); o.boolean(m.rollModeActive());
         o.key("ref"); o.boolean(m.refEnabled());
         o.key("rch"); o.num(static_cast<long long>(m.refChannel()));
+        o.key("rsrc"); o.num(static_cast<long long>(m.refSource()));
         o.key("refg"); o.num(static_cast<long long>(m.refGeneration()));
+        o.key("lang"); o.str(m.isChinese() ? "zh" : "en");
         if(m.refEnabled()) {
             const auto span = m.refScreenSpan();
             const auto tbTxt = format::time(m.refSecondsPerDivision());
             char refTag[40];
-            std::snprintf(refTag, sizeof(refTag), "REF C%u %s/",
-                          static_cast<unsigned>(m.refChannel() + 1U), tbTxt.c_str());
+            if(m.refChannel() >= kChannelCount) {
+                std::snprintf(refTag, sizeof(refTag), "REF M1 %s/", tbTxt.c_str());
+            } else {
+                std::snprintf(refTag, sizeof(refTag), "REF C%u %s/",
+                              static_cast<unsigned>(m.refChannel() + 1U), tbTxt.c_str());
+            }
             o.key("refm"); o.str(refTag);
             const std::size_t smoothPts = lite ? 128U : 256U;
             const std::size_t pairCount = lite ? 96U : 192U;
@@ -387,7 +407,7 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
                 o.open('[');
                 o.num(static_cast<int>(ni.severity));
                 o.item();
-                o.str(ni.text.view());
+                o.str(i18n::trDynamic(ni.text.view(), zh).view());
                 o.close(']');
             }
             o.close(']');
@@ -410,7 +430,7 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
 
         if(m.toastState().visible) {
             o.key("toast");
-            o.str(m.toastState().text.view());
+            trStr(o, m.toastState().text.view());
         }
 
         const auto& bus = m.busConfig();
@@ -502,7 +522,7 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
             const DialogState& d = m.dialog();
             o.key("dlg");
             o.open('{');
-            o.key("t"); o.str(d.title.view());
+            o.key("t"); trStr(o, d.title.view());
             o.key("tabs");
             o.open('[');
             for(const Text8& t : d.channelTabs) strItem(o, t.view());
@@ -517,7 +537,7 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
             o.key("at"); o.num(d.activeChannelTab);
             o.key("secs");
             o.open('[');
-            for(const Text24& s : d.sections) strItem(o, s.view());
+            for(const Text24& s : d.sections) trItem(o, s.view());
             o.close(']');
             o.key("as"); o.num(d.activeSection);
             o.key("act"); o.num(m.activeTile());
@@ -527,8 +547,8 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
             for(const DialogTile& t : d.tiles) {
                 o.item();
                 o.open('{');
-                o.key("t"); o.str(t.title.view());
-                o.key("v"); o.str(t.value.view());
+                o.key("t"); trStr(o, t.title.view());
+                o.key("v"); trStr(o, t.value.view());
                 o.key("k"); o.num(static_cast<int>(t.kind));
                 o.key("on"); o.boolean(t.on);
                 o.key("e"); o.boolean(t.enabled);
@@ -544,7 +564,7 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
                     o.key("os"); o.num(opts.selected);
                     o.key("o");
                     o.open('[');
-                    for(std::size_t i = 0; i < opts.count; ++i) strItem(o, opts.labels[i]);
+                    for(std::size_t i = 0; i < opts.count; ++i) trItem(o, opts.labels[i]);
                     o.close(']');
                 }
                 o.close('}');

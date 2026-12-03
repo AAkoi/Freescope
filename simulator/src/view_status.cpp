@@ -3,6 +3,7 @@
 #include <charconv>
 
 #include "ui_draw.hpp"
+#include "ui_i18n.hpp"
 
 namespace freescope {
 using namespace ui;
@@ -70,6 +71,7 @@ void ScopeView::onStatusInput(lv_event_code_t code, const lv_point_t& point)
 void ScopeView::drawStatus(lv_layer_t* layer)
 {
     const auto& s = model_.statusHeader();
+    const bool zh = model_.isChinese();
     /* Prominent primary values with quiet muted title strips (3-end parity). */
     const lv_font_t* value = font(FontSize::Small, true);
     const lv_font_t* tiny = font(FontSize::Tiny);
@@ -78,7 +80,7 @@ void ScopeView::drawStatus(lv_layer_t* layer)
     int x = ox;
 
     /* Trigger */
-    drawCell(layer, x, 330, "Trigger");
+    drawCell(layer, x, 330, i18n::tr("Trigger", zh).data());
     const lv_color_t chip = channelColor(s.triggerChannel);
     fillRect(layer, x + 10, kRow1 + 1, x + 38, kRow1 + 21, chip);
     char channel_label[16]{'C'};
@@ -87,32 +89,34 @@ void ScopeView::drawStatus(lv_layer_t* layer)
     drawText(layer, std::string_view(channel_label,
              static_cast<std::size_t>(channel_text.ptr - channel_label)), x + 10, kRow1 + 2,
              29, tiny, hex(0x000000), LV_TEXT_ALIGN_CENTER);
-    drawText(layer, s.triggerType, x + 44, kRow1, 104, value, ink);
+    drawText(layer, i18n::tr(s.triggerType.view(), zh), x + 44, kRow1, 104, value, ink);
     drawText(layer, s.triggerLevel, x + 148, kRow1, 86, value, ink, LV_TEXT_ALIGN_RIGHT);
-    drawText(layer, s.triggerMode, x + 236, kRow1, 84, value, ink, LV_TEXT_ALIGN_RIGHT);
+    drawText(layer, i18n::tr(s.triggerMode.view(), zh), x + 236, kRow1, 84, value, ink, LV_TEXT_ALIGN_RIGHT);
     drawSlope(layer, x + 14, kRow2 + 2, s.triggerRising, textSecondary());
     const lv_color_t stCol = s.triggerState == "Roll" ? triggerCyan()
         : (s.triggerState == "Trig'd" ? runGreen()
         : (s.triggerState == "Stop" ? stopRed() : ink));
-    drawText(layer, s.triggerState, x + 236, kRow2, 84, value, stCol, LV_TEXT_ALIGN_RIGHT);
+    drawText(layer, i18n::tr(s.triggerState.view(), zh), x + 236, kRow2, 84, value, stCol, LV_TEXT_ALIGN_RIGHT);
     x += 330;
 
     /* Horizontal */
-    drawCell(layer, x, 170, "Horizontal");
+    drawCell(layer, x, 170, i18n::tr("Horizontal", zh).data());
     drawText(layer, s.timePerDiv, x, kRow1, 170, value, ink, LV_TEXT_ALIGN_CENTER);
     drawText(layer, s.horizontalPos, x, kRow2, 170, value, ink, LV_TEXT_ALIGN_CENTER);
     x += 170;
 
     /* Acquisition */
-    drawCell(layer, x, 330, "Acquisition");
+    drawCell(layer, x, 330, i18n::tr("Acquisition", zh).data());
     drawText(layer, s.sampleRate, x + 14, kRow1, 175, value, ink);
-    drawText(layer, s.acquisitionMode, x + 180, kRow1, 136, value, ink, LV_TEXT_ALIGN_RIGHT);
+    const auto acqModeLabel = i18n::trDynamic(s.acquisitionMode.view(), zh);
+    drawText(layer, acqModeLabel, x + 180, kRow1, 136, value, ink, LV_TEXT_ALIGN_RIGHT);
     drawText(layer, s.recordLength, x + 14, kRow2, 150, value, ink);
-    drawText(layer, s.history, x + 180, kRow2, 136, value, ink, LV_TEXT_ALIGN_RIGHT);
+    const auto histLabel = i18n::trDynamic(s.history.view(), zh);
+    drawText(layer, histLabel, x + 180, kRow2, 136, value, ink, LV_TEXT_ALIGN_RIGHT);
     x += 330;
 
     /* Info */
-    drawCell(layer, x, 100, "Info");
+    drawCell(layer, x, 100, i18n::tr("Info", zh).data());
     drawIcon(layer, Icon::Bell, x + 44, kRow1 + 22, textSecondary(), 0.9);
     if(s.notificationCount > 0) {
         const lv_color_t badge = s.notificationSeverity == NotificationSeverity::Error ? stopRed() :

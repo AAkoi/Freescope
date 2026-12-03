@@ -178,10 +178,10 @@ void ScopeView::refresh()
     if(clockChanged) {
         clockTick_ = now;
     }
-    if(stateChanged) {
+    if(stateChanged || statusChanged) {
         lv_obj_invalidate(status_);
     }
-    else if(statusChanged || clockChanged) {
+    else if(clockChanged) {
         const auto clock = ui::pixelArea(kStatusX + 930, 0, kStatusX + 1059, kToolbarH - 1);
         lv_obj_invalidate_area(status_, &clock);
     }
