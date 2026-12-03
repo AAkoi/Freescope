@@ -208,6 +208,31 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
                 refresh();
                 return;
             }
+            if(hit->kind == HitHostUsb3Preset) {
+                const char* target = hit->a == 0 ? "virtual://ch32-v3" : "usb3://ch32";
+                if(hostActionHandler_ != nullptr) {
+                    hostActionHandler_(HostUiEvent::SetUsb3Target, target, hostActionContext_);
+                }
+                lv_obj_invalidate(diagram_);
+                refresh();
+                return;
+            }
+            if(hit->kind == HitHostUsb3Export) {
+                if(hostActionHandler_ != nullptr && hostBadge_.usb3CanExport && !hostBadge_.usb3Exporting) {
+                    hostActionHandler_(HostUiEvent::Usb3Export10M, nullptr, hostActionContext_);
+                }
+                lv_obj_invalidate(diagram_);
+                refresh();
+                return;
+            }
+            if(hit->kind == HitHostUsb3Unplug) {
+                if(hostActionHandler_ != nullptr && hostBadge_.usb3CanSimulateUnplug) {
+                    hostActionHandler_(HostUiEvent::Usb3SimulateUnplug, nullptr, hostActionContext_);
+                }
+                lv_obj_invalidate(diagram_);
+                refresh();
+                return;
+            }
             if(hit->kind == HitHostReconnect) {
                 if(hostActionHandler_ != nullptr) {
                     hostActionHandler_(HostUiEvent::Reconnect, nullptr, hostActionContext_);

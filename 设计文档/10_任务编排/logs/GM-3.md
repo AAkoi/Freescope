@@ -15,4 +15,7 @@
 - **核心纯度**：`python -I simulator/tools/check_core_purity.py --strict` = **0 core, 0 render violations**。
 - **PC 主机完整回归（`pc_host_tests`）**：全项通过（含原有 v1/v2/SPSC/Mock/TCP/USB3 预留 + 新增 v3 TLV + 虚拟 CH32 故障注入 + 热插拔重连 + `.fsw` 录盘 + `ScopeModel::ingestExternalCapture()` + 10 Mpts 中断续传导出）：
   - **10 Mpts 断点续传实测**：`20,000,000 B`（Q8.8 10,000,000 点），4,000,000 点处注入断连后重插无缝续传，含 1 次分块 CRC 错自动重试，全量 IEEE CRC32 = `0xC3A50CF2` 逐位一致；进程内回环上限 `123.5 MiB/s`（明确标注为进程内回环上限，非实物 USB 3.0 速率）。
-- **CORE 锁守规**：零修改任何 CORE 锁保护文件（UI 浮层 USB3 页留待波次 2 持 `CORE.lock` 接入）。
+- **波次 2 UI 接入（持 `CORE.lock`）**：
+  - `simulator/src/scope_view.hpp` + `view_diagrams.cpp` + `view_interact.cpp`：`Host Connection` 浮层 USB3 页新增 `Virtual CH32 v3` (`virtual://ch32-v3`) / `Hardware CH32` (`usb3://ch32`) 后端切换、`Export 10M (.bin/.csv)` 后台线程可续传导出按钮、`Hot-Unplug Sim` 热拔插自动恢复演练按钮与第 3 行导出/热插拔状态遥测；
+  - `simulator/src/pc_host/host_controller.{hpp,cpp}` + `usb3_transport.{hpp,cpp}` + `usb3_virtual_device.{hpp,cpp}` + `simulator/src/main.cpp`：独立维护 `usb3Target_`（启动传入 `virtual://`/`usb3://` 时自动复位 TCP 默认 IP 为 `192.168.2.1`），`std::shared_ptr<ITransport>` + `joinAsyncTasks()` + 分块级 `cancelFlag` 保证切换模式/退出时毫秒级安全汇合；保留 10 Mpts 中断断点并支持 `Resume 10M` 无缝续传；`main.cpp` 注册 `std::atexit` 清理钩子确保 `SDL_QUIT` 直退时仍完整汇合并落盘；热拔插演练独立状态且运行中禁重入；
+  - `render_tests` 新增 USB3 浮层绘制与点击分发验收（`SetUsb3Target` / `Usb3Export10M` / `Usb3SimulateUnplug`），`pc_host_tests` 补充虚拟后端热插拔辅助接口验证。

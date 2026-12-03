@@ -27,8 +27,10 @@ enum DiagramHitKind { HitDiagramSelect = 1, HitDiagramClose = 2, HitDiagramAdd =
                       HitHostPanel = 22, HitHostPanelClose = 23, HitHostMode = 24,
                       HitHostIpEdit = 25, HitHostIpPreset = 26,
                       HitHostReconnect = 27, HitHostFallbackSim = 28,
+                      HitHostUsb3Preset = 29,
                       HitStatsPrev = 30, HitStatsNext = 31,
-                      HitBusPrev = 32, HitBusNext = 33, HitBusTable = 34 };
+                      HitBusPrev = 32, HitBusNext = 33, HitBusTable = 34,
+                      HitHostUsb3Export = 35, HitHostUsb3Unplug = 36 };
 
 enum class HostUiEvent {
     ToggleLiveMode,
@@ -39,6 +41,9 @@ enum class HostUiEvent {
     SelectModeUsb3,
     Reconnect,
     SetHostIp,
+    SetUsb3Target,
+    Usb3Export10M,
+    Usb3SimulateUnplug,
 };
 
 struct HostBadgeState {
@@ -57,6 +62,12 @@ struct HostBadgeState {
     std::string idnText;
     std::string statsText;
     std::string recordPath = "freescope-capture.fsw";
+    std::string usb3Target = "virtual://ch32-v3";
+    bool usb3Exporting = false;
+    bool usb3ExportResumable = false;
+    bool usb3CanExport = false;
+    bool usb3CanSimulateUnplug = false;
+    std::string usb3ExportText;
     std::uint64_t revision = 0;
 };
 

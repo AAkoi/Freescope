@@ -1,6 +1,8 @@
 #include "pc_host/host_controller.hpp"
+#include "pc_host/usb3_transport.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 
@@ -100,23 +102,52 @@ bool nearlyEqual(double a, double b, double relTol = 1e-4, double absTol = 1e-6)
 
 } // namespace
 
+static bool isUsb3Uri(std::string_view s)
+{
+    return s.rfind("virtual://", 0) == 0 || s.rfind("usb3://", 0) == 0;
+}
+
 HostController::HostController(TransportConfig config)
     : config_(std::move(config)),
+      usb3Target_((config_.mode == DeviceMode::Usb3 && !config_.host.empty())
+                      ? config_.host
+                      : (isUsb3Uri(config_.host) ? config_.host : std::string("virtual://ch32-v3"))),
       activeMode_(config_.mode),
       liveTargetMode_(config_.mode == DeviceMode::Sim ? DeviceMode::Tcp : config_.mode),
       activeFrame_(std::make_unique<DecodedWaveFrame>()),
       pendingFrame_(std::make_unique<DecodedWaveFrame>())
 {
+    /* Never leave a USB3 URI inside TCP config_.host so switching USB3 -> TCP uses a valid IPv4 default. */
+    if(isUsb3Uri(config_.host)) {
+        config_.host = "192.168.2.1";
+    }
 }
 
 HostController::~HostController()
 {
+    joinAsyncTasks();
     recorder_.stop();
     if(transport_) {
         transport_->setRecorder(nullptr);
         transport_->stop();
         transport_.reset();
     }
+}
+
+void HostController::joinAsyncTasks()
+{
+    stopUnplug_.store(true, std::memory_order_release);
+    cancelExport_.store(true, std::memory_order_release);
+    if(unplugThread_.joinable()) {
+        unplugThread_.join();
+    }
+    unplugRunning_.store(false, std::memory_order_release);
+    if(exportThread_.joinable()) {
+        exportThread_.join();
+    }
+    exportRunning_.store(false, std::memory_order_release);
+    cancelExport_.store(false, std::memory_order_release);
+    stopUnplug_.store(false, std::memory_order_release);
 }
 
 HostController::ControlSnapshot HostController::captureSnapshot(const ScopeModel& model)
@@ -159,7 +190,10 @@ void HostController::startActiveTransport(ScopeModel& model)
 {
     TransportConfig cfg = config_;
     cfg.mode = activeMode_;
-    transport_ = createTransport(cfg);
+    if(activeMode_ == DeviceMode::Usb3) {
+        cfg.host = usb3Target_;
+    }
+    transport_ = std::shared_ptr<ITransport>(createTransport(cfg).release());
     lastRemoteStateVersion_ = 0;
     lastSynced_ = captureSnapshot(model);
     lastSyncedRevision_ = model.revision();
@@ -173,6 +207,7 @@ void HostController::startActiveTransport(ScopeModel& model)
 
 void HostController::stopActiveTransport(ScopeModel& model)
 {
+    joinAsyncTasks();
     recorder_.stop();
     if(transport_) {
         transport_->setRecorder(nullptr);
@@ -198,6 +233,11 @@ void HostController::toggleLiveMode(ScopeModel& model, ScopeView& view)
     }
     else {
         stopActiveTransport(model);
+        {
+            std::lock_guard<std::mutex> lock(exportMutex_);
+            exportCheckpoint_.reset();
+            unplugStatus_.clear();
+        }
         activeMode_ = DeviceMode::Sim;
     }
     pushBadgeToView(view);
@@ -226,6 +266,11 @@ void HostController::setMode(DeviceMode mode, ScopeModel& model, ScopeView& view
         return;
     }
     stopActiveTransport(model);
+    if(mode != DeviceMode::Usb3) {
+        std::lock_guard<std::mutex> lock(exportMutex_);
+        exportCheckpoint_.reset();
+        unplugStatus_.clear();
+    }
     activeMode_ = mode;
     if(mode != DeviceMode::Sim) {
         liveTargetMode_ = mode;
@@ -247,6 +292,157 @@ void HostController::setHostIp(std::string_view ip, ScopeModel& model, ScopeView
         startActiveTransport(model);
     }
     pushBadgeToView(view);
+}
+
+void HostController::setUsb3Target(std::string_view target, ScopeModel& model, ScopeView& view)
+{
+    std::string trimmed(target);
+    while(!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) trimmed.erase(trimmed.begin());
+    while(!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t')) trimmed.pop_back();
+    if(trimmed.empty()) return;
+    usb3Target_ = trimmed;
+    if(activeMode_ == DeviceMode::Usb3) {
+        stopActiveTransport(model);
+    }
+    {
+        std::lock_guard<std::mutex> lock(exportMutex_);
+        exportStatus_.clear();
+        unplugStatus_.clear();
+        exportCheckpoint_.reset();
+    }
+    if(activeMode_ == DeviceMode::Usb3) {
+        startActiveTransport(model);
+    }
+    pushBadgeToView(view);
+}
+
+std::string HostController::usb3ExportStatus() const
+{
+    std::lock_guard<std::mutex> lock(exportMutex_);
+    if(!exportStatus_.empty()) return exportStatus_;
+    return unplugStatus_;
+}
+
+void HostController::startUsb3DeepExport(ScopeView& view, const std::string& binPath,
+                                         const std::string& csvPath)
+{
+    if(activeMode_ != DeviceMode::Usb3 || !transport_) {
+        return;
+    }
+    auto usb3 = std::dynamic_pointer_cast<Usb3Transport>(transport_);
+    if(!usb3 || usb3->state() != TransportState::Connected) {
+        {
+            std::lock_guard<std::mutex> lock(exportMutex_);
+            exportStatus_ = "10M export requires active USB3 connection";
+        }
+        pushBadgeToView(view);
+        return;
+    }
+    if(exportRunning_.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    if(exportThread_.joinable()) {
+        exportThread_.join();
+    }
+    cancelExport_.store(false, std::memory_order_release);
+
+    std::optional<DeepExportResult> resumeSeed;
+    {
+        std::lock_guard<std::mutex> lock(exportMutex_);
+        if(exportCheckpoint_.has_value() && exportBinPath_ == binPath && exportCsvPath_ == csvPath) {
+            resumeSeed = exportCheckpoint_;
+            exportStatus_ = "Resuming 10 Mpts FSDX from checkpoint...";
+        }
+        else {
+            exportCheckpoint_.reset();
+            exportBinPath_ = binPath;
+            exportCsvPath_ = csvPath;
+            exportStatus_ = "Exporting 10 Mpts FSDX (.bin/.csv)...";
+        }
+    }
+    pushBadgeToView(view);
+
+    exportThread_ = std::thread([this, usb3, binPath, csvPath, resumeSeed]() mutable {
+        DeepExportRequest req{};
+        req.transferId = 1U;
+        req.channelMask = 0x01U;
+        req.sampleFormat = 1U;
+        req.totalPoints = 10000000U;
+        req.chunkPoints = 65536U;
+        req.creditWindow = 8U;
+        DeepExportResult* seedPtr = resumeSeed.has_value() ? &(*resumeSeed) : nullptr;
+        const DeepExportResult res = usb3->exportDeepMemory(req, seedPtr, binPath, csvPath, 1024U, &cancelExport_);
+        char msg[160]{};
+        if(res.completed && res.crcMatched) {
+            std::snprintf(msg, sizeof(msg), "10M OK: %.1f MB · CRC=0x%08X · %.0f MiB/s (loopback)",
+                          static_cast<double>(res.totalBytes) / (1024.0 * 1024.0),
+                          static_cast<unsigned>(res.runningCrc32),
+                          res.loopbackMiBps);
+        }
+        else if(res.interrupted) {
+            std::snprintf(msg, sizeof(msg), "10M paused at %u/%u pts (click Resume 10M)",
+                          static_cast<unsigned>(res.verifiedPoints),
+                          static_cast<unsigned>(req.totalPoints));
+        }
+        else {
+            std::snprintf(msg, sizeof(msg), "10M export failed (io=%d crc=%d)",
+                          res.ioError ? 1 : 0, res.crcMatched ? 1 : 0);
+        }
+        {
+            std::lock_guard<std::mutex> lock(exportMutex_);
+            exportStatus_ = msg;
+            if(res.interrupted && !res.completed && !res.ioError && res.verifiedPoints > 0U) {
+                exportCheckpoint_ = res;
+            }
+            else {
+                exportCheckpoint_.reset();
+            }
+        }
+        exportRunning_.store(false, std::memory_order_release);
+    });
+}
+
+void HostController::simulateUsb3HotUnplug(ScopeView& view, int detachMs)
+{
+    if(activeMode_ != DeviceMode::Usb3 || !transport_) {
+        return;
+    }
+    auto usb3 = std::dynamic_pointer_cast<Usb3Transport>(transport_);
+    if(!usb3 || !usb3->isVirtualBackend()) {
+        return;
+    }
+    if(unplugRunning_.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    if(unplugThread_.joinable()) {
+        unplugThread_.join();
+    }
+    {
+        std::lock_guard<std::mutex> lock(exportMutex_);
+        unplugStatus_ = "Simulating USB3 hot-unplug (waiting worker reconnect)...";
+    }
+    pushBadgeToView(view);
+
+    const int clampedMs = std::clamp(detachMs, 50, 2000);
+    unplugThread_ = std::thread([this, usb3, clampedMs]() {
+        (void)usb3->setVirtualAttached(false);
+        int waited = 0;
+        while(waited < clampedMs && !stopUnplug_.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            waited += 25;
+        }
+        (void)usb3->setVirtualAttached(true);
+        {
+            std::lock_guard<std::mutex> lock(exportMutex_);
+            if(!stopUnplug_.load(std::memory_order_acquire)) {
+                unplugStatus_ = "Virtual USB3 reattached (link status synced from worker)";
+            }
+            else {
+                unplugStatus_.clear();
+            }
+        }
+        unplugRunning_.store(false, std::memory_order_release);
+    });
 }
 
 void HostController::reconnect(ScopeModel& model, ScopeView& view)
@@ -487,6 +683,15 @@ void HostController::pushBadgeToView(ScopeView& view)
     next.ctrlPort = config_.ctrlPort;
     next.dataPort = config_.dataPort;
     next.recordPath = config_.recordPath.empty() ? std::string("freescope-capture.fsw") : config_.recordPath;
+    next.usb3Target = usb3Target_;
+    next.usb3Exporting = exportRunning_.load(std::memory_order_acquire);
+    {
+        std::lock_guard<std::mutex> lock(exportMutex_);
+        next.usb3ExportResumable = exportCheckpoint_.has_value();
+        next.usb3ExportText = (unplugRunning_.load(std::memory_order_acquire) && !unplugStatus_.empty())
+                                  ? unplugStatus_
+                                  : (!exportStatus_.empty() ? exportStatus_ : unplugStatus_);
+    }
 
     if(!next.liveMode) {
         next.connected = false;
@@ -494,18 +699,38 @@ void HostController::pushBadgeToView(ScopeView& view)
         next.modeLabel = "SIM";
         next.detailText = std::string("Offline | Click for ") + deviceModeName(liveTargetMode_);
         next.idnText = "Offline Local Simulator";
-        next.statsText = "Local synthetic waveforms · Click TCP/Mock to connect";
+        next.statsText = "Local synthetic waveforms · Click TCP/Mock/USB3 to connect";
     }
     else {
         const TransportStats st = transportStats();
+        auto usb3 = (activeMode_ == DeviceMode::Usb3)
+                        ? std::dynamic_pointer_cast<Usb3Transport>(transport_)
+                        : nullptr;
+        next.usb3CanExport = (usb3 != nullptr && st.state == TransportState::Connected);
+        next.usb3CanSimulateUnplug =
+            (usb3 != nullptr && usb3->isVirtualBackend() && !unplugRunning_.load(std::memory_order_acquire));
+        if(activeMode_ == DeviceMode::Usb3 && next.usb3ExportText.empty()) {
+            next.usb3ExportText = next.usb3CanExport
+                                      ? "FSDX 10 Mpts resumable export ready (.bin + .csv)"
+                                      : "Select Virtual CH32 v3 to stream/export without hardware";
+        }
         next.modeLabel = st.modeLabel.empty() ? deviceModeName(activeMode_) : st.modeLabel;
         next.idnText = st.deviceIdn.empty() ? (st.endpoint.empty() ? config_.host : st.endpoint) : st.deviceIdn;
-        char sbuf[160]{};
-        std::snprintf(sbuf, sizeof(sbuf), "%.0f FPS · %.2f MB/s · Rx %llu · Drop %llu · CRC %llu",
-                      st.measuredFps, st.measuredMbps / 8.0,
-                      static_cast<unsigned long long>(st.rxFrames),
-                      static_cast<unsigned long long>(st.droppedFrames),
-                      static_cast<unsigned long long>(st.crcErrors));
+        char sbuf[180]{};
+        if(st.seqGaps > 0) {
+            std::snprintf(sbuf, sizeof(sbuf), "%.0f FPS · %.2f MB/s · Rx %llu · Drop %llu · Gap %llu",
+                          st.measuredFps, st.measuredMbps / 8.0,
+                          static_cast<unsigned long long>(st.rxFrames),
+                          static_cast<unsigned long long>(st.droppedFrames),
+                          static_cast<unsigned long long>(st.seqGaps));
+        }
+        else {
+            std::snprintf(sbuf, sizeof(sbuf), "%.0f FPS · %.2f MB/s · Rx %llu · Drop %llu · CRC %llu",
+                          st.measuredFps, st.measuredMbps / 8.0,
+                          static_cast<unsigned long long>(st.rxFrames),
+                          static_cast<unsigned long long>(st.droppedFrames),
+                          static_cast<unsigned long long>(st.crcErrors));
+        }
         next.statsText = sbuf;
         char buf[160]{};
         if(st.state == TransportState::Connected) {
@@ -557,7 +782,12 @@ void HostController::pushBadgeToView(ScopeView& view)
        next.recording != badge_.recording || next.canRecord != badge_.canRecord ||
        next.modeIndex != badge_.modeIndex || next.hostIp != badge_.hostIp ||
        next.idnText != badge_.idnText || next.statsText != badge_.statsText ||
-       next.modeLabel != badge_.modeLabel || next.detailText != badge_.detailText) {
+       next.modeLabel != badge_.modeLabel || next.detailText != badge_.detailText ||
+       next.usb3Target != badge_.usb3Target || next.usb3Exporting != badge_.usb3Exporting ||
+       next.usb3ExportResumable != badge_.usb3ExportResumable ||
+       next.usb3CanExport != badge_.usb3CanExport ||
+       next.usb3CanSimulateUnplug != badge_.usb3CanSimulateUnplug ||
+       next.usb3ExportText != badge_.usb3ExportText) {
         next.revision = ++badgeRevision_;
         badge_ = next;
         view.setHostBadge(badge_);

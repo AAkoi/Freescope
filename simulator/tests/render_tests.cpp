@@ -201,6 +201,52 @@ void testBusOverlay()
     assert(changedPixels(combinedRibbon) == 0u);
     assert(changedPixels(view.busTableArea()) == 0u);
 
+    /* USB3 Host Connection popover rendering & click dispatch test (GM-3 UI) */
+    view.setMenuVisible(false);
+    struct Usb3UiLog {
+        int exportClicks = 0;
+        int unplugClicks = 0;
+        std::string lastTarget;
+    } usb3Log;
+    view.setHostActionHandler(
+        [](HostUiEvent ev, const char* arg, void* ctx) {
+            auto* log = static_cast<Usb3UiLog*>(ctx);
+            if(ev == HostUiEvent::Usb3Export10M) ++log->exportClicks;
+            else if(ev == HostUiEvent::Usb3SimulateUnplug) ++log->unplugClicks;
+            else if(ev == HostUiEvent::SetUsb3Target && arg != nullptr) log->lastTarget = arg;
+        },
+        &usb3Log);
+    HostBadgeState usb3Badge{};
+    usb3Badge.visible = true;
+    usb3Badge.liveMode = true;
+    usb3Badge.connected = true;
+    usb3Badge.canRecord = true;
+    usb3Badge.modeIndex = 3;
+    usb3Badge.modeLabel = "USB3";
+    usb3Badge.detailText = "virtual://ch32-v3 | 60 FPS";
+    usb3Badge.idnText = "Freescope Virtual CH32H417 USB3 v3";
+    usb3Badge.statsText = "60 FPS · 1.20 MB/s · Rx 100 · Drop 0 · CRC 0";
+    usb3Badge.usb3Target = "virtual://ch32-v3";
+    usb3Badge.usb3CanExport = true;
+    usb3Badge.usb3CanSimulateUnplug = true;
+    usb3Badge.usb3ExportText = "FSDX 10 Mpts resumable export ready (.bin + .csv)";
+    usb3Badge.revision = 1;
+    view.setHostBadge(usb3Badge);
+    view.refresh();
+    lv_refr_now(display);
+
+    /* Open Host Connection popover via top-right host badge pill */
+    tap(ui::kScreenW - 140, ui::kDiagramY + ui::kTabH / 2);
+    const int popX = ui::kScreenW - 460 - 12;
+    const int popY = ui::kDiagramY + ui::kTabH + 10;
+    /* Tap Export 10M, Hot-Unplug Sim, and Hardware CH32 target preset */
+    tap(popX + 140, popY + 156);
+    tap(popX + 340, popY + 156);
+    tap(popX + 340, popY + 114);
+    assert(usb3Log.exportClicks == 1);
+    assert(usb3Log.unplugClicks == 1);
+    assert(usb3Log.lastTarget == "usb3://ch32");
+
     lv_indev_delete(pointer);
     lv_display_delete(display);
     lv_deinit();

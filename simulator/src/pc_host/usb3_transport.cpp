@@ -164,13 +164,26 @@ DeepExportResult Usb3Transport::exportDeepMemory(const DeepExportRequest& req,
                                                  DeepExportResult* resumeFrom,
                                                  const std::string& outBinPath,
                                                  const std::string& outCsvPath,
-                                                 std::uint32_t maxCsvRows)
+                                                 std::uint32_t maxCsvRows,
+                                                 const std::atomic<bool>* cancelFlag)
 {
     auto be = snapshotBackend();
     if(be == nullptr) {
         return DeepExportResult{};
     }
-    return runResumableDeepExport(*be, req, resumeFrom, outBinPath, outCsvPath, maxCsvRows);
+    return runResumableDeepExport(*be, req, resumeFrom, outBinPath, outCsvPath, maxCsvRows, cancelFlag);
+}
+
+bool Usb3Transport::isVirtualBackend() const
+{
+    auto be = snapshotBackend();
+    return be != nullptr && be->isVirtualSimulation();
+}
+
+bool Usb3Transport::setVirtualAttached(bool attached)
+{
+    auto be = snapshotBackend();
+    return be != nullptr && be->setVirtualAttached(attached);
 }
 
 void Usb3Transport::workerLoop(std::shared_ptr<IUsb3BulkBackend> be)

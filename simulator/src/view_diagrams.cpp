@@ -209,7 +209,8 @@ void ScopeView::drawHostConnectionPopover(lv_layer_t* layer)
 {
     if(!hostPanelOpen_ || !hostBadge_.visible) return;
     constexpr int width = 460;
-    constexpr int height = 312;
+    const bool usb3Mode = (hostBadge_.modeIndex == 3);
+    const int height = usb3Mode ? 336 : 312;
     const int x = kScreenW - width - 12;
     const int y = kDiagramY + kTabH + 10;
     const int x2 = x + width - 1;
@@ -249,48 +250,98 @@ void ScopeView::drawHostConnectionPopover(lv_layer_t* layer)
         diagramHits_.push_back({{mx, modeY, mx + modeW - 1, modeY + 34}, HitHostMode, m, 0});
     }
 
-    /* Row 2: Target IP & Ports (editable via on-screen keyboard + quick presets) */
-    const int ipY = y + 100;
-    drawText(layer, "Target IP", x + 16, ipY + 8, 66, font(FontSize::Tiny), textSecondary());
-    const int ipBoxX = x + 82;
-    const int ipBoxW = 196;
-    fillRect(layer, ipBoxX, ipY, ipBoxX + ipBoxW - 1, ipY + 34, inkSlate());
-    strokeRect(layer, ipBoxX, ipY, ipBoxX + ipBoxW - 1, ipY + 34, accent(), 1);
-    drawText(layer, hostBadge_.hostIp, ipBoxX + 10, ipY + 8, ipBoxW - 20, font(FontSize::Small), textPrimary());
-    diagramHits_.push_back({{ipBoxX, ipY, ipBoxX + ipBoxW - 1, ipY + 34}, HitHostIpEdit, 0, 0});
+    if(usb3Mode) {
+        /* Row 2 (USB3): Backend target selector (Virtual CH32 v3 vs Hardware CH32) */
+        const int tgtY = y + 100;
+        drawText(layer, "USB3 Dev", x + 16, tgtY + 8, 66, font(FontSize::Tiny), textSecondary());
+        constexpr std::array<const char*, 2> kUsb3Labels{"Virtual CH32 v3", "Hardware CH32"};
+        const bool isVirtualTarget = (hostBadge_.usb3Target == "virtual://ch32-v3");
+        for(int p = 0; p < 2; ++p) {
+            const int px1 = x + 82 + p * 184;
+            const int pw = 176;
+            const bool activeTgt = (p == 0 ? isVirtualTarget : !isVirtualTarget);
+            fillRect(layer, px1, tgtY, px1 + pw - 1, tgtY + 32, activeTgt ? slateSteel() : duskSlate());
+            strokeRect(layer, px1, tgtY, px1 + pw - 1, tgtY + 32, activeTgt ? accent() : seam(), 1);
+            drawText(layer, kUsb3Labels[static_cast<std::size_t>(p)], px1, tgtY + 7, pw,
+                     font(FontSize::Tiny, activeTgt), textPrimary(), LV_TEXT_ALIGN_CENTER);
+            diagramHits_.push_back({{px1, tgtY, px1 + pw - 1, tgtY + 32}, HitHostUsb3Preset, p, 0});
+        }
 
-    char portBuf[32]{};
-    std::snprintf(portBuf, sizeof(portBuf), ":%u / :%u",
-                  static_cast<unsigned>(hostBadge_.ctrlPort),
-                  static_cast<unsigned>(hostBadge_.dataPort));
-    drawText(layer, portBuf, ipBoxX + ipBoxW + 10, ipY + 9, 150, font(FontSize::Tiny), textSecondary());
+        /* Row 3 (USB3): 10 Mpts Resumable Deep Export + Virtual Hot-Unplug Drill */
+        const int expY = y + 142;
+        drawText(layer, "Deep/Test", x + 16, expY + 7, 66, font(FontSize::Tiny), textSecondary());
+        const bool canExp = hostBadge_.usb3CanExport && !hostBadge_.usb3Exporting;
+        const int ex1 = x + 82;
+        const int exW = 196;
+        fillRect(layer, ex1, expY, ex1 + exW - 1, expY + 30,
+                 hostBadge_.usb3Exporting ? accent() : (canExp ? slateSteel() : duskSlate()));
+        strokeRect(layer, ex1, expY, ex1 + exW - 1, expY + 30, canExp ? accent() : seam(), 1);
+        drawText(layer, hostBadge_.usb3Exporting
+                            ? "Exporting 10M..."
+                            : (hostBadge_.usb3ExportResumable ? "Resume 10M (.bin/.csv)"
+                                                               : "Export 10M (.bin/.csv)"),
+                 ex1, expY + 6, exW, font(FontSize::Tiny, canExp || hostBadge_.usb3Exporting),
+                 (canExp || hostBadge_.usb3Exporting) ? textPrimary() : textDisabled(), LV_TEXT_ALIGN_CENTER);
+        diagramHits_.push_back({{ex1, expY, ex1 + exW - 1, expY + 30}, HitHostUsb3Export, 0, 0});
 
-    /* Row 3: Quick IP presets */
-    const int preY = y + 144;
-    drawText(layer, "Presets", x + 16, preY + 6, 64, font(FontSize::Tiny), textSecondary());
-    constexpr std::array<const char*, 2> kPresets{"192.168.2.1", "127.0.0.1"};
-    for(int p = 0; p < 2; ++p) {
-        const int px1 = x + 82 + p * 144;
-        const int pw = 136;
-        const bool activeIp = (hostBadge_.hostIp == kPresets[static_cast<std::size_t>(p)]);
-        fillRect(layer, px1, preY, px1 + pw - 1, preY + 28, activeIp ? slateSteel() : duskSlate());
-        strokeRect(layer, px1, preY, px1 + pw - 1, preY + 28, activeIp ? accent() : seam(), 1);
-        drawText(layer, kPresets[static_cast<std::size_t>(p)], px1, preY + 5, pw,
-                 font(FontSize::Tiny, activeIp), textPrimary(), LV_TEXT_ALIGN_CENTER);
-        diagramHits_.push_back({{px1, preY, px1 + pw - 1, preY + 28}, HitHostIpPreset, p, 0});
+        const int unpX = ex1 + exW + 10;
+        const int unpW = 154;
+        fillRect(layer, unpX, expY, unpX + unpW - 1, expY + 30,
+                 hostBadge_.usb3CanSimulateUnplug ? slateSteel() : duskSlate());
+        strokeRect(layer, unpX, expY, unpX + unpW - 1, expY + 30, seam(), 1);
+        drawText(layer, "Hot-Unplug Sim", unpX, expY + 6, unpW, font(FontSize::Tiny),
+                 hostBadge_.usb3CanSimulateUnplug ? textPrimary() : textDisabled(), LV_TEXT_ALIGN_CENTER);
+        diagramHits_.push_back({{unpX, expY, unpX + unpW - 1, expY + 30}, HitHostUsb3Unplug, 0, 0});
+    }
+    else {
+        /* Row 2: Target IP & Ports (editable via on-screen keyboard + quick presets) */
+        const int ipY = y + 100;
+        drawText(layer, "Target IP", x + 16, ipY + 8, 66, font(FontSize::Tiny), textSecondary());
+        const int ipBoxX = x + 82;
+        const int ipBoxW = 196;
+        fillRect(layer, ipBoxX, ipY, ipBoxX + ipBoxW - 1, ipY + 34, inkSlate());
+        strokeRect(layer, ipBoxX, ipY, ipBoxX + ipBoxW - 1, ipY + 34, accent(), 1);
+        drawText(layer, hostBadge_.hostIp, ipBoxX + 10, ipY + 8, ipBoxW - 20, font(FontSize::Small), textPrimary());
+        diagramHits_.push_back({{ipBoxX, ipY, ipBoxX + ipBoxW - 1, ipY + 34}, HitHostIpEdit, 0, 0});
+
+        char portBuf[32]{};
+        std::snprintf(portBuf, sizeof(portBuf), ":%u / :%u",
+                      static_cast<unsigned>(hostBadge_.ctrlPort),
+                      static_cast<unsigned>(hostBadge_.dataPort));
+        drawText(layer, portBuf, ipBoxX + ipBoxW + 10, ipY + 9, 150, font(FontSize::Tiny), textSecondary());
+
+        /* Row 3: Quick IP presets */
+        const int preY = y + 144;
+        drawText(layer, "Presets", x + 16, preY + 6, 64, font(FontSize::Tiny), textSecondary());
+        constexpr std::array<const char*, 2> kPresets{"192.168.2.1", "127.0.0.1"};
+        for(int p = 0; p < 2; ++p) {
+            const int px1 = x + 82 + p * 144;
+            const int pw = 136;
+            const bool activeIp = (hostBadge_.hostIp == kPresets[static_cast<std::size_t>(p)]);
+            fillRect(layer, px1, preY, px1 + pw - 1, preY + 28, activeIp ? slateSteel() : duskSlate());
+            strokeRect(layer, px1, preY, px1 + pw - 1, preY + 28, activeIp ? accent() : seam(), 1);
+            drawText(layer, kPresets[static_cast<std::size_t>(p)], px1, preY + 5, pw,
+                     font(FontSize::Tiny, activeIp), textPrimary(), LV_TEXT_ALIGN_CENTER);
+            diagramHits_.push_back({{px1, preY, px1 + pw - 1, preY + 28}, HitHostIpPreset, p, 0});
+        }
     }
 
-    /* Row 4: Telemetry & Recording status box */
+    /* Row 4: Telemetry & Recording / Export status box */
     const int telY = y + 184;
-    fillRect(layer, x + 14, telY, x2 - 14, telY + 60, inkSlate());
-    strokeRect(layer, x + 14, telY, x2 - 14, telY + 60, deepSlate(), 1);
+    const int telH = usb3Mode ? 84 : 60;
+    fillRect(layer, x + 14, telY, x2 - 14, telY + telH, inkSlate());
+    strokeRect(layer, x + 14, telY, x2 - 14, telY + telH, deepSlate(), 1);
     drawText(layer, hostBadge_.idnText.empty() ? hostBadge_.detailText : hostBadge_.idnText,
              x + 24, telY + 7, width - 48, font(FontSize::Tiny, true), textPrimary());
     drawText(layer, hostBadge_.statsText.empty() ? hostBadge_.detailText : hostBadge_.statsText,
              x + 24, telY + 32, width - 48, font(FontSize::Tiny), textSecondary());
+    if(usb3Mode && !hostBadge_.usb3ExportText.empty()) {
+        drawText(layer, hostBadge_.usb3ExportText,
+                 x + 24, telY + 56, width - 48, font(FontSize::Tiny), accent());
+    }
 
     /* Row 5: Action buttons (Connect/Reconnect, Fallback Sim, Record .fsw) */
-    const int actY = y + 258;
+    const int actY = usb3Mode ? (y + 282) : (y + 258);
     const int btnW = 136;
     const int b1x = x + 16;
     const int b2x = b1x + btnW + 10;

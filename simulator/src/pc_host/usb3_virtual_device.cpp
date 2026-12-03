@@ -371,7 +371,8 @@ DeepExportResult runResumableDeepExport(IUsb3BulkBackend& backend,
                                         DeepExportResult* resumeFrom,
                                         const std::string& outBinPath,
                                         const std::string& outCsvPath,
-                                        std::uint32_t maxCsvRows)
+                                        std::uint32_t maxCsvRows,
+                                        const std::atomic<bool>* cancelFlag)
 {
     DeepExportResult res = (resumeFrom != nullptr) ? *resumeFrom : DeepExportResult{};
     const std::size_t activeCh = countActiveChannels(req.channelMask);
@@ -421,6 +422,10 @@ DeepExportResult runResumableDeepExport(IUsb3BulkBackend& backend,
     res.ioError = false;
 
     while(offset < req.totalPoints) {
+        if(cancelFlag != nullptr && cancelFlag->load(std::memory_order_acquire)) {
+            res.interrupted = true;
+            break;
+        }
         const std::uint32_t count = std::min(req.chunkPoints, req.totalPoints - offset);
         Ch32FsdxHeader fsdxReq{};
         fsdxReq.magic = CH32_FSDX_MAGIC;

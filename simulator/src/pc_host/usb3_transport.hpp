@@ -49,7 +49,10 @@ public:
                                       DeepExportResult* resumeFrom = nullptr,
                                       const std::string& outBinPath = {},
                                       const std::string& outCsvPath = {},
-                                      std::uint32_t maxCsvRows = 1024U);
+                                      std::uint32_t maxCsvRows = 1024U,
+                                      const std::atomic<bool>* cancelFlag = nullptr);
+    bool isVirtualBackend() const;
+    bool setVirtualAttached(bool attached);
 
 private:
     std::shared_ptr<IUsb3BulkBackend> snapshotBackend() const;

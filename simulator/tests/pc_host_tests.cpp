@@ -672,6 +672,22 @@ void testUsb3VirtualDeviceStreamFaultsHotplugAnd10MptsResume()
     DeepExportResult badRes = usb3.exportDeepMemory(badPathReq, nullptr, "nonexistent_dir_xyz/out.bin", "");
     CHECK(badRes.ioError && !badRes.completed && !badRes.crcMatched);
 
+    /* Verify cooperative cancelFlag interrupts cleanly before first chunk */
+    {
+        std::atomic<bool> cancelNow{true};
+        DeepExportRequest cReq = dreq;
+        cReq.totalPoints = 262144U;
+        DeepExportResult canceled = usb3.exportDeepMemory(cReq, nullptr, "", "", 0U, &cancelNow);
+        CHECK(canceled.interrupted && !canceled.completed && canceled.verifiedPoints == 0U);
+    }
+
+    /* Verify virtual backend helpers used by HostController USB3 UI controls */
+    CHECK(usb3.isVirtualBackend());
+    CHECK(usb3.setVirtualAttached(false));
+    CHECK(!vdev->isAttached());
+    CHECK(usb3.setVirtualAttached(true));
+    CHECK(vdev->isAttached());
+
     std::printf("USB3 virtual 10 Mpts resumable export PASSED: 20,000,000 B, CRC=0x%08X, "
                 "retries=%u, in-process loopback ceiling=%.1f MiB/s (NOT physical USB3 speed).\n",
                 finalRes.runningCrc32, finalRes.crcRetries, finalRes.loopbackMiBps);

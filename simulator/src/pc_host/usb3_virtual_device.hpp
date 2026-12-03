@@ -66,6 +66,8 @@ public:
                                           std::uint8_t* outPayload, std::size_t payloadCap) = 0;
     virtual std::uint32_t referenceDeepCrc32(std::uint8_t channelMask, std::uint8_t sampleFormat,
                                              std::uint32_t totalPoints) const = 0;
+    virtual bool isVirtualSimulation() const { return false; }
+    virtual bool setVirtualAttached(bool) { return false; }
 };
 
 /* In-process virtual CH32H417 USB3 device backed by portable pure-C ch32_bridge.c.
@@ -92,6 +94,8 @@ public:
                                      std::uint32_t totalPoints) const override;
 
     /* Fault-injection & hot-plug controls for automated verification */
+    bool isVirtualSimulation() const override { return true; }
+    bool setVirtualAttached(bool attached) override { setAttached(attached); return true; }
     void setAttached(bool attached);
     void injectDropNextFrame();
     void injectSeqJumpOnce(std::uint32_t jump = 3);
@@ -133,6 +137,7 @@ DeepExportResult runResumableDeepExport(IUsb3BulkBackend& backend,
                                         DeepExportResult* resumeFrom = nullptr,
                                         const std::string& outBinPath = {},
                                         const std::string& outCsvPath = {},
-                                        std::uint32_t maxCsvRows = 1024U);
+                                        std::uint32_t maxCsvRows = 1024U,
+                                        const std::atomic<bool>* cancelFlag = nullptr);
 
 } // namespace freescope::pc_host

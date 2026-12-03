@@ -2,13 +2,18 @@
 
 #include "pc_host/frame_recorder.hpp"
 #include "pc_host/transport.hpp"
+#include "pc_host/usb3_virtual_device.hpp"
 #include "scope_model.hpp"
 #include "scope_view.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <thread>
 
 namespace freescope::pc_host {
 
@@ -33,7 +38,13 @@ public:
     void toggleRecording(ScopeView& view);
     void setMode(DeviceMode mode, ScopeModel& model, ScopeView& view);
     void setHostIp(std::string_view ip, ScopeModel& model, ScopeView& view);
+    void setUsb3Target(std::string_view target, ScopeModel& model, ScopeView& view);
+    void startUsb3DeepExport(ScopeView& view, const std::string& binPath = "freescope-10m.bin",
+                             const std::string& csvPath = "freescope-10m.csv");
+    void simulateUsb3HotUnplug(ScopeView& view, int detachMs = 250);
     void reconnect(ScopeModel& model, ScopeView& view);
+    bool isUsb3Exporting() const { return exportRunning_.load(std::memory_order_acquire); }
+    std::string usb3ExportStatus() const;
 
     bool isLiveMode() const { return activeMode_ != DeviceMode::Sim; }
     DeviceMode activeMode() const { return activeMode_; }
@@ -60,16 +71,30 @@ private:
     static ControlSnapshot captureSnapshot(const ScopeModel& model);
     void startActiveTransport(ScopeModel& model);
     void stopActiveTransport(ScopeModel& model);
+    void joinAsyncTasks();
     void applyRemoteStateToModel(ScopeModel& model, const RemoteScopeState& remote);
     void syncModelChangesToDevice(const ScopeModel& model);
     void pushBadgeToView(ScopeView& view);
 
     TransportConfig config_;
+    std::string usb3Target_ = "virtual://ch32-v3";
     DeviceMode activeMode_ = DeviceMode::Sim;
     DeviceMode liveTargetMode_ = DeviceMode::Tcp;
 
-    std::unique_ptr<ITransport> transport_;
+    std::shared_ptr<ITransport> transport_;
     FrameRecorder recorder_;
+    std::thread exportThread_;
+    std::atomic<bool> exportRunning_{false};
+    std::atomic<bool> cancelExport_{false};
+    std::thread unplugThread_;
+    std::atomic<bool> unplugRunning_{false};
+    std::atomic<bool> stopUnplug_{false};
+    mutable std::mutex exportMutex_;
+    std::string exportStatus_;
+    std::string unplugStatus_;
+    std::optional<DeepExportResult> exportCheckpoint_;
+    std::string exportBinPath_;
+    std::string exportCsvPath_;
 
     /* Double-buffered frame storage so pointers given to ScopeModel::ingestExternalCapture()
        stay valid until the next frame replaces them. */

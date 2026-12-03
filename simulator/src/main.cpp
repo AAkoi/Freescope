@@ -7,6 +7,7 @@
 #include "ui_theme.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -48,6 +49,30 @@ int main(int argc, char** argv)
     view.build();
 
     pc_host::HostController host(options.transport);
+    /* Ensure HostController shuts down cleanly (joining USB3 export/unplug threads & flushing files)
+       even when LVGL's SDL driver invokes exit(0) directly on SDL_QUIT. */
+    static pc_host::HostController* g_exitHost = nullptr;
+    static ScopeModel* g_exitModel = nullptr;
+    g_exitHost = &host;
+    g_exitModel = &model;
+    std::atexit([]() {
+        if(g_exitHost != nullptr && g_exitModel != nullptr) {
+            pc_host::HostController* h = g_exitHost;
+            ScopeModel* m = g_exitModel;
+            g_exitHost = nullptr;
+            g_exitModel = nullptr;
+            h->shutdown(*m);
+        }
+    });
+    struct ExitHostGuard {
+        ~ExitHostGuard() {
+            if(g_exitHost != nullptr && g_exitModel != nullptr) {
+                g_exitHost->shutdown(*g_exitModel);
+                g_exitHost = nullptr;
+                g_exitModel = nullptr;
+            }
+        }
+    } exitHostGuard;
     struct UiHostBinding {
         pc_host::HostController* host;
         ScopeModel* model;
@@ -81,6 +106,15 @@ int main(int argc, char** argv)
                     break;
                 case HostUiEvent::SetHostIp:
                     if(arg != nullptr) b->host->setHostIp(arg, *b->model, *b->view);
+                    break;
+                case HostUiEvent::SetUsb3Target:
+                    if(arg != nullptr) b->host->setUsb3Target(arg, *b->model, *b->view);
+                    break;
+                case HostUiEvent::Usb3Export10M:
+                    b->host->startUsb3DeepExport(*b->view);
+                    break;
+                case HostUiEvent::Usb3SimulateUnplug:
+                    b->host->simulateUsb3HotUnplug(*b->view);
                     break;
             }
         },
