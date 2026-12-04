@@ -20,6 +20,8 @@ constexpr std::size_t kLutSize = 4096u;
 constexpr std::uint32_t kLutMask = static_cast<std::uint32_t>(kLutSize - 1u);
 
 std::int16_t g_sinLut[kLutSize];
+std::int16_t g_sqLut[kLutSize];
+std::int16_t g_pulseLut[kLutSize];
 bool g_sinLutInit = false;
 
 void ensureSinLut()
@@ -27,10 +29,34 @@ void ensureSinLut()
     if(g_sinLutInit) {
         return;
     }
+    auto smoothEdge = [](double u, double duty, double edgeFrac) -> double {
+        /* Exact raised-cosine finite-rise/fall edge centered at u = 0 (rising) and u = duty (falling). */
+        const double halfE = 0.5 * edgeFrac;
+        auto distWrap = [](double a, double b) {
+            double d = a - b;
+            if(d > 0.5) d -= 1.0;
+            if(d < -0.5) d += 1.0;
+            return d;
+        };
+        const double dRise = distWrap(u, 0.0);
+        if(std::fabs(dRise) < halfE) {
+            return std::sin((dRise / halfE) * (0.5 * kPi));
+        }
+        const double dFall = distWrap(u, duty);
+        if(std::fabs(dFall) < halfE) {
+            return -std::sin((dFall / halfE) * (0.5 * kPi));
+        }
+        return (u < duty) ? 1.0 : -1.0;
+    };
     for(std::size_t i = 0; i < kLutSize; ++i) {
-        const double angle = (2.0 * kPi * static_cast<double>(i)) / static_cast<double>(kLutSize);
-        const long v = std::lround(std::sin(angle) * 32767.0);
-        g_sinLut[i] = static_cast<std::int16_t>(std::clamp<long>(v, -32767L, 32767L));
+        const double u = static_cast<double>(i) / static_cast<double>(kLutSize);
+        const double angle = 2.0 * kPi * u;
+        const long vs = std::lround(std::sin(angle) * 32767.0);
+        const long vq = std::lround(smoothEdge(u, 0.50, 0.006) * 32767.0);
+        const long vp = std::lround(smoothEdge(u, 0.22, 0.003) * 32767.0);
+        g_sinLut[i] = static_cast<std::int16_t>(std::clamp<long>(vs, -32767L, 32767L));
+        g_sqLut[i] = static_cast<std::int16_t>(std::clamp<long>(vq, -32767L, 32767L));
+        g_pulseLut[i] = static_cast<std::int16_t>(std::clamp<long>(vp, -32767L, 32767L));
     }
     g_sinLutInit = true;
 }
@@ -349,11 +375,12 @@ bool DeepMemoryPool::beginChunkedCapture(std::size_t sampleCount, double seconds
                           : std::clamp(autoFs, 100.0, maxFs);
     constexpr double kVoltsPerCode = 2.0 / 256.0;
     constexpr double kQ8ToVolts = kVoltsPerCode / 256.0;
-    constexpr std::int16_t kActualSinePeakQ8 = 13106; /* (32767 * 13107) >> 15 */
+    constexpr std::int16_t kActualSinePeakQ8 = 13056; /* 51 * 256 Q8 = 398.4375 mV (8-bit HMCAD1511 code +-51) */
     constexpr std::int16_t kActualGlitchQ8 = 22938;   /* +0.7000 V glitch on C3 */
     constexpr double kActualSinePeakV = static_cast<double>(kActualSinePeakQ8) * kQ8ToVolts;
     constexpr double kActualGlitchV = static_cast<double>(kActualGlitchQ8) * kQ8ToVolts;
-    constexpr double kBaseRates[kDeepChannels] = {0.50e6, 0.80e6, 1.25e6, 2.00e6};
+    /* Shared 4-channel BNC stimulus: C1 500kHz Sine, C2 800kHz Sine, C3 500kHz 50% Square, C4 250kHz 22% Pulse. */
+    constexpr double kBaseRates[kDeepChannels] = {0.50e6, 0.80e6, 0.50e6, 0.25e6};
     constexpr double kPhaseInit[kDeepChannels] = {0.0, 0.13, 0.26, 0.39};
 
     const std::size_t trigCh = trigger.source < kDeepChannels ? trigger.source : 0u;
@@ -406,6 +433,10 @@ bool DeepMemoryPool::beginChunkedCapture(std::size_t sampleCount, double seconds
                 if(trigCh == 2u && hasC3Glitch && trigger.levelVolts > kActualSinePeakV) {
                     trigOnGlitch = true;
                     glitchTrailingEdge = (trigger.slope == TriggerSlope::Falling);
+                } else if(trigCh >= 2u) {
+                    const bool rising = (trigger.slope != TriggerSlope::Falling);
+                    const double duty = (trigCh == 2u) ? 0.50 : 0.22;
+                    trigRad = rising ? 0.0 : (duty * 2.0 * kPi);
                 } else {
                     const double norm = std::clamp(trigger.levelVolts / kActualSinePeakV, -1.0, 1.0);
                     const bool rising = (trigger.slope != TriggerSlope::Falling);
@@ -586,10 +617,29 @@ bool DeepMemoryPool::stepChunkedCapture(std::size_t maxSamplesPerChannel)
     chunk = (chunk + kDeepL1Block - 1u) & ~(kDeepL1Block - 1u);
     const std::size_t end = std::min<std::size_t>(total, start + chunk);
 
-    constexpr std::int32_t kAmpQ8 = 13107;    /* 0.40 V peak -> 0.80 Vpp */
-    constexpr std::int16_t kGlitchQ8 = 22938; /* +0.70 V narrow glitch on C3 */
+    constexpr std::int32_t kAmpQ8 = 13056;    /* 51.00 LSB (0.3984 V peak -> 0.7969 Vpp) */
+    constexpr std::int16_t kGlitchQ8 = 22938; /* +0.7000 V narrow glitch on C3 */
 
     for(std::size_t ch = 0; ch < kDeepChannels; ++ch) {
+        const std::int16_t* __restrict__ lut = (ch == 2u) ? g_sqLut : ((ch == 3u) ? g_pulseLut : g_sinLut);
+        std::uint32_t rng = static_cast<std::uint32_t>(
+            (staging_.revision * 2654435761ULL) ^ ((ch + 1u) * 0x9E3779B9u) ^
+            (static_cast<std::uint32_t>(start) * 0x85EBCA6Bu) ^ 0xA5A55A5Au);
+        if(rng == 0u) rng = 0x15110001u;
+        auto quantizeAdc8 = [&](std::int32_t idealQ8) -> std::int16_t {
+            /* Fast symmetric triangular broadband thermal noise (~0.14 LSB rms, max +-0.35 LSB)
+               followed by authentic HMCAD1511 8-bit integer ADC quantization (Q8 multiple of 256). */
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            const std::int32_t u1 = static_cast<std::int32_t>(rng & 0x3Fu);
+            const std::int32_t u2 = static_cast<std::int32_t>((rng >> 6) & 0x3Fu);
+            const std::int32_t dither = (u1 + u2 - 63); /* [-63, +63] Q8 (~+-0.25 LSB) */
+            const std::int32_t rawQ8 = idealQ8 + dither;
+            const std::int32_t code = (rawQ8 >= 0) ? ((rawQ8 + 128) >> 8) : -((-rawQ8 + 128) >> 8);
+            return static_cast<std::int16_t>(std::clamp<std::int32_t>(code, -128, 127) << 8);
+        };
+
         std::int16_t* __restrict__ dst = storage->raw[ch];
         DeepMinMax* __restrict__ l1 = storage->l1[ch];
         DeepMinMax* __restrict__ l2 = storage->l2[ch];
@@ -633,8 +683,8 @@ bool DeepMemoryPool::stepChunkedCapture(std::size_t maxSamplesPerChannel)
             std::int64_t bsq = 0;
             for(std::size_t k = 0u; k < kDeepL1Block; ++k) {
                 const std::size_t idx = i + k;
-                const std::int32_t s = g_sinLut[static_cast<std::uint32_t>(phase >> 52) & kLutMask];
-                std::int16_t val = static_cast<std::int16_t>((s * kAmpQ8) >> 15);
+                const std::int32_t s = lut[static_cast<std::uint32_t>(phase >> 52) & kLutMask];
+                std::int16_t val = quantizeAdc8((s * kAmpQ8) >> 15);
                 if(doGlitch && (idx == gPos || idx == gPos + 1u)) {
                     val = kGlitchQ8;
                 }
@@ -655,8 +705,8 @@ bool DeepMemoryPool::stepChunkedCapture(std::size_t maxSamplesPerChannel)
             std::int16_t blo = 32767;
             std::int16_t bhi = -32768;
             for(; i < end; ++i) {
-                const std::int32_t s = g_sinLut[static_cast<std::uint32_t>(phase >> 52) & kLutMask];
-                std::int16_t val = static_cast<std::int16_t>((s * kAmpQ8) >> 15);
+                const std::int32_t s = lut[static_cast<std::uint32_t>(phase >> 52) & kLutMask];
+                std::int16_t val = quantizeAdc8((s * kAmpQ8) >> 15);
                 if(doGlitch && (i == gPos || i == gPos + 1u)) {
                     val = kGlitchQ8;
                 }

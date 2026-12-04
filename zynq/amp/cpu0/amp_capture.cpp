@@ -73,9 +73,21 @@ DeepTriggerConfig buildDeepTriggerConfig(const ScopeModel& m)
     return cfg;
 }
 
+std::size_t effectiveAmpTargetDepth(const ScopeModel& m)
+{
+    std::size_t depth = m.targetRecordLength();
+    if (m.memoryDepth() == MemoryDepth::Auto && m.spectrumEnabled()) {
+        const std::size_t fftPts = m.spectrumFftPointCount();
+        if (fftPts > depth) {
+            depth = fftPts;
+        }
+    }
+    return depth;
+}
+
 bool wantDeepCaptureForCurrentSettings()
 {
-    const std::size_t targetDepth = model.targetRecordLength();
+    const std::size_t targetDepth = effectiveAmpTargetDepth(model);
     const double tb = maxActiveTimebase(model);
     const double shallowSpan = static_cast<double>(kCapturePoints) / 250.0e6;
     const bool nonDefaultTrigger =
@@ -210,7 +222,7 @@ bool stepAcquisition(std::uint64_t nowCycles)
         return false;
     }
 
-    const std::size_t targetDepth = model.targetRecordLength();
+    const std::size_t targetDepth = effectiveAmpTargetDepth(model);
     const double tb = maxActiveTimebase(model);
     const std::uint64_t trigHash = computeTriggerConfigHash(model);
     const bool wantDeep = wantDeepCaptureForCurrentSettings();

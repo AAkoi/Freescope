@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pc_host/frame_recorder.hpp"
+#include "pc_host/sim_adc_engine.hpp"
 #include "pc_host/transport.hpp"
 #include "pc_host/usb3_virtual_device.hpp"
 #include "scope_model.hpp"
@@ -109,6 +110,7 @@ private:
     DeviceMode liveTargetMode_ = DeviceMode::Tcp;
 
     std::shared_ptr<ITransport> transport_;
+    SimAdcEngine simAdc_;
     FrameRecorder recorder_;
     std::thread exportThread_;
     std::atomic<bool> exportRunning_{false};

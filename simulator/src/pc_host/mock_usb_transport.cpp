@@ -49,6 +49,12 @@ MockUsbTransport::MockUsbTransport(TransportConfig config)
     deviceState_.channels[2] = {true, 100, 0};
     deviceState_.channels[3] = {false, 200, 0};
     deviceState_.channelMask = 0x07;
+    deviceState_.hasMeas = true;
+    /* Authoritative full-rate metrics for C1 500kHz Sine, C2 800kHz Sine, C3 500kHz 50% Square, C4 250kHz 22% Pulse (0.80 Vpp). */
+    deviceState_.meas[0] = {500000.0, 0.80, 0.2828427, 0.0};
+    deviceState_.meas[1] = {800000.0, 0.80, 0.2828427, 0.0};
+    deviceState_.meas[2] = {500000.0, 0.80, 0.40, 0.0};
+    deviceState_.meas[3] = {250000.0, 0.80, 0.40, -0.224};
 
     stats_.modeLabel = "MOCK";
     stats_.endpoint = "mock://usb3-v2";
@@ -146,6 +152,15 @@ std::string MockUsbTransport::formatStateJsonLocked() const
             << ",\"mv\":" << deviceState_.channels[ch].voltsPerDivMv
             << ",\"off\":" << deviceState_.channels[ch].offsetMv << '}';
     }
+    oss << "],\"meas\":[";
+    for(std::size_t ch = 0; ch < kMaxWaveChannels; ++ch) {
+        if(ch != 0) oss << ',';
+        const auto& m = deviceState_.meas[ch];
+        oss << '[' << static_cast<long long>(std::llround(m.frequencyHz))
+            << ',' << static_cast<long long>(std::llround(m.peakToPeakVolts * 1e6))
+            << ',' << static_cast<long long>(std::llround(m.rmsVolts * 1e6))
+            << ',' << static_cast<long long>(std::llround(m.meanVolts * 1e6)) << ']';
+    }
     oss << "]}";
     return oss.str();
 }
@@ -190,8 +205,8 @@ std::string MockUsbTransport::handleCommandLocked(std::string_view raw)
         return "OK";
     }
     if(startsWith(cmd, "TIM:SCALE ")) {
-        const int v = std::atoi(cmd.c_str() + 10);
-        if(v < 20 || v > 1000000) { ++stats_.commandErrors; return "ERR RANGE"; }
+        const long long v = std::atoll(cmd.c_str() + 10);
+        if(v < 20 || v > 500000000LL) { ++stats_.commandErrors; return "ERR RANGE"; }
         deviceState_.timebaseNsDiv = static_cast<std::uint32_t>(v);
         stats_.remoteState = deviceState_;
         ++stats_.remoteStateVersion;
@@ -239,6 +254,14 @@ std::string MockUsbTransport::handleCommandLocked(std::string_view raw)
             const int mv = std::atoi(rest.c_str() + 7);
             if(mv < 10 || mv > 5000) { ++stats_.commandErrors; return "ERR RANGE"; }
             deviceState_.channels[ch].voltsPerDivMv = static_cast<std::uint32_t>(mv);
+            stats_.remoteState = deviceState_;
+            ++stats_.remoteStateVersion;
+            return "OK";
+        }
+        if(startsWith(rest, ":TIM:SCALE ")) {
+            const long long v = std::atoll(rest.c_str() + 11);
+            if(v < 20 || v > 500000000LL) { ++stats_.commandErrors; return "ERR RANGE"; }
+            deviceState_.timebaseNsDiv = static_cast<std::uint32_t>(v);
             stats_.remoteState = deviceState_;
             ++stats_.remoteStateVersion;
             return "OK";
@@ -308,25 +331,36 @@ void MockUsbTransport::producerLoop()
         const std::size_t payloadBytes = chCount * pts;
         std::uint8_t* payload = wireBuf.data() + kWaveV2HeaderBytes;
 
-        const double cycles = std::clamp(static_cast<double>(cfg.timebaseNsDiv) * 10.0 / 1000.0, 1.0, 32.0);
-        const double trigPhase = (static_cast<double>(cfg.trigLevelMv) / 1000.0) * 0.5 +
-                                 (cfg.trigRising ? 0.0 : kPi);
-        const double animPhase = static_cast<double>(seq) * 0.12;
+        /* Keep simulated BNC input frequencies & 0.80 Vpp amplitude physically fixed across all
+           timebases (eliminating the old cycles clamp[1..32] frequency drift at >= 5 us/div). */
+        static constexpr double kMockFreqHz[kMaxWaveChannels] = {0.50e6, 0.80e6, 0.50e6, 0.25e6};
+        static constexpr double kMockPeakV = 0.40;
+        const double windowSec = std::max(200.0e-9, static_cast<double>(cfg.timebaseNsDiv) * 10.0e-9);
+        const double trigNorm = std::clamp(static_cast<double>(cfg.trigLevelMv) / 400.0, -1.0, 1.0);
+        const double trigPhase = cfg.trigRising ? std::asin(trigNorm) : (kPi - std::asin(trigNorm));
+        const double animSec = static_cast<double>(seq) * 0.05e-6;
 
         std::size_t at = 0;
         for(std::size_t ch = 0; ch < kMaxWaveChannels; ++ch) {
             if((mask & (1U << ch)) == 0U) continue;
-            const double scaleMv = std::max<double>(10.0, static_cast<double>(cfg.channels[ch].voltsPerDivMv));
-            const double amp = std::clamp(20000.0 / scaleMv, 16.0, 112.0);
+            const double scaleV = std::max<double>(0.01, static_cast<double>(cfg.channels[ch].voltsPerDivMv) * 1e-3);
+            const double codesPerVolt = 125.0 / (5.0 * scaleV);
+            const double freq = kMockFreqHz[ch];
+            const double chPhase = (ch == cfg.trigSource) ? trigPhase : (static_cast<double>(ch) * 0.8 + 2.0 * kPi * freq * animSec);
             for(std::size_t i = 0; i < pts; ++i) {
-                const double theta = (2.0 * kPi * cycles * static_cast<double>(i) / static_cast<double>(pts)) +
-                                     trigPhase + animPhase * static_cast<double>(ch + 1) * 0.25;
+                const double t = (pts > 1u) ? ((static_cast<double>(i) / static_cast<double>(pts - 1u) - 0.5) * windowSec) : 0.0;
+                const double theta = 2.0 * kPi * freq * t + chPhase;
                 double raw = 0.0;
-                if(ch == 0) raw = std::sin(theta);
-                else if(ch == 1) raw = (std::sin(theta + 0.6) >= 0.0) ? 0.85 : -0.85;
-                else if(ch == 2) raw = (2.0 / kPi) * std::asin(std::sin(theta * 1.5));
-                else raw = std::sin(theta) * std::cos(theta * 0.25);
-                const int s = std::clamp(static_cast<int>(std::lround(raw * amp)), -128, 127);
+                if(ch == 0 || ch == 1) {
+                    raw = std::sin(theta);
+                } else if(ch == 2) {
+                    raw = (std::sin(theta) >= 0.0) ? 1.0 : -1.0;
+                } else {
+                    const double cyc = theta / (2.0 * kPi);
+                    const double u = cyc - std::floor(cyc);
+                    raw = (u < 0.22) ? 1.0 : -1.0;
+                }
+                const int s = std::clamp(static_cast<int>(std::lround(raw * kMockPeakV * codesPerVolt)), -127, 127);
                 payload[at++] = static_cast<std::uint8_t>(static_cast<std::int8_t>(s));
             }
         }

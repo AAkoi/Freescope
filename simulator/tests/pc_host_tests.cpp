@@ -238,6 +238,33 @@ void testMockTransportRecorderAndModelIngest()
     CHECK(model.externalCapture() != nullptr);
     CHECK(std::abs(frame->adcSampleRateHz - 100.0e6) < 1.0);
     CHECK(model.statusHeader().sampleRate == "100 MSa/s");
+    const double fAt2us = model.rawMeasurements(0).frequencyHz;
+    CHECK(std::abs(fAt2us - 500000.0) < 15000.0);
+
+    /* Switching Mock timebase from 2 us/div to 5 us/div must NOT distort the physical 500 kHz frequency! */
+    CHECK(mock.sendCommandSync("TIM:SCALE 5000", resp) && resp == "OK");
+    gotFrame = false;
+    for(int attempt = 0; attempt < 100 && !gotFrame; ++attempt) {
+        if(mock.popLatestFrame(*frame, skipped) && frame->meta.timebaseNsDiv == 5000U) {
+            gotFrame = true;
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    CHECK(gotFrame);
+    ext.revision = 2;
+    ext.triggerTimeSeconds = frame->triggerTimeSeconds;
+    for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+        ext.channels[ch].samples = frame->samplesQ88[ch].data();
+        ext.channels[ch].sampleCount = frame->pointsPerChannel;
+        ext.channels[ch].sampleRateHz = frame->effectiveSampleRateHz;
+        ext.channels[ch].voltsPerCode = frame->voltsPerCode[ch];
+        ext.channels[ch].offsetVolts = frame->offsetVolts[ch];
+        ext.channels[ch].measurements = frame->measurements[ch];
+    }
+    CHECK(model.ingestExternalCapture(ext));
+    const double fAt5us = model.rawMeasurements(0).frequencyHz;
+    CHECK(std::abs(fAt5us - 500000.0) < 15000.0);
 
     mock.stop();
     recorder.stop();

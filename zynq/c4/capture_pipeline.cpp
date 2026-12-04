@@ -104,7 +104,13 @@ bool initializeCapturePipeline(dsp::AdcMode mode)
     signal.trigger.hysteresisCodes = 1;
     signal.triggerChannel = 0;
 
-    const double rates[4] = {0.50e6, 0.80e6, 1.25e6, 2.00e6};
+    const double rates[4] = {0.50e6, 0.80e6, 0.50e6, 0.25e6};
+    const dsp::Shape shapes[4] = {
+        dsp::Shape::Sine,
+        dsp::Shape::Sine,
+        dsp::Shape::Square,
+        dsp::Shape::Pulse,
+    };
     for(std::size_t channel = 0; channel < channels; ++channel) {
         auto& front = signal.channels[channel].frontEnd;
         front.voltsPerDivision = 0.2;
@@ -116,9 +122,14 @@ bool initializeCapturePipeline(dsp::AdcMode mode)
         front.seed = 0x1511u + channel;
 
         auto& source = signal.channels[channel].source;
-        source.shape = dsp::Shape::Sine;
+        source.shape = mode == dsp::AdcMode::Single ? dsp::Shape::Sine : shapes[channel];
         source.frequencyHz = mode == dsp::AdcMode::Single ? 2.50e6 : rates[channel];
         source.amplitudeVpp = 0.8;
+        source.dutyCycle = (shapes[channel] == dsp::Shape::Pulse) ? 0.22 : 0.5;
+        if(source.shape == dsp::Shape::Square || source.shape == dsp::Shape::Pulse) {
+            source.riseSeconds = 12.0e-9;
+            source.fallSeconds = 12.0e-9;
+        }
         source.phaseCycles = static_cast<double>(channel) * 0.13;
         source.seed = 0xc400u + channel;
     }

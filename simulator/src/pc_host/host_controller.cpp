@@ -211,6 +211,9 @@ void HostController::attach(ScopeModel& model, ScopeView& view)
             recorder_.start(config_.recordPath);
         }
     }
+    else {
+        simAdc_.activate(model);
+    }
     pushBadgeToView(view);
 }
 
@@ -260,12 +263,14 @@ void HostController::stopActiveTransport(ScopeModel& model)
 
 void HostController::shutdown(ScopeModel& model)
 {
+    simAdc_.deactivate(model);
     stopActiveTransport(model);
 }
 
 void HostController::toggleLiveMode(ScopeModel& model, ScopeView& view)
 {
     if(activeMode_ == DeviceMode::Sim) {
+        simAdc_.deactivate(model);
         activeMode_ = liveTargetMode_;
         startActiveTransport(model);
     }
@@ -277,6 +282,7 @@ void HostController::toggleLiveMode(ScopeModel& model, ScopeView& view)
             unplugStatus_.clear();
         }
         activeMode_ = DeviceMode::Sim;
+        simAdc_.activate(model);
     }
     pushBadgeToView(view);
 }
@@ -303,6 +309,7 @@ void HostController::setMode(DeviceMode mode, ScopeModel& model, ScopeView& view
         pushBadgeToView(view);
         return;
     }
+    simAdc_.deactivate(model);
     stopActiveTransport(model);
     if(mode != DeviceMode::Usb3) {
         std::lock_guard<std::mutex> lock(exportMutex_);
@@ -314,6 +321,9 @@ void HostController::setMode(DeviceMode mode, ScopeModel& model, ScopeView& view
         liveTargetMode_ = mode;
         config_.mode = mode;
         startActiveTransport(model);
+    }
+    else {
+        simAdc_.activate(model);
     }
     pushBadgeToView(view);
 }
@@ -946,6 +956,7 @@ void HostController::tick(ScopeModel& model, ScopeView& view, double dtSeconds)
     badgeRefreshAccum_ += dtSeconds;
 
     if(activeMode_ == DeviceMode::Sim) {
+        simAdc_.tick(model, dtSeconds);
         model.advance(dtSeconds);
         if(badgeRefreshAccum_ >= 0.5) {
             badgeRefreshAccum_ = 0.0;
@@ -1043,7 +1054,7 @@ void HostController::tick(ScopeModel& model, ScopeView& view, double dtSeconds)
                                           ? activeFrame_->offsetVolts[ch]
                                           : (-model.channels()[ch].offsetDivisions *
                                              model.channels()[ch].voltsPerDivision * sign);
-                    if(!activeFrame_->hasMetaV2 && st.remoteState.hasMeas) {
+                    if(st.remoteState.hasMeas) {
                         const double remoteProbe = probeScaleOf(
                             probeIndexFromRatio(st.remoteState.channels[ch].probeRatio));
                         const double remoteSign = st.remoteState.channels[ch].invert ? -1.0 : 1.0;

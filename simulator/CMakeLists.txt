@@ -64,7 +64,19 @@ file(GLOB FREESCOPE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/../dsp/src/protocol_*.cpp")
 file(GLOB FREESCOPE_SCOPE_MODEL_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/scope_model*.cpp")
-add_executable(freescope_simulator ${FREESCOPE_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/../ch32/src/ch32_bridge.c" "${FONT_DATA_CPP}")
+add_executable(freescope_simulator ${FREESCOPE_SOURCES}
+    "${CMAKE_CURRENT_SOURCE_DIR}/../ch32/src/ch32_bridge.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../zynq/c4/capture_pipeline.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../zynq/c4/deep_memory.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dsp/src/analog_source.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dsp/src/front_end.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dsp/src/hmcad1511.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dsp/src/pl_calibration.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dsp/src/trigger_engine.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dsp/src/acquisition.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dsp/src/measurements.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../dsp/src/display_dsp.cpp"
+    "${FONT_DATA_CPP}")
 target_include_directories(freescope_simulator PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}/../ch32/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/../dsp/src")
 target_link_libraries(freescope_simulator PRIVATE lvgl::lvgl SDL2::SDL2-static freescope_storage_sim)

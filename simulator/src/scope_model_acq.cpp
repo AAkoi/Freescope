@@ -532,6 +532,7 @@ void ScopeModel::advance(double elapsedSeconds)
             markRevisionChanged();
         }
     }
+    if(externalCaptureActive_) return;
     if(!isRunning()) return;
     const auto previousHistory = historyIndex();
     const auto previousState = triggerState_;
