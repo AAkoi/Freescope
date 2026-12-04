@@ -208,8 +208,9 @@ void scopeUiTask(void*)
                 }
             }
             /* Never block SCPI or mutate a stopped capture: flag deep re-arm if config changed. */
+            const double maxTb = maxActiveTimebase(model);
             if (model.targetRecordLength() != deep_last_depth ||
-                std::fabs(model.secondsPerDivision() - deep_last_tb) > model.secondsPerDivision() * 1e-6) {
+                std::fabs(maxTb - deep_last_tb) > maxTb * 1e-6) {
                 deep_config_dirty = true;
             }
             /* Publish updated ScopeModel state + full UI view-model before acknowledging (< 1 ms!). */

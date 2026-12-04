@@ -1,4 +1,5 @@
 #include "scope_model.hpp"
+#include "scope_model_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -10,7 +11,7 @@
 namespace freescope {
 namespace {
 
-constexpr std::uint8_t kSettingsVersion = 6;
+constexpr std::uint8_t kSettingsVersion = 7;
 constexpr std::uint32_t kCrcPolynomial = 0xEDB88320U;
 constexpr std::array<double, kTimebaseCount> kSerializedTimebases{
     20e-9, 50e-9, 100e-9, 200e-9, 500e-9, 1e-6, 2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 100e-6,
@@ -257,6 +258,7 @@ std::size_t ScopeModel::encodeSettingsSnapshot(const Settings& snapshot, std::ui
     }
     if(!writeBus(writer, snapshot.bus)) return 0u;
     if(!writer.value(snapshot.manualSampleRateIndex)) return 0u;
+    if(!writer.bytes(snapshot.channelTimebaseIndex.data(), sizeof(snapshot.channelTimebaseIndex))) return 0u;
     return writer.size();
 }
 
@@ -304,6 +306,7 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
            !reader.value(channel.skewSeconds) || !readEnum(channel.coupling, 2) || !readEnum(channel.bandwidth, 2)) {
             return false;
         }
+        channel.label = scope_model_internal::sanitizeChannelLabel(channel.label.view()).view();
     }
     bool hasHistoryFrame = false;
     if(!readEnum(snapshot.captureMode, 2) || !readBool(snapshot.running) ||
@@ -434,6 +437,20 @@ bool ScopeModel::decodeSettingsSnapshot(Settings& snapshot, const std::uint8_t* 
     }
     else {
         snapshot.manualSampleRateIndex = 0U;
+    }
+    if(version >= 7U && reader.position() < size) {
+        if(!reader.bytes(snapshot.channelTimebaseIndex.data(), sizeof(snapshot.channelTimebaseIndex))) {
+            return false;
+        }
+        for(const std::int8_t idx : snapshot.channelTimebaseIndex) {
+            if(idx < 0 || static_cast<std::size_t>(idx) >= kSerializedTimebases.size()) {
+                return false;
+            }
+        }
+    }
+    else {
+        snapshot.channelTimebaseIndex.fill(static_cast<std::int8_t>(std::clamp(
+            snapshot.timebaseIndex, 0, static_cast<int>(kSerializedTimebases.size()) - 1)));
     }
     if(reader.position() != size || snapshot.activeDiagramSet >= snapshot.diagramSets.size() ||
        snapshot.timebaseIndex < 0 || static_cast<std::size_t>(snapshot.timebaseIndex) >= kSerializedTimebases.size() ||
@@ -593,6 +610,9 @@ std::size_t ScopeModel::saveSettings(std::uint8_t* buffer, std::size_t capacity)
     }
     if(!writeBus(writer, settings_.bus)) return 0;
     if(!writer.value(settings_.manualSampleRateIndex)) return 0;
+    if(!writer.bytes(settings_.channelTimebaseIndex.data(), sizeof(settings_.channelTimebaseIndex))) return 0;
+    if(!writer.bytes(channelLabelPosX_.data(), sizeof(channelLabelPosX_))) return 0;
+    if(!writer.bytes(channelLabelPosY_.data(), sizeof(channelLabelPosY_))) return 0;
     const std::uint32_t checksum = crc32(buffer, writer.size());
     std::memcpy(buffer + writer.size(), &checksum, sizeof(checksum));
     return writer.size() + sizeof(checksum);
@@ -651,6 +671,7 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
            !reader.value(channel.skewSeconds) || !readEnum(channel.coupling, 2) || !readEnum(channel.bandwidth, 2)) {
             return false;
         }
+        channel.label = scope_model_internal::sanitizeChannelLabel(channel.label.view()).view();
     }
     if(!readEnum(restored.captureMode, 2) || !readBool(restored.running) ||
        !readSize(reader, restored.triggerSource) || !readBool(restored.triggerRising) ||
@@ -922,6 +943,28 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
     else {
         restored.manualSampleRateIndex = 0U;
     }
+    std::array<std::uint16_t, kChannelCount> restoredLabelPosX{{180U, 180U, 180U, 180U}};
+    std::array<std::uint16_t, kChannelCount> restoredLabelPosY{{120U, 240U, 360U, 480U}};
+    if(version >= 7U && reader.position() < size - sizeof(expected)) {
+        if(!reader.bytes(restored.channelTimebaseIndex.data(), sizeof(restored.channelTimebaseIndex)) ||
+           !reader.bytes(restoredLabelPosX.data(), sizeof(restoredLabelPosX)) ||
+           !reader.bytes(restoredLabelPosY.data(), sizeof(restoredLabelPosY))) {
+            return false;
+        }
+        for(const std::int8_t idx : restored.channelTimebaseIndex) {
+            if(idx < 0 || static_cast<std::size_t>(idx) >= kSerializedTimebases.size()) {
+                return false;
+            }
+        }
+        for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+            restoredLabelPosX[ch] = std::clamp<std::uint16_t>(restoredLabelPosX[ch], 60U, 940U);
+            restoredLabelPosY[ch] = std::clamp<std::uint16_t>(restoredLabelPosY[ch], 60U, 900U);
+        }
+    }
+    else {
+        restored.channelTimebaseIndex.fill(static_cast<std::int8_t>(std::clamp(
+            restored.timebaseIndex, 0, static_cast<int>(kSerializedTimebases.size()) - 1)));
+    }
     if(reader.position() != size - sizeof(expected)) {
         return false;
     }
@@ -976,6 +1019,8 @@ bool ScopeModel::loadSettingsData(const std::uint8_t* buffer, std::size_t size)
         kSerializedTimebases[static_cast<std::size_t>(restored.timebaseIndex)];
     auto previous = settings_;
     settings_ = restored;
+    channelLabelPosX_ = restoredLabelPosX;
+    channelLabelPosY_ = restoredLabelPosY;
     resetBus();
     refValid_ = restoredRefValid;
     refChannel_ = restoredRefChannel;

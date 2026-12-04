@@ -90,7 +90,6 @@ void publishWave(std::uint32_t timestampUs)
     const bool peak_det = (acq_mode == AcquisitionMode::PeakDetect);
     const bool env_mode = (acq_mode == AcquisitionMode::Envelope);
     const bool avg_mode = (acq_mode == AcquisitionMode::Average);
-    const bool roll_cyclic = (model.secondsPerDivision() >= 100e-3);
     /* Axis-only hash: STOP, menu open, or toast MUST NOT reset Envelope or Average history! */
     std::uint64_t axis_hash = 1469598103934665603ULL;
     auto mixHash = [&](std::uint64_t v) { axis_hash ^= v; axis_hash *= 1099511628211ULL; };
@@ -102,6 +101,7 @@ void publishWave(std::uint32_t timestampUs)
     for (std::size_t ch = 0u; ch < 4u; ++ch) {
         const auto& c = model.channels()[ch];
         mixHash(c.enabled ? 1ULL : 0ULL);
+        mixHash(static_cast<std::uint64_t>(model.channelTimebaseIndex(ch)));
         mixHash(static_cast<std::uint64_t>(std::llround(c.voltsPerDivision * 1e6)));
         mixHash(static_cast<std::uint64_t>(std::llround(c.offsetVolts * 1e6)));
         mixHash(static_cast<std::uint64_t>(std::llround(c.offsetDivisions * 1e4)));
@@ -189,9 +189,13 @@ void publishWave(std::uint32_t timestampUs)
         const double sample_bias16 = (((source.offsetVolts - ac_remove + state.offsetVolts) / state.voltsPerDivision) * sign + state.offsetDivisions) * 5000.0;
         const std::int64_t gain16_q16 = static_cast<std::int64_t>(std::llround(sample_gain16 * 65536.0));
         const std::int64_t bias16_q16 = static_cast<std::int64_t>(std::llround(sample_bias16 * 65536.0)) + 32768;
-        const double first_pos = (captureView.triggerTimeSeconds + first_time) * source.sampleRateHz -
+        const double ch_first_time = model.screenTimeForChannel(ch, 0.0);
+        const double ch_time_span = model.screenTimeForChannel(ch, 1.0) - ch_first_time;
+        const double ch_tb_sec = model.channelSecondsPerDivision(ch);
+        const bool roll_cyclic = (ch_tb_sec >= 100e-3);
+        const double first_pos = (captureView.triggerTimeSeconds + ch_first_time) * source.sampleRateHz -
                                  static_cast<double>(source.firstSample);
-        const double step_pos = (time_span > 0.0 ? time_span : (static_cast<double>(source.sampleCount) / source.sampleRateHz)) *
+        const double step_pos = (ch_time_span > 0.0 ? ch_time_span : (static_cast<double>(source.sampleCount) / source.sampleRateHz)) *
                                 source.sampleRateHz / static_cast<double>(FREESCOPE_AMP_POINTS - 1u);
         std::int64_t pos_q16 = static_cast<std::int64_t>(std::llround(first_pos * 65536.0));
         const std::int64_t step_q16 = static_cast<std::int64_t>(std::llround(step_pos * 65536.0));
@@ -199,7 +203,7 @@ void publishWave(std::uint32_t timestampUs)
         const std::size_t max_idx = sample_count - 1u;
         const std::int64_t max_q16 = static_cast<std::int64_t>(max_idx) << 16;
         const std::int64_t record_q16 = static_cast<std::int64_t>(sample_count) << 16;
-        const std::size_t roll_off = g_roll_sample_offset % sample_count;
+        const std::size_t roll_off = roll_cyclic ? (g_roll_sample_offset % sample_count) : 0u;
         const std::int16_t* __restrict__ src_samples = source.samples;
         std::int16_t* __restrict__ dst16 = wave.samples16[ch];
         std::int8_t* __restrict__ dst8 = wave.samples[ch];
@@ -244,7 +248,7 @@ void publishWave(std::uint32_t timestampUs)
         };
         auto interpAt = [&](std::int64_t q16, std::int64_t curStepQ16) -> std::int32_t {
             if (!high_res && !roll_cyclic && roll_off == 0u && curStepQ16 <= 32768 &&
-                model.secondsPerDivision() <= 50e-9 && sample_count >= 8u) {
+                ch_tb_sec <= 50e-9 && sample_count >= 8u) {
                 return dsp::sampleSinc8Q14(src_samples, sample_count, q16);
             }
             const std::size_t i0 = static_cast<std::size_t>(q16 >> 16) % sample_count;
@@ -518,7 +522,7 @@ void publishWave(std::uint32_t timestampUs)
                           (model.triggerSlope() == TriggerSlope::Both ? "BOTH" : "RISE");
     const auto& disp = model.displaySettings();
     std::snprintf(wave.state_json, sizeof(wave.state_json),
-        "{\"tb_ns\":%lu,\"rate\":%llu,\"hpos\":%ld,\"mdepth\":%u,\"srate\":%u,\"spts\":%u,\"swin\":%u,\"savg\":%u,\"sspan\":%u,\"atype\":%u,\"ttype\":%u,\"xy\":%u,\"ref\":%u,\"rval\":%u,\"rgen\":%lu,\"rch\":%u,\"rsrc\":%u,\"math\":%u,\"mop\":%u,\"lang\":%u,"
+        "{\"tb_ns\":%lu,\"ctb\":[%d,%d,%d,%d],\"rate\":%llu,\"hpos\":%ld,\"mdepth\":%u,\"srate\":%u,\"spts\":%u,\"swin\":%u,\"savg\":%u,\"sspan\":%u,\"atype\":%u,\"ttype\":%u,\"xy\":%u,\"ref\":%u,\"rval\":%u,\"rgen\":%lu,\"rch\":%u,\"rsrc\":%u,\"math\":%u,\"mop\":%u,\"lang\":%u,"
         "\"acq\":\"%s\",\"trig_src\":%u,\"trig_edge\":\"%s\",\"trig_mv\":%ld,\"model_revision\":%lu,"
         "\"pane_count\":%u,\"panes\":[%lu,%lu,%lu,%lu],\"cursor\":%u,\"menu\":%u,\"zoom\":%u,\"meas_on\":%u,\"sel\":%u,"
         "\"arr\":\"%s\",\"curx\":[%u,%u],\"pers\":%u,\"style\":%u,\"int\":%d,\"pgen\":%lu,\"ch\":["
@@ -528,6 +532,8 @@ void publishWave(std::uint32_t timestampUs)
         "{\"on\":%s,\"mv\":%llu,\"off\":%lld,\"c\":%u,\"inv\":%u,\"p\":%u}],\"meas\":["
         "[%ld,%ld,%ld,%ld],[%ld,%ld,%ld,%ld],[%ld,%ld,%ld,%ld],[%ld,%ld,%ld,%ld]]}",
         static_cast<unsigned long>(wave.timebase_ns_div),
+        model.channelTimebaseIndex(0u), model.channelTimebaseIndex(1u),
+        model.channelTimebaseIndex(2u), model.channelTimebaseIndex(3u),
         static_cast<unsigned long long>(wave.sample_rate_hz),
         static_cast<long>(std::lround(model.horizontalPositionDivisions() * 1000.0)),
         static_cast<unsigned>(model.memoryDepth()),

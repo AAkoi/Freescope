@@ -231,8 +231,15 @@ void ScopeView::drawDialog(lv_layer_t* layer)
                 break;
             }
             case TileKind::Text: {
-                const auto txtVal = i18n::trDynamic(t.value.view(), zh);
-                drawText(layer, txtVal, x + 12, cy - 14, w - 24, font(FontSize::Body), ink);
+                if(t.value.empty() && t.enabled) {
+                    drawText(layer, i18n::tr("Tap to add label...", zh), x + 12, cy - 14, w - 24,
+                             font(FontSize::Small), textSecondary());
+                    strokeRect(layer, x + 2, y + 31, x + w - 3, y + kTileH - 2, slateSteel(), 1);
+                }
+                else {
+                    const auto txtVal = i18n::trDynamic(t.value.view(), zh);
+                    drawText(layer, txtVal, x + 12, cy - 14, w - 24, font(FontSize::Body), ink);
+                }
                 break;
             }
             case TileKind::Action: {
@@ -426,15 +433,8 @@ void ScopeView::onDialogInput(lv_event_code_t code, const lv_point_t& p)
                             }
                         }
                         else if(kind == TileKind::Text) {
-                            const std::uint32_t now = lv_tick_get();
-                            if(lastTextTapTile_ == hit->a && now - lastTextTapTick_ <= 500U) {
-                                lastTextTapTile_ = -1;
-                                openKeyboard(hit->a);
-                            }
-                            else {
-                                lastTextTapTile_ = hit->a;
-                                lastTextTapTick_ = now;
-                            }
+                            lastTextTapTile_ = -1;
+                            openKeyboard(hit->a);
                         }
                         else {
                             lastTextTapTile_ = -1;

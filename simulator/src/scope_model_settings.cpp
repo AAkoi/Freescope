@@ -54,7 +54,7 @@ bool ScopeModel::Settings::operator==(const Settings& other) const
 {
     return
         std::tie(channels, captureMode, running, triggerSource, triggerRising, triggerLevel,
-                 triggerDelay, triggerHoldoff, timebaseIndex, horizontalPosition, horizontalReference,
+                 triggerDelay, triggerHoldoff, timebaseIndex, channelTimebaseIndex, horizontalPosition, horizontalReference,
                  cursorX, cursorY, spectrumSpanIndex, spectrumWindow, measurementEnabled,
                  zoom.active, zoom.centerFraction, zoom.widthFraction, zoom.secondsPerDivision, diagramSets,
                  diagramArrangements,
@@ -67,7 +67,7 @@ bool ScopeModel::Settings::operator==(const Settings& other) const
                  manualSampleRateIndex, display, bus) ==
         std::tie(other.channels, other.captureMode, other.running, other.triggerSource,
                  other.triggerRising, other.triggerLevel, other.triggerDelay, other.triggerHoldoff,
-                 other.timebaseIndex, other.horizontalPosition, other.horizontalReference,
+                 other.timebaseIndex, other.channelTimebaseIndex, other.horizontalPosition, other.horizontalReference,
                  other.cursorX, other.cursorY, other.spectrumSpanIndex, other.spectrumWindow,
                  other.measurementEnabled, other.zoom.active, other.zoom.centerFraction,
                  other.zoom.widthFraction, other.zoom.secondsPerDivision, other.diagramSets,
@@ -99,6 +99,15 @@ bool ScopeModel::setChannelVoltsPerDivision(std::size_t channel, double voltsPer
     return false;
 }
 
+void ScopeModel::syncUnifiedTimebaseIfNeeded()
+{
+    if(!isUnifiedTimebaseMode()) {
+        settings_.timebaseIndex = channelTimebaseIndex(selectedChannel_);
+    }
+    settings_.zoom.secondsPerDivision = settings_.zoom.widthFraction * secondsPerDivision();
+    settings_.zoomTimebaseIndex = nearestTimebaseIndex(settings_.zoom.secondsPerDivision);
+}
+
 bool ScopeModel::setTimebaseSecondsPerDivision(double secondsPerDivision)
 {
     if(!std::isfinite(secondsPerDivision)) {
@@ -107,8 +116,28 @@ bool ScopeModel::setTimebaseSecondsPerDivision(double secondsPerDivision)
     for(std::size_t index = 0; index < kSecondsPerDivision.size(); ++index) {
         if(kSecondsPerDivision[index] == secondsPerDivision) {
             const double oldScale = this->secondsPerDivision();
-            settings_.timebaseIndex = static_cast<int>(index);
-            if(oldScale != secondsPerDivision) {
+            const int next = static_cast<int>(index);
+            const bool unified = isUnifiedTimebaseMode();
+            settings_.timebaseIndex = next;
+            if(unified) {
+                settings_.channelTimebaseIndex.fill(static_cast<std::int8_t>(next));
+            }
+            else {
+                std::uint32_t paneMask = static_cast<std::uint32_t>(1U << selectedChannel_);
+                const auto& masks = settings_.diagramSets[settings_.activeDiagramSet].masks;
+                for(const std::uint32_t m : masks) {
+                    if((m & (1U << selectedChannel_)) != 0U) {
+                        paneMask = m;
+                        break;
+                    }
+                }
+                for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+                    if((paneMask & (1U << ch)) != 0U) {
+                        settings_.channelTimebaseIndex[ch] = static_cast<std::int8_t>(next);
+                    }
+                }
+            }
+            if(unified && oldScale != secondsPerDivision) {
                 const double referenceDiv = (settings_.horizontalReference - 1) * (kHorizontalDivisions / 2);
                 const double referenceTime = (referenceDiv + horizontalPositionDivisions()) * oldScale;
                 settings_.horizontalPosition = std::clamp(referenceTime / secondsPerDivision - referenceDiv, -5.0, 5.0);
@@ -120,6 +149,93 @@ bool ScopeModel::setTimebaseSecondsPerDivision(double secondsPerDivision)
         }
     }
     return false;
+}
+
+bool ScopeModel::setChannelTimebaseIndexDirect(std::size_t ch, int index)
+{
+    if(ch >= kChannelCount || index < 0 || index >= static_cast<int>(kTimebaseCount)) {
+        return false;
+    }
+    const auto clamped = static_cast<std::int8_t>(index);
+    bool changed = (settings_.channelTimebaseIndex[ch] != clamped);
+    settings_.channelTimebaseIndex[ch] = clamped;
+    if(ch == selectedChannel_) {
+        if(settings_.timebaseIndex != index) {
+            settings_.timebaseIndex = index;
+            changed = true;
+        }
+        settings_.zoom.secondsPerDivision = settings_.zoom.widthFraction * secondsPerDivision();
+        settings_.zoomTimebaseIndex = nearestTimebaseIndex(settings_.zoom.secondsPerDivision);
+    }
+    if(changed) {
+        markRevisionChanged();
+    }
+    return true;
+}
+
+bool ScopeModel::setChannelTimebaseSecondsPerDivision(std::size_t ch, double secondsPerDivision)
+{
+    if(ch >= kChannelCount || !std::isfinite(secondsPerDivision)) {
+        return false;
+    }
+    for(std::size_t index = 0; index < kSecondsPerDivision.size(); ++index) {
+        if(kSecondsPerDivision[index] == secondsPerDivision) {
+            const int next = static_cast<int>(index);
+            if(isUnifiedTimebaseMode()) {
+                return setTimebaseSecondsPerDivision(secondsPerDivision);
+            }
+            std::uint32_t paneMask = static_cast<std::uint32_t>(1U << ch);
+            const auto& masks = settings_.diagramSets[settings_.activeDiagramSet].masks;
+            for(const std::uint32_t m : masks) {
+                if((m & (1U << ch)) != 0U) {
+                    paneMask = m;
+                    break;
+                }
+            }
+            for(std::size_t c = 0; c < kChannelCount; ++c) {
+                if((paneMask & (1U << c)) != 0U) {
+                    settings_.channelTimebaseIndex[c] = static_cast<std::int8_t>(next);
+                }
+            }
+            if((paneMask & (1U << selectedChannel_)) != 0U) {
+                settings_.timebaseIndex = next;
+                settings_.zoom.secondsPerDivision = settings_.zoom.widthFraction * secondsPerDivision;
+                settings_.zoomTimebaseIndex = nearestTimebaseIndex(settings_.zoom.secondsPerDivision);
+            }
+            markRevisionChanged();
+            return true;
+        }
+    }
+    return false;
+}
+
+void ScopeModel::setChannelLabel(std::size_t ch, std::string_view label)
+{
+    if(ch >= kChannelCount) {
+        return;
+    }
+    const FixedString<48> clean = sanitizeChannelLabel(label);
+    if(settings_.channels[ch].label.view() == clean.view()) {
+        return;
+    }
+    auto previous = settings_;
+    settings_.channels[ch].label = clean.view();
+    commit(std::move(previous));
+}
+
+void ScopeModel::setChannelLabelPos(std::size_t ch, std::uint16_t xMilli, std::uint16_t yMilli)
+{
+    if(ch >= kChannelCount) {
+        return;
+    }
+    const auto cx = std::clamp<std::uint16_t>(xMilli, 60U, 940U);
+    const auto cy = std::clamp<std::uint16_t>(yMilli, 60U, 900U);
+    if(channelLabelPosX_[ch] == cx && channelLabelPosY_[ch] == cy) {
+        return;
+    }
+    channelLabelPosX_[ch] = cx;
+    channelLabelPosY_[ch] = cy;
+    markRevisionChanged();
 }
 
 void ScopeModel::refreshTriggerState(const Settings& previous)
@@ -240,6 +356,7 @@ void ScopeModel::restore(StaticVector<Settings, kUndoCapacity>& from,
     to.push_back(std::move(settings_));
     settings_ = std::move(from.back());
     from.pop_back();
+    syncUnifiedTimebaseIfNeeded();
     if(!(to.back().bus == settings_.bus)) resetBus();
     refreshTriggerState(to.back());
     markRevisionChanged();
@@ -592,16 +709,37 @@ void ScopeModel::stepScale(int steps)
 void ScopeModel::stepTimebase(int steps)
 {
     const double oldScale = secondsPerDivision();
-    settings_.timebaseIndex = boundedStep(
+    const int next = boundedStep(
         settings_.timebaseIndex, steps, static_cast<int>(kSecondsPerDivision.size()));
+    settings_.timebaseIndex = next;
+    if(isUnifiedTimebaseMode()) {
+        settings_.channelTimebaseIndex.fill(static_cast<std::int8_t>(next));
+    }
+    else {
+        std::uint32_t paneMask = static_cast<std::uint32_t>(1U << selectedChannel_);
+        const auto& masks = settings_.diagramSets[settings_.activeDiagramSet].masks;
+        for(const std::uint32_t m : masks) {
+            if((m & (1U << selectedChannel_)) != 0U) {
+                paneMask = m;
+                break;
+            }
+        }
+        for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+            if((paneMask & (1U << ch)) != 0U) {
+                settings_.channelTimebaseIndex[ch] = static_cast<std::int8_t>(next);
+            }
+        }
+    }
     if(oldScale == secondsPerDivision()) {
         return;
     }
     settings_.zoom.secondsPerDivision = settings_.zoom.widthFraction * secondsPerDivision();
     settings_.zoomTimebaseIndex = nearestTimebaseIndex(settings_.zoom.secondsPerDivision);
-    const double referenceDiv = (settings_.horizontalReference - 1) * (kHorizontalDivisions / 2);
-    const double referenceTime = (referenceDiv + horizontalPositionDivisions()) * oldScale;
-    settings_.horizontalPosition = std::clamp(referenceTime / secondsPerDivision() - referenceDiv, -5.0, 5.0);
+    if(isUnifiedTimebaseMode()) {
+        const double referenceDiv = (settings_.horizontalReference - 1) * (kHorizontalDivisions / 2);
+        const double referenceTime = (referenceDiv + horizontalPositionDivisions()) * oldScale;
+        settings_.horizontalPosition = std::clamp(referenceTime / secondsPerDivision() - referenceDiv, -5.0, 5.0);
+    }
 }
 
 void ScopeModel::stepSpectrumSpan(int steps)
@@ -647,6 +785,7 @@ void ScopeModel::autoset()
         }
     }
     settings_.timebaseIndex = timebase;
+    settings_.channelTimebaseIndex.fill(static_cast<std::int8_t>(timebase));
     settings_.horizontalPosition = 0.0;
     settings_.triggerDelay = 0.0;
     busPanSeconds_ = 0.0;

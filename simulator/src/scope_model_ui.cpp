@@ -67,13 +67,14 @@ FixedString<63> ScopeModel::verticalTickLabel(std::size_t ch, int divisionsFromC
         } else if(mathOperation() == MathOperation::Divide) {
             label.format("%d", divisionsFromCenter);
         } else if(mathOperation() == MathOperation::Differentiate) {
-            const double vPerSec = static_cast<double>(divisionsFromCenter) * (4.0 * scaleA) /
-                                   std::max(secondsPerDivision(), 1e-12);
+            const double omega = kTau * mathReferenceFrequencyHz(mathSourceA());
+            const double vPerSec = static_cast<double>(divisionsFromCenter) * scaleA * std::max(omega, 1.0);
             if(std::fabs(vPerSec) >= 1e6) label.format("%.2g MV/s", vPerSec / 1e6);
             else if(std::fabs(vPerSec) >= 1e3) label.format("%.2g kV/s", vPerSec / 1e3);
             else label.format("%.2g V/s", vPerSec);
         } else if(mathOperation() == MathOperation::Integrate) {
-            const double vSec = static_cast<double>(divisionsFromCenter) * scaleA * secondsPerDivision();
+            const double omega = kTau * mathReferenceFrequencyHz(mathSourceA());
+            const double vSec = static_cast<double>(divisionsFromCenter) * scaleA / std::max(omega, 1.0);
             if(std::fabs(vSec) >= 1e-3) label.format("%.2g mVs", vSec * 1e3);
             else if(std::fabs(vSec) >= 1e-6) label.format("%.2g uVs", vSec * 1e6);
             else label.format("%.2g nVs", vSec * 1e9);
@@ -98,6 +99,11 @@ FixedString<63> ScopeModel::verticalTickLabel(std::size_t ch, int divisionsFromC
 FixedString<63> ScopeModel::horizontalTickLabel(int tick) const
 {
     return format::time(screenTime(static_cast<double>(tick) / kHorizontalDivisions));
+}
+
+FixedString<63> ScopeModel::horizontalTickLabelFor(std::size_t ch, int tick) const
+{
+    return format::time(screenTimeForChannel(ch, static_cast<double>(tick) / kHorizontalDivisions));
 }
 
 void ScopeModel::buildCachedStatusHeader() const
@@ -225,6 +231,24 @@ void ScopeModel::refreshCachedState() const
         else if(mathOperation() == MathOperation::Divide) {
             mathCard.scale = "1 /div";
             mathCard.offset = "0";
+        }
+        else if(mathOperation() == MathOperation::Differentiate) {
+            const double scaleA = channels()[mathSourceA()].voltsPerDivision *
+                                  probeRatioScale(channels()[mathSourceA()].probeRatioIndex);
+            const double vPerSec = scaleA * std::max(kTau * mathReferenceFrequencyHz(mathSourceA()), 1.0);
+            if(vPerSec >= 1e6) mathCard.scale.format("%.2g MV/s/", vPerSec / 1e6);
+            else if(vPerSec >= 1e3) mathCard.scale.format("%.2g kV/s/", vPerSec / 1e3);
+            else mathCard.scale.format("%.2g V/s/", vPerSec);
+            mathCard.offset = "0 V/s";
+        }
+        else if(mathOperation() == MathOperation::Integrate) {
+            const double scaleA = channels()[mathSourceA()].voltsPerDivision *
+                                  probeRatioScale(channels()[mathSourceA()].probeRatioIndex);
+            const double vSec = scaleA / std::max(kTau * mathReferenceFrequencyHz(mathSourceA()), 1.0);
+            if(vSec >= 1e-3) mathCard.scale.format("%.2g mVs/", vSec * 1e3);
+            else if(vSec >= 1e-6) mathCard.scale.format("%.2g uVs/", vSec * 1e6);
+            else mathCard.scale.format("%.2g nVs/", vSec * 1e9);
+            mathCard.offset = "0 Vs";
         }
         else {
             const double scaleA = channels()[mathSourceA()].voltsPerDivision *
@@ -669,6 +693,13 @@ void ScopeModel::dispatch(UiAction action, int index, int direction)
         case UiAction::SelectChannel:
             if(index >= 0 && index < static_cast<int>(kChannelCount)) {
                 selectedChannel_ = static_cast<std::size_t>(index);
+                if(!isUnifiedTimebaseMode()) {
+                    syncUnifiedTimebaseIfNeeded();
+                    /* Keep channel selection lightweight without creating a spurious Undo entry. */
+                    previous.timebaseIndex = settings_.timebaseIndex;
+                    previous.zoom = settings_.zoom;
+                    previous.zoomTimebaseIndex = settings_.zoomTimebaseIndex;
+                }
             }
             break;
         case UiAction::ToggleChannel:
@@ -695,6 +726,7 @@ void ScopeModel::dispatch(UiAction action, int index, int direction)
         case UiAction::SelectDiagramSet:
             if(index >= 0 && static_cast<std::size_t>(index) < diagramSets().size()) {
                 settings_.activeDiagramSet = static_cast<std::size_t>(index);
+                syncUnifiedTimebaseIfNeeded();
             }
             break;
         case UiAction::AddDiagramSet: addDiagramSet(); break;
@@ -749,6 +781,8 @@ void ScopeModel::useToolbar(ToolbarCommand command)
             settings_ = Settings{};
             selectedChannel_ = 0;
             refSource_ = 0;
+            channelLabelPosX_ = {{180U, 180U, 180U, 180U}};
+            channelLabelPosY_ = {{120U, 240U, 360U, 480U}};
             page_ = MenuPage::Vertical;
             section_ = 0;
             activeTile_ = 0;
@@ -771,6 +805,7 @@ void ScopeModel::toggleChannel(std::size_t ch)
     settings_.channels[ch].enabled = !channels()[ch].enabled;
     selectedChannel_ = ch;
     reflowDiagrams(ch);
+    syncUnifiedTimebaseIfNeeded();
 }
 
 void ScopeModel::reflowDiagrams(std::size_t changedChannel)
@@ -846,6 +881,7 @@ void ScopeModel::addDiagramSet()
     settings_.diagramSets.push_back(std::move(set));
     settings_.diagramArrangements.push_back(DiagramArrangement::Overlay);
     settings_.analysis.push_back({AnalysisKind::DiagramSet, activeDiagramSet()});
+    syncUnifiedTimebaseIfNeeded();
 }
 
 void ScopeModel::closeDiagramSet(std::size_t index)
@@ -866,6 +902,7 @@ void ScopeModel::closeDiagramSet(std::size_t index)
             --object.index;
         }
     }
+    syncUnifiedTimebaseIfNeeded();
 }
 
 void ScopeModel::dropChannel(std::size_t ch, std::size_t targetDiagram, DropZone zone)
@@ -888,7 +925,17 @@ void ScopeModel::dropChannel(std::size_t ch, std::size_t targetDiagram, DropZone
         mask &= ~bit;
     }
     if(zone == DropZone::Overlay) {
+        std::size_t targetPrimary = kChannelCount;
+        for(std::size_t c = 0; c < kChannelCount; ++c) {
+            if((masks[targetDiagram] & (1U << c)) != 0U) {
+                targetPrimary = c;
+                break;
+            }
+        }
         masks[targetDiagram] |= bit;
+        if(ch < kChannelCount && targetPrimary < kChannelCount) {
+            settings_.channelTimebaseIndex[ch] = settings_.channelTimebaseIndex[targetPrimary];
+        }
     }
     else {
         const bool before = zone == DropZone::Left || zone == DropZone::Above;
@@ -896,6 +943,7 @@ void ScopeModel::dropChannel(std::size_t ch, std::size_t targetDiagram, DropZone
     }
     masks.erase(std::remove(masks.begin(), masks.end(), 0U), masks.end());
     settings_.diagramArrangements[activeDiagramSet()] = DiagramArrangement::Manual;
+    syncUnifiedTimebaseIfNeeded();
     commit(std::move(previous));
 }
 

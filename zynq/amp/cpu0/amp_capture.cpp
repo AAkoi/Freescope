@@ -76,7 +76,7 @@ DeepTriggerConfig buildDeepTriggerConfig(const ScopeModel& m)
 bool wantDeepCaptureForCurrentSettings()
 {
     const std::size_t targetDepth = model.targetRecordLength();
-    const double tb = model.secondsPerDivision();
+    const double tb = maxActiveTimebase(model);
     const double shallowSpan = static_cast<double>(kCapturePoints) / 250.0e6;
     const bool nonDefaultTrigger =
         (model.triggerType() != TriggerType::Edge) ||
@@ -150,6 +150,17 @@ void prepareInstrumentAutoSet()
     deep_config_dirty = true;
 }
 
+double maxActiveTimebase(const ScopeModel& m)
+{
+    double maxTb = 0.0;
+    for (std::size_t ch = 0u; ch < kChannelCount; ++ch) {
+        if (m.channels()[ch].enabled) {
+            maxTb = std::max(maxTb, m.channelSecondsPerDivision(ch));
+        }
+    }
+    return maxTb > 0.0 ? maxTb : m.secondsPerDivision();
+}
+
 void updateRollOffset(std::uint32_t nowUs)
 {
     const ExternalCaptureView& active = activeCaptureView();
@@ -158,8 +169,9 @@ void updateRollOffset(std::uint32_t nowUs)
         ? active.channels[0].sampleRateHz : 250.0e6;
     const double recordDur = (sampleCount > 0u)
         ? std::max(1e-6, static_cast<double>(sampleCount) / fs) : 1.0;
+    const double maxTb = maxActiveTimebase(model);
 
-    if (model.rollModeActive()) {
+    if (model.isRunning() && maxTb >= 100e-3) {
         if (g_roll_last_us != 0u) {
             const std::uint32_t dt_us = static_cast<std::uint32_t>(nowUs - g_roll_last_us);
             if (dt_us < 500000u) {
@@ -169,7 +181,7 @@ void updateRollOffset(std::uint32_t nowUs)
         g_roll_phase_sec = std::fmod(g_roll_phase_sec, recordDur);
         if (g_roll_phase_sec < 0.0) g_roll_phase_sec += recordDur;
         g_roll_last_us = nowUs;
-    } else if (model.secondsPerDivision() < 100e-3) {
+    } else if (maxTb < 100e-3) {
         g_roll_phase_sec = 0.0;
         g_roll_last_us = 0u;
     } else {
@@ -177,7 +189,7 @@ void updateRollOffset(std::uint32_t nowUs)
         g_roll_last_us = 0u;
     }
 
-    if (model.secondsPerDivision() >= 100e-3 && sampleCount > 0u) {
+    if (maxTb >= 100e-3 && sampleCount > 0u) {
         const double rawSamples = std::fmod(g_roll_phase_sec, recordDur) * fs;
         g_roll_sample_offset = static_cast<std::size_t>(std::llround(std::max(0.0, rawSamples))) % sampleCount;
     } else {
@@ -199,7 +211,7 @@ bool stepAcquisition(std::uint64_t nowCycles)
     }
 
     const std::size_t targetDepth = model.targetRecordLength();
-    const double tb = model.secondsPerDivision();
+    const double tb = maxActiveTimebase(model);
     const std::uint64_t trigHash = computeTriggerConfigHash(model);
     const bool wantDeep = wantDeepCaptureForCurrentSettings();
     if (!wantDeep) {

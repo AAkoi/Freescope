@@ -326,6 +326,9 @@ int main(int argc, char** argv)
                 view.refresh();
             }
             else {
+                int wx = 0, wy = 0;
+                platform::getLastWheelPointer(wx, wy);
+                (void)view.selectPaneAtScreenPoint(wx, wy);
                 model.stepTimebasePublic(-steps);
                 view.refresh();
             }

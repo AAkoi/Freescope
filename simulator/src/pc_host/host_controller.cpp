@@ -191,6 +191,10 @@ HostController::ControlSnapshot HostController::captureSnapshot(const ScopeModel
         snap.chCoupling[ch] = channels[ch].coupling;
         snap.chInvert[ch] = channels[ch].invert;
         snap.chProbeIndex[ch] = channels[ch].probeRatioIndex;
+        snap.chTimebaseSec[ch] = model.channelSecondsPerDivision(ch);
+        snap.chLabel[ch] = std::string(channels[ch].label.view());
+        snap.chLabelX[ch] = model.channelLabelPosX(ch);
+        snap.chLabelY[ch] = model.channelLabelPosY(ch);
     }
     return snap;
 }
@@ -500,10 +504,6 @@ void HostController::applyRemoteStateToModel(ScopeModel& model, const RemoteScop
     if(model.isRunning() != wantRunning) {
         model.dispatch(UiAction::RunStop);
     }
-    if(remote.timebaseNsDiv > 0) {
-        const double snappedTb = snapToNearest(static_cast<double>(remote.timebaseNsDiv) * 1e-9, kModelTimebases);
-        (void)model.setTimebaseSecondsPerDivision(snappedTb);
-    }
     if(remote.trigSource < kChannelCount && model.triggerSource() != remote.trigSource) {
         model.setTriggerSource(remote.trigSource);
     }
@@ -546,6 +546,17 @@ void HostController::applyRemoteStateToModel(ScopeModel& model, const RemoteScop
                 model.setChannelOffsetDivisions(ch, offDivs);
             }
         }
+    }
+    if(remote.hasChannelTimebases) {
+        for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+            const int tbIdx = std::clamp<int>(
+                remote.channelTimebaseIndex[ch], 0, static_cast<int>(kTimebaseCount) - 1);
+            (void)model.setChannelTimebaseIndexDirect(ch, tbIdx);
+        }
+    }
+    else if(remote.timebaseNsDiv > 0) {
+        const double snappedTb = snapToNearest(static_cast<double>(remote.timebaseNsDiv) * 1e-9, kModelTimebases);
+        (void)model.setTimebaseSecondsPerDivision(snappedTb);
     }
     const double trigV = static_cast<double>(remote.trigLevelMv) * 1e-3;
     if(!nearlyEqual(model.triggerLevelVolts(), trigV)) {
@@ -848,10 +859,31 @@ void HostController::syncModelChangesToDevice(const ScopeModel& model)
         }
     }
 
-    if(!nearlyEqual(cur.secondsPerDivision, lastSynced_.secondsPerDivision, 1e-4, 1e-12)) {
-        const long nsDiv = std::clamp(
-            static_cast<long>(std::lround(cur.secondsPerDivision * 1e9)), 20L, 500000000L);
-        transport_->enqueueCommand("TIM:SCALE " + std::to_string(nsDiv));
+    bool mixedRemoteTb = false;
+    bool lastWasMixedTb = false;
+    for(std::size_t ch = 1; ch < kChannelCount; ++ch) {
+        if(!nearlyEqual(cur.chTimebaseSec[ch], cur.chTimebaseSec[0], 1e-4, 1e-12)) {
+            mixedRemoteTb = true;
+        }
+        if(!nearlyEqual(lastSynced_.chTimebaseSec[ch], lastSynced_.chTimebaseSec[0], 1e-4, 1e-12)) {
+            lastWasMixedTb = true;
+        }
+    }
+    if(model.isUnifiedTimebaseMode() && !mixedRemoteTb) {
+        if(lastWasMixedTb || !nearlyEqual(cur.secondsPerDivision, lastSynced_.secondsPerDivision, 1e-4, 1e-12)) {
+            const long nsDiv = std::clamp(
+                static_cast<long>(std::lround(cur.secondsPerDivision * 1e9)), 20L, 500000000L);
+            transport_->enqueueCommand("TIM:SCALE " + std::to_string(nsDiv));
+        }
+    }
+    else {
+        for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+            if(!nearlyEqual(cur.chTimebaseSec[ch], lastSynced_.chTimebaseSec[ch], 1e-4, 1e-12)) {
+                const long nsDiv = std::clamp(
+                    static_cast<long>(std::lround(cur.chTimebaseSec[ch] * 1e9)), 20L, 500000000L);
+                transport_->enqueueCommand("CH" + std::to_string(ch + 1) + ":TIM:SCALE " + std::to_string(nsDiv));
+            }
+        }
     }
 
     if(!nearlyEqual(cur.horizontalPosDivs, lastSynced_.horizontalPosDivs, 1e-3, 1e-3)) {
@@ -888,6 +920,19 @@ void HostController::syncModelChangesToDevice(const ScopeModel& model)
             const long mv = std::clamp(
                 static_cast<long>(std::lround(cur.chOffsetVolts[ch] * 1000.0)), -50000000L, 50000000L);
             transport_->enqueueCommand(prefix + ":OFFSET " + std::to_string(mv));
+        }
+        if(cur.chLabel[ch] != lastSynced_.chLabel[ch]) {
+            std::string cleanLbl;
+            cleanLbl.reserve(cur.chLabel[ch].size());
+            for(const char c : cur.chLabel[ch]) {
+                const auto uc = static_cast<unsigned char>(c);
+                if(uc >= 0x20U && uc != 0x7FU) cleanLbl.push_back(c);
+            }
+            transport_->enqueueCommand(cleanLbl.empty() ? (prefix + ":LABEL") : (prefix + ":LABEL " + cleanLbl));
+        }
+        if(cur.chLabelX[ch] != lastSynced_.chLabelX[ch] || cur.chLabelY[ch] != lastSynced_.chLabelY[ch]) {
+            transport_->enqueueCommand(prefix + ":LBLPOS " + std::to_string(cur.chLabelX[ch]) + " " +
+                                       std::to_string(cur.chLabelY[ch]));
         }
     }
 
@@ -944,15 +989,23 @@ void HostController::tick(ScopeModel& model, ScopeView& view, double dtSeconds)
                 ExternalCaptureView ext{};
                 ext.channelCount = kChannelCount;
                 ext.preProcessedAc = !activeFrame_->hasMetaV2;
-                /* Zynq AMP V1 stream is already a screen-window slice across [screenTime(0), screenTime(1)]
-                   (with hpos, triggerDelay, busPan, and current timebase baked in). Map [screenTime(0),
-                   screenTime(1)] directly onto samples [0 .. nPts - 1] so all offsets & timebase transitions stay exact. */
-                const double t0 = model.screenTime(0.0);
-                const double t1 = model.screenTime(1.0);
-                const double v1Span = std::max(1e-12, t1 - t0);
-                const double v1EffRate = (nPts > 1U) ? (static_cast<double>(nPts - 1U) / v1Span)
-                                                     : activeFrame_->effectiveSampleRateHz;
-                ext.triggerTimeSeconds = activeFrame_->hasMetaV2 ? activeFrame_->triggerTimeSeconds : (-t0);
+                /* Zynq AMP V1 stream is already a screen-window slice across each channel's
+                   [screenTimeForChannel(ch, 0), screenTimeForChannel(ch, 1)]. Compute a common non-negative
+                   triggerTimeSeconds and per-channel firstSample so independent per-pane timebases align 1:1. */
+                std::array<double, kChannelCount> chT0s{};
+                double commonTrigSec = 0.0;
+                bool uniformChT0 = true;
+                for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+                    chT0s[ch] = model.screenTimeForChannel(ch, 0.0);
+                    commonTrigSec = std::max(commonTrigSec, -chT0s[ch]);
+                    if(ch > 0U && std::fabs(chT0s[ch] - chT0s[0]) > 1e-12) {
+                        uniformChT0 = false;
+                    }
+                }
+                if(uniformChT0) {
+                    commonTrigSec = -chT0s[0];
+                }
+                ext.triggerTimeSeconds = activeFrame_->hasMetaV2 ? activeFrame_->triggerTimeSeconds : commonTrigSec;
                 ext.revision = ++ingestedFrames_;
                 ext.adcSampleRateHz = (!activeFrame_->hasMetaV2 && st.remoteState.valid && st.remoteState.sampleRateHz > 0)
                                           ? static_cast<double>(st.remoteState.sampleRateHz)
@@ -971,8 +1024,14 @@ void HostController::tick(ScopeModel& model, ScopeView& view, double dtSeconds)
                     dst.samples = activeFrame_->samplesQ88[ch].data();
                     dst.maximumSamples = nullptr;
                     dst.sampleCount = nPts;
-                    dst.firstSample = 0;
-                    dst.sampleRateHz = activeFrame_->hasMetaV2 ? activeFrame_->effectiveSampleRateHz : v1EffRate;
+                    const double chT0 = chT0s[ch];
+                    const double chSpan = std::max(1e-12, model.screenTimeForChannel(ch, 1.0) - chT0);
+                    const double chV1Rate = (nPts > 1U) ? (static_cast<double>(nPts - 1U) / chSpan)
+                                                        : activeFrame_->effectiveSampleRateHz;
+                    dst.firstSample = (activeFrame_->hasMetaV2 || uniformChT0)
+                                          ? 0
+                                          : std::max<std::int64_t>(0, std::llround((commonTrigSec + chT0) * chV1Rate));
+                    dst.sampleRateHz = activeFrame_->hasMetaV2 ? activeFrame_->effectiveSampleRateHz : chV1Rate;
                     const double unprobedVCode = 5.0 * model.channels()[ch].voltsPerDivision / 125.0;
                     dst.voltsPerCode = (activeFrame_->hasMetaV2 && activeFrame_->voltsPerCode[ch] > 0.0)
                                            ? activeFrame_->voltsPerCode[ch]
@@ -984,7 +1043,21 @@ void HostController::tick(ScopeModel& model, ScopeView& view, double dtSeconds)
                                           ? activeFrame_->offsetVolts[ch]
                                           : (-model.channels()[ch].offsetDivisions *
                                              model.channels()[ch].voltsPerDivision * sign);
-                    dst.measurements = activeFrame_->measurements[ch];
+                    if(!activeFrame_->hasMetaV2 && st.remoteState.hasMeas) {
+                        const double remoteProbe = probeScaleOf(
+                            probeIndexFromRatio(st.remoteState.channels[ch].probeRatio));
+                        const double remoteSign = st.remoteState.channels[ch].invert ? -1.0 : 1.0;
+                        const auto& rm = st.remoteState.meas[ch];
+                        dst.measurements.frequencyHz = rm.frequencyHz;
+                        dst.measurements.peakToPeakVolts = rm.peakToPeakVolts / remoteProbe;
+                        dst.measurements.rmsVolts = rm.rmsVolts / remoteProbe;
+                        dst.measurements.meanVolts = rm.meanVolts / (remoteProbe * remoteSign);
+                        dst.authoritativeMeasurements = true;
+                    }
+                    else {
+                        dst.measurements = activeFrame_->measurements[ch];
+                        dst.authoritativeMeasurements = false;
+                    }
                 }
                 if(model.ingestExternalCapture(ext)) {
                     connectedFrameIngested_ = true;

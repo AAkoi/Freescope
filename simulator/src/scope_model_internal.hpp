@@ -83,4 +83,35 @@ inline int boundedStep(int index, int steps, int count)
     return index + std::clamp(steps, -index, count - 1 - index);
 }
 
+inline FixedString<48> sanitizeChannelLabel(std::string_view input)
+{
+    char buf[49]{};
+    std::size_t len = 0U;
+    for(const char ch : input) {
+        const auto uc = static_cast<unsigned char>(ch);
+        if(uc < 0x20U || uc == 0x7FU) {
+            continue;
+        }
+        if(len >= 48U) {
+            break;
+        }
+        buf[len++] = ch;
+    }
+    /* Drop only an incomplete trailing UTF-8 sequence if truncated at 48 bytes. */
+    if(len > 0U && (static_cast<unsigned char>(buf[len - 1U]) & 0x80U) != 0U) {
+        std::size_t leadIdx = len - 1U;
+        while(leadIdx > 0U && (static_cast<unsigned char>(buf[leadIdx]) & 0xC0U) == 0x80U) {
+            --leadIdx;
+        }
+        const auto lead = static_cast<unsigned char>(buf[leadIdx]);
+        const std::size_t expected = ((lead & 0xE0U) == 0xC0U) ? 2U
+                                   : (((lead & 0xF0U) == 0xE0U) ? 3U
+                                   : (((lead & 0xF8U) == 0xF0U) ? 4U : 1U));
+        if(leadIdx + expected > len) {
+            len = leadIdx;
+        }
+    }
+    return FixedString<48>(std::string_view(buf, len));
+}
+
 } // namespace freescope::scope_model_internal

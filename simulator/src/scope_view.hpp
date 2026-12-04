@@ -31,7 +31,7 @@ enum DiagramHitKind { HitDiagramSelect = 1, HitDiagramClose = 2, HitDiagramAdd =
                       HitStatsPrev = 30, HitStatsNext = 31,
                       HitBusPrev = 32, HitBusNext = 33, HitBusTable = 34,
                       HitHostUsb3Export = 35, HitHostUsb3Unplug = 36,
-                      HitOverlayPassive = 37 };
+                      HitOverlayPassive = 37, HitChannelLabel = 38 };
 
 enum class HostUiEvent {
     ToggleLiveMode,
@@ -96,6 +96,7 @@ public:
     void setDirectWaveformMode(bool enabled);
     void invalidateDiagram();
     DiagramGeometry diagramGeometry() const;
+    bool selectPaneAtScreenPoint(int x, int y);
     bool notificationsOpen() const { return infoOpen_; }
     bool keyboardOpen() const { return keyboardOpen_; }
     lv_area_t busTableArea() const;
@@ -106,7 +107,7 @@ public:
 private:
     enum DragKind { DragNone, DragSplitX, DragSplitY, DragPan, DragChannelCard,
                     DragZoomCenter, DragZoomLeft, DragZoomRight, DragZoomPane,
-                    DragCursor, DragCursorY, DragTriggerLevel };
+                    DragCursor, DragCursorY, DragTriggerLevel, DragChannelLabel };
 
     /* widgets, created in scope_view.cpp */
     lv_obj_t* createSurface(int x, int y, int w, int h, lv_event_cb_t draw, lv_event_cb_t input);
@@ -133,7 +134,7 @@ private:
     void prepareTraces(const DiagramGeometry& geometry);
     void drawTraces(lv_layer_t* layer, int slot);
     void drawBusRibbon(lv_layer_t* layer, const lv_area_t& area);
-    void drawMarkers(lv_layer_t* layer, const lv_area_t& area, std::uint32_t mask);
+    void drawMarkers(lv_layer_t* layer, const lv_area_t& area, std::uint32_t mask, int slot);
     void drawOverlays(lv_layer_t* layer, const DiagramGeometry& geometry);
     void drawSpectrumPane(lv_layer_t* layer, const lv_area_t& area, bool belowTopStrip, bool zoomActive);
     void drawTabs(lv_layer_t* layer, const DiagramGeometry& geometry);
@@ -243,6 +244,9 @@ private:
     double dragZoomWidth_ = 0.2;
     int dragAxis_ = 0;
     int dragChannel_ = -1;
+    int dragLabelSlot_ = 0;
+    int dragLabelOffX_ = 0;
+    int dragLabelOffY_ = 0;
     bool dragMoved_ = false;
     int dropPane_ = -1;
     DropZone dropZone_ = DropZone::Overlay;

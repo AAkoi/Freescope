@@ -734,6 +734,77 @@ bool parseStateJson(std::string_view text, RemoteScopeState& out)
         parsed.chinese = (num != 0);
     }
 
+    const auto ctbPos = text.find("\"ctb\"");
+    if(ctbPos != std::string_view::npos) {
+        const auto lb = text.find('[', ctbPos);
+        const auto rb = (lb != std::string_view::npos) ? text.find(']', lb) : std::string_view::npos;
+        if(lb != std::string_view::npos && rb != std::string_view::npos) {
+            std::size_t scan = lb + 1;
+            std::size_t idx = 0;
+            while(scan < rb && idx < kMaxWaveChannels) {
+                while(scan < rb && (text[scan] == ' ' || text[scan] == ',')) ++scan;
+                if(scan >= rb) break;
+                char buf[24]{};
+                std::size_t n = 0;
+                while(scan < rb && n + 1 < sizeof(buf) && text[scan] != ',' && text[scan] != ']') {
+                    buf[n++] = text[scan++];
+                }
+                char* end = nullptr;
+                const long v = std::strtol(buf, &end, 10);
+                if(end != buf && v >= 0 && v < static_cast<long>(kTimebaseCount)) {
+                    parsed.channelTimebaseIndex[idx] = static_cast<std::int8_t>(v);
+                }
+                ++idx;
+            }
+            if(idx == kMaxWaveChannels) {
+                parsed.hasExtended = true;
+                parsed.hasChannelTimebases = true;
+            }
+        }
+    }
+
+    const auto measPos = text.find("\"meas\"");
+    if(measPos != std::string_view::npos) {
+        std::size_t scan = measPos;
+        std::size_t parsedCh = 0;
+        const auto outerLb = text.find('[', scan);
+        if(outerLb != std::string_view::npos) {
+            scan = outerLb + 1;
+            for(std::size_t ch = 0; ch < kMaxWaveChannels; ++ch) {
+                const auto lb = text.find('[', scan);
+                const auto rb = (lb != std::string_view::npos) ? text.find(']', lb) : std::string_view::npos;
+                if(lb == std::string_view::npos || rb == std::string_view::npos) break;
+                long vals[4]{0, 0, 0, 0};
+                std::size_t p = lb + 1;
+                std::size_t k = 0;
+                while(p < rb && k < 4U) {
+                    while(p < rb && (text[p] == ' ' || text[p] == ',')) ++p;
+                    if(p >= rb) break;
+                    char buf[32]{};
+                    std::size_t n = 0;
+                    while(p < rb && n + 1 < sizeof(buf) && text[p] != ',' && text[p] != ']') {
+                        buf[n++] = text[p++];
+                    }
+                    char* end = nullptr;
+                    const long v = std::strtol(buf, &end, 10);
+                    if(end != buf) vals[k] = v;
+                    ++k;
+                }
+                if(k == 4U) {
+                    parsed.meas[ch].frequencyHz = static_cast<double>(std::max<long>(0, vals[0]));
+                    parsed.meas[ch].peakToPeakVolts = static_cast<double>(std::max<long>(0, vals[1])) * 1e-6;
+                    parsed.meas[ch].rmsVolts = static_cast<double>(std::max<long>(0, vals[2])) * 1e-6;
+                    parsed.meas[ch].meanVolts = static_cast<double>(vals[3]) * 1e-6;
+                    ++parsedCh;
+                }
+                scan = rb + 1;
+            }
+        }
+        if(parsedCh == kMaxWaveChannels) {
+            parsed.hasMeas = true;
+        }
+    }
+
     const auto chPos = text.find("\"ch\"");
     if(chPos != std::string_view::npos) {
         std::size_t scan = chPos;

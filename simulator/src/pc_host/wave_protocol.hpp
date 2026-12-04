@@ -163,6 +163,10 @@ struct RemoteScopeState {
     bool mathEnabled = false;
     std::uint8_t mathOp = 0;
     bool chinese = false;
+    bool hasMeas = false;
+    std::array<MeasurementValues, kMaxWaveChannels> meas{};
+    bool hasChannelTimebases = false;
+    std::array<std::int8_t, kMaxWaveChannels> channelTimebaseIndex{{3, 3, 3, 3}};
     RemoteRefData refData{};
     std::array<RemoteChannelState, kMaxWaveChannels> channels{};
 };

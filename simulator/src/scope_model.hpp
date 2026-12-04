@@ -160,6 +160,7 @@ struct ExternalCaptureChannelView {
     double voltsPerCode = 0.0;
     double offsetVolts = 0.0;
     MeasurementValues measurements{};
+    bool authoritativeMeasurements = false;
 };
 
 struct ExternalCaptureView {
@@ -195,7 +196,13 @@ public:
     double triggerLowerLevelVolts() const;
     double triggerDelaySeconds() const;
     double secondsPerDivision() const;
+    bool isUnifiedTimebaseMode() const;
+    bool hasMixedTimebases() const;
+    int channelTimebaseIndex(std::size_t ch) const;
+    double channelSecondsPerDivision(std::size_t ch) const;
     double horizontalPositionDivisions() const;
+    std::uint16_t channelLabelPosX(std::size_t ch) const;
+    std::uint16_t channelLabelPosY(std::size_t ch) const;
     bool xyMode() const;
     bool rollModeActive() const;
     struct RefScreenSpan {
@@ -294,10 +301,12 @@ public:
     ExternalCaptureView busDemoCapture() const;
 
     double screenTime(double fraction) const;
+    double screenTimeForChannel(std::size_t ch, double fraction) const;
     double sampleVoltage(std::size_t ch, double t) const;
     double displayDivisions(std::size_t ch, double volts) const;
     FixedString<63> verticalTickLabel(std::size_t ch, int divisionsFromCenter) const;
     FixedString<63> horizontalTickLabel(int tick) const;
+    FixedString<63> horizontalTickLabelFor(std::size_t ch, int tick) const;
 
     const StatusHeaderState& statusHeader() const;
     const StaticVector<NotificationItem, kNotificationCapacity>& notifications() const;
@@ -337,6 +346,10 @@ public:
     void clearFixedClock();
     bool setChannelVoltsPerDivision(std::size_t channel, double voltsPerDivision);
     bool setTimebaseSecondsPerDivision(double secondsPerDivision);
+    bool setChannelTimebaseSecondsPerDivision(std::size_t ch, double secondsPerDivision);
+    bool setChannelTimebaseIndexDirect(std::size_t ch, int index);
+    void setChannelLabel(std::size_t ch, std::string_view label);
+    void setChannelLabelPos(std::size_t ch, std::uint16_t xMilli, std::uint16_t yMilli);
     void dropChannel(std::size_t ch, std::size_t targetDiagram, DropZone zone);
     void setChannelOffsetDivisions(std::size_t ch, double divisions);
     void setChannelOffsetVolts(std::size_t ch, double volts);
@@ -455,6 +468,7 @@ private:
         double triggerDelay = 0.0;
         double triggerHoldoff = 0.0;
         int timebaseIndex = 3;
+        std::array<std::int8_t, kChannelCount> channelTimebaseIndex{{3, 3, 3, 3}};
         double horizontalPosition = 0.0;
         int horizontalReference = 1;
         std::array<double, 2> cursorX{{0.35, 0.65}};
@@ -524,6 +538,8 @@ private:
     MeasurementValues measurements(std::size_t ch) const;
     double measurementValue(std::size_t ch, MeasurementType type) const;
     double sampleAnalogVoltage(std::size_t ch, double t) const;
+    double mathReferenceFrequencyHz(std::size_t srcCh) const;
+    void syncUnifiedTimebaseIfNeeded();
     void updateMeasurementStatistics();
     void changeHistory(int steps);
     void forceTrigger();
@@ -587,6 +603,8 @@ private:
     bool refValid_ = false;
     std::uint32_t refGeneration_ = 0;
     std::uint32_t autoSetGeneration_ = 0;
+    std::array<std::uint16_t, kChannelCount> channelLabelPosX_{{180U, 180U, 180U, 180U}};
+    std::array<std::uint16_t, kChannelCount> channelLabelPosY_{{120U, 240U, 360U, 480U}};
     EditGroup lastEditGroup_ = EditGroup::None;
     int lastEditTarget_ = -1;
     ExternalCaptureView externalCapture_{};

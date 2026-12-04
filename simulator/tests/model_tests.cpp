@@ -920,15 +920,17 @@ void testBusSettingsVersion()
     model.setTriggerWindowLevels(-0.13, 0.17);
     std::array<std::uint8_t, kSettingsBufferCapacity> blob{};
     const auto size = model.saveSettings(blob.data(), blob.size());
-    assert(size > 0 && blob[0] == 6);
+    assert(size > 0 && blob[0] == 7);
     ScopeModel restored;
     assert(restored.loadSettings(blob.data(), size));
     assert(restored.busConfig() == config);
 
     // With no reference or analysis, the final prefix ends with the v5
-    // reference metadata, analysis count, bus fields, and v6 manualSampleRateIndex byte.
+    // reference metadata, analysis count, bus fields, v6 manualSampleRateIndex byte,
+    // and v7 per-channel timebase + label positions (4 + 8 + 8 = 20 bytes).
     constexpr std::size_t busBytes = 31;
     constexpr std::size_t srateV6Bytes = 1;
+    constexpr std::size_t v7Bytes = 4 + 8 + 8;
     constexpr std::size_t refV5Extension = 3 * sizeof(double) + 2;
     const auto setCrc = [&](std::size_t payloadSize) {
         std::uint32_t crc = 0xffffffffu;
@@ -939,9 +941,16 @@ void testBusSettingsVersion()
         crc = ~crc;
         std::memcpy(blob.data() + payloadSize, &crc, sizeof(crc));
     };
+    /* Strip v7 bytes -> valid v6 blob. */
+    blob[0] = 6;
+    const auto v6Payload = size - sizeof(std::uint32_t) - v7Bytes;
+    setCrc(v6Payload);
+    ScopeModel fromV6;
+    assert(fromV6.loadSettings(blob.data(), v6Payload + sizeof(std::uint32_t)));
+    assert(fromV6.busConfig() == config);
     /* Strip v6 manualSampleRateIndex byte -> valid v5 blob. */
     blob[0] = 5;
-    const auto v5Payload = size - sizeof(std::uint32_t) - srateV6Bytes;
+    const auto v5Payload = v6Payload - srateV6Bytes;
     setCrc(v5Payload);
     assert(restored.loadSettings(blob.data(), v5Payload + sizeof(std::uint32_t)));
     assert(restored.busConfig() == config && restored.manualSampleRateIndex() == 0U);
@@ -1583,7 +1592,8 @@ void testSprint2SpectrumAndMath()
     assert(std::isfinite(model.sampleVoltage(kChannelCount, t)));
     model.configureMath(true, MathOperation::Integrate, 0, 1);
     assert(std::isfinite(model.sampleVoltage(kChannelCount, t)));
-    assert(near(model.sampleVoltage(kChannelCount, model.screenTime(0.0)), 0.0));
+    /* Zero-mean periodic antiderivative of 1 MHz sine: opposite halves cancel cleanly. */
+    assert(near(model.sampleVoltage(kChannelCount, 0.0) + model.sampleVoltage(kChannelCount, 0.5e-6), 0.0));
 
     /* 2. Unified Spectrum Analysis: 4096-pt Kaiser + harmonic peak table + ENBW metrics + averaging. */
     constexpr std::size_t kN = 4096;
@@ -2153,6 +2163,153 @@ void testRound3OfflineFftAndManualSampleRate()
     assert(calculateSpectrumAnalysis(aaModel, sAa) && sAa.valid && !sAa.metricsValid);
 }
 
+void testRound4InvariancePerPaneTimebaseAndLabels()
+{
+    /* 1. Measurement & Math (M1) invariance across ALL 23 timebases and ALL 9 Y-scales + Offset/Position. */
+    ScopeModel m;
+    const std::array<double, 23> allTbs{
+        20e-9, 50e-9, 100e-9, 200e-9, 500e-9, 1e-6, 2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 100e-6,
+        200e-6, 500e-6, 1e-3, 2e-3, 5e-3, 10e-3, 20e-3, 50e-3, 100e-3, 200e-3, 500e-3,
+    };
+    const std::array<double, 9> allScales{0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0};
+    const std::array<MathOperation, 9> timeMathOps{
+        MathOperation::Add, MathOperation::Subtract, MathOperation::Multiply, MathOperation::Invert,
+        MathOperation::Divide, MathOperation::Abs, MathOperation::Sqrt,
+        MathOperation::Differentiate, MathOperation::Integrate,
+    };
+    auto closeTo = [](double a, double b, double tol) {
+        return std::abs(a - b) <= std::max(tol, tol * std::max(std::abs(a), std::abs(b)));
+    };
+    for(const MathOperation op : timeMathOps) {
+        m.configureMath(true, op, 0, 1);
+        assert(m.setTimebaseSecondsPerDivision(200e-9));
+        const auto baseM1 = m.rawMeasurements(kChannelCount);
+        const auto baseC1 = m.measurements();
+        assert(std::isfinite(baseM1.peakToPeakVolts) && baseM1.peakToPeakVolts > 0.0);
+        for(const double tb : allTbs) {
+            assert(m.setTimebaseSecondsPerDivision(tb));
+            const auto curC1 = m.measurements();
+            const auto curM1 = m.rawMeasurements(kChannelCount);
+            assert(closeTo(curC1.frequencyHz, baseC1.frequencyHz, 1e-6));
+            assert(closeTo(curC1.peakToPeakVolts, baseC1.peakToPeakVolts, 1e-6));
+            assert(closeTo(curC1.rmsVolts, baseC1.rmsVolts, 1e-6));
+            assert(closeTo(curM1.peakToPeakVolts, baseM1.peakToPeakVolts, 1e-3));
+            assert(closeTo(curM1.rmsVolts, baseM1.rmsVolts, 1e-3));
+            assert(closeTo(curM1.frequencyHz, baseM1.frequencyHz, 1e-3));
+        }
+        assert(m.setTimebaseSecondsPerDivision(200e-9));
+        for(const double vdiv : allScales) {
+            assert(m.setChannelVoltsPerDivision(0, vdiv));
+            m.setChannelOffsetDivisions(0, 1.5);
+            m.setChannelOffsetVolts(0, 0.25);
+            const auto curC1 = m.measurements();
+            const auto curM1 = m.rawMeasurements(kChannelCount);
+            assert(closeTo(curC1.peakToPeakVolts, baseC1.peakToPeakVolts, 1e-6));
+            assert(closeTo(curC1.rmsVolts, baseC1.rmsVolts, 1e-6));
+            assert(closeTo(curM1.peakToPeakVolts, baseM1.peakToPeakVolts, 1e-3));
+            assert(closeTo(curM1.rmsVolts, baseM1.rmsVolts, 1e-3));
+        }
+        m.setChannelVoltsPerDivision(0, 0.1);
+        m.setChannelOffsetDivisions(0, 0.0);
+        m.setChannelOffsetVolts(0, 0.0);
+    }
+    /* Differentiate & Integrate vertical scale stays constant across Timebase changes. */
+    m.configureMath(true, MathOperation::Differentiate, 0, 1);
+    assert(m.setTimebaseSecondsPerDivision(200e-9));
+    const double diffDivAt200ns = m.displayDivisions(kChannelCount, m.sampleVoltage(kChannelCount, 0.0));
+    const auto diffTick200ns = m.verticalTickLabel(kChannelCount, 1);
+    assert(m.setTimebaseSecondsPerDivision(100e-6));
+    const double diffDivAt100us = m.displayDivisions(kChannelCount, m.sampleVoltage(kChannelCount, 0.0));
+    const auto diffTick100us = m.verticalTickLabel(kChannelCount, 1);
+    assert(closeTo(diffDivAt200ns, diffDivAt100us, 1e-6));
+    assert(diffTick200ns == diffTick100us);
+
+    /* 2. Authoritative measurements preserved on clipped/undersampled 1024-pt PC TCP external capture. */
+    std::array<std::int16_t, 1024> clippedBuf{};
+    for(std::size_t i = 0; i < clippedBuf.size(); ++i) {
+        clippedBuf[i] = static_cast<std::int16_t>((i & 1U) ? 32000 : -32000); /* saturated display stream */
+    }
+    ExternalCaptureView extAuth{};
+    extAuth.channelCount = 1;
+    extAuth.revision = 99;
+    extAuth.channels[0].samples = clippedBuf.data();
+    extAuth.channels[0].sampleCount = clippedBuf.size();
+    extAuth.channels[0].sampleRateHz = 1e6; /* deliberately aliased display rate */
+    extAuth.channels[0].voltsPerCode = 0.0004; /* clipped to +/-50 mV */
+    extAuth.channels[0].measurements = {123456.0, 0.800, 0.2828, 0.0};
+    extAuth.channels[0].authoritativeMeasurements = true;
+    ScopeModel tcpModel;
+    assert(tcpModel.ingestExternalCapture(extAuth));
+    const auto authM = tcpModel.measurements();
+    assert(closeTo(authM.frequencyHz, 123456.0, 1.0));
+    assert(closeTo(authM.peakToPeakVolts, 0.800, 1e-3));
+    assert(closeTo(authM.rmsVolts, 0.2828, 1e-3));
+    /* DC authoritative signal (Vpp == 0, Freq == 0) must NOT leak aliased display-stream values. */
+    extAuth.revision = 100;
+    extAuth.channels[0].measurements = {0.0, 0.0, 1.25, 1.25};
+    assert(tcpModel.ingestExternalCapture(extAuth));
+    const auto dcAuthM = tcpModel.measurements();
+    assert(dcAuthM.frequencyHz == 0.0);
+    assert(closeTo(dcAuthM.peakToPeakVolts, 0.0, 1e-6));
+    assert(closeTo(dcAuthM.meanVolts, 1.25, 1e-3));
+    assert(closeTo(dcAuthM.rmsVolts, 1.25, 1e-3));
+
+    /* 3. Per-pane independent Timebase vs. Unified Overlay Timebase. */
+    ScopeModel tb;
+    assert(!tb.isUnifiedTimebaseMode()); /* Default 3-pane split: {C2}, {C3}, {C1} */
+    tb.dispatch(UiAction::SelectChannel, 0);
+    assert(tb.setTimebaseSecondsPerDivision(50e-9));
+    assert(near(tb.channelSecondsPerDivision(0), 50e-9));
+    assert(near(tb.channelSecondsPerDivision(1), 200e-9));
+    assert(near(tb.channelSecondsPerDivision(2), 200e-9));
+    assert(tb.hasMixedTimebases());
+    assert(tb.horizontalTickLabelFor(0, 1) != tb.horizontalTickLabelFor(1, 1));
+    /* Selecting C2 updates status timebase to C2's pane without polluting Undo stack. */
+    tb.setChannelOffsetDivisions(0, 1.0);
+    tb.dispatch(UiAction::SelectChannel, 1);
+    assert(near(tb.secondsPerDivision(), 200e-9));
+    toolbar(tb, ToolbarCommand::Undo);
+    assert(near(tb.channels()[0].offsetDivisions, 0.0));
+    /* Adding Overlay Diagram Set 2 and returning to Split Set 1 preserves Split per-pane timebases! */
+    tb.dispatch(UiAction::AddDiagramSet);
+    assert(tb.isUnifiedTimebaseMode());
+    tb.dispatch(UiAction::SelectDiagramSet, 0);
+    assert(!tb.isUnifiedTimebaseMode());
+    assert(near(tb.channelSecondsPerDivision(0), 50e-9));
+    assert(near(tb.channelSecondsPerDivision(1), 200e-9));
+    tb.dispatch(UiAction::CloseDiagramSet, 1);
+    /* Merge all active channels into 1 single Overlay pane -> Unified Timebase mode. */
+    tb.dropChannel(1, 2, DropZone::Overlay);
+    tb.dropChannel(2, 1, DropZone::Overlay);
+    assert(tb.isUnifiedTimebaseMode());
+    assert(!tb.hasMixedTimebases());
+    assert(tb.setTimebaseSecondsPerDivision(1e-6));
+    assert(near(tb.channelSecondsPerDivision(0), 1e-6));
+    assert(near(tb.channelSecondsPerDivision(1), 1e-6));
+    assert(near(tb.channelSecondsPerDivision(2), 1e-6));
+
+    /* 4. Channel Label (with control-char sanitization) & Draggable Position + v7 save/load. */
+    ScopeModel lbl;
+    lbl.dispatch(UiAction::SelectChannel, 0);
+    assert(lbl.setTimebaseSecondsPerDivision(50e-9));
+    lbl.setChannelLabel(0, "CLK\r\n_1M");
+    lbl.setChannelLabelPos(0, 420, 310);
+    assert(lbl.channels()[0].label == "CLK_1M");
+    assert(lbl.channelLabelPosX(0) == 420U && lbl.channelLabelPosY(0) == 310U);
+    lbl.setChannelLabelPos(0, 10, 999);
+    assert(lbl.channelLabelPosX(0) == 60U && lbl.channelLabelPosY(0) == 900U);
+    lbl.setChannelLabelPos(0, 420, 310);
+    std::array<std::uint8_t, 8192> buf{};
+    const std::size_t n = lbl.saveSettings(buf.data(), buf.size());
+    assert(n > 0);
+    ScopeModel restored;
+    assert(restored.loadSettings(buf.data(), n));
+    assert(restored.channels()[0].label == "CLK_1M");
+    assert(restored.channelLabelPosX(0) == 420U && restored.channelLabelPosY(0) == 310U);
+    assert(near(restored.channelSecondsPerDivision(0), 50e-9));
+    assert(near(restored.channelSecondsPerDivision(1), 200e-9));
+}
+
 } // namespace
 
 int main()
@@ -2180,5 +2337,6 @@ int main()
     testSprint3TriggersRollXyRefAndSinc();
     testRound2SampleRateAutoRefAndI18n();
     testRound3OfflineFftAndManualSampleRate();
+    testRound4InvariancePerPaneTimebaseAndLabels();
     std::cout << "All ScopeModel tests passed.\n";
 }

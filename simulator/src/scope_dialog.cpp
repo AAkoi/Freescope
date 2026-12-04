@@ -1,4 +1,5 @@
 #include "scope_model.hpp"
+#include "scope_model_internal.hpp"
 
 #include "scope_format.hpp"
 
@@ -742,6 +743,7 @@ void ScopeModel::editTile(int index, int steps)
         case Control::Recall:
             if(savedSetups_[static_cast<std::size_t>(settings_.presetSlot)]) {
                 settings_ = *savedSetups_[static_cast<std::size_t>(settings_.presetSlot)];
+                syncUnifiedTimebaseIfNeeded();
                 addNotification(NotificationSeverity::Info, "Setup recalled", true);
             }
             else {
@@ -762,6 +764,7 @@ void ScopeModel::editTile(int index, int steps)
             else if(savedSetups_[slot]) {
                 settings_ = *savedSetups_[slot];
                 settings_.presetSlot = static_cast<int>(slot);
+                syncUnifiedTimebaseIfNeeded();
                 addNotification(NotificationSeverity::Info, "Setup recalled", true);
             }
             else {
@@ -947,6 +950,7 @@ void ScopeModel::editTile(int index, int steps)
                       10.0 * kDialogTimebases[static_cast<std::size_t>(settings_.timebaseIndex)] < duration) {
                     ++settings_.timebaseIndex;
                 }
+                settings_.channelTimebaseIndex.fill(static_cast<std::int8_t>(settings_.timebaseIndex));
                 settings_.horizontalPosition = 0.0;
                 settings_.triggerDelay = 0.0;
                 settings_.zoom.secondsPerDivision = settings_.zoom.widthFraction * secondsPerDivision();
@@ -1089,7 +1093,7 @@ void ScopeModel::setTileText(int index, std::string_view value)
     }
     auto previous = settings_;
     switch(controls[static_cast<std::size_t>(index)]) {
-        case TileControl::Label: settings_.channels[selectedChannel_].label = value; break;
+        case TileControl::Label: settings_.channels[selectedChannel_].label = scope_model_internal::sanitizeChannelLabel(value).view(); break;
         case TileControl::Language: settings_.language = value; break;
         case TileControl::BusSearchValue: {
             if(value.substr(0, 2) == "0x" || value.substr(0, 2) == "0X") value.remove_prefix(2);
@@ -1421,6 +1425,24 @@ bool ScopeModel::setTileNumericValue(int tileIndex, double siValue)
                 if(err < bestErr) { bestErr = err; bestIdx = static_cast<int>(i); }
             }
             settings_.timebaseIndex = bestIdx;
+            if(isUnifiedTimebaseMode()) {
+                settings_.channelTimebaseIndex.fill(static_cast<std::int8_t>(bestIdx));
+            }
+            else {
+                std::uint32_t paneMask = static_cast<std::uint32_t>(1U << selectedChannel_);
+                const auto& masks = settings_.diagramSets[settings_.activeDiagramSet].masks;
+                for(const std::uint32_t m : masks) {
+                    if((m & (1U << selectedChannel_)) != 0U) {
+                        paneMask = m;
+                        break;
+                    }
+                }
+                for(std::size_t c = 0; c < kChannelCount; ++c) {
+                    if((paneMask & (1U << c)) != 0U) {
+                        settings_.channelTimebaseIndex[c] = static_cast<std::int8_t>(bestIdx);
+                    }
+                }
+            }
             const double zoomSec = std::clamp(
                 settings_.zoom.widthFraction * kDialogTimebases[static_cast<std::size_t>(bestIdx)],
                 kDialogTimebases[0], kDialogTimebases[static_cast<std::size_t>(bestIdx)]);

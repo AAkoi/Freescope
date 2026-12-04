@@ -71,6 +71,7 @@ std::uint64_t computeTraceAxisHash(const ScopeModel& model, const DiagramGeometr
     for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
         const auto& c = model.channels()[ch];
         mix(c.enabled ? 1ULL : 0ULL);
+        mix(static_cast<std::uint64_t>(model.channelTimebaseIndex(ch)));
         mix(static_cast<std::uint64_t>(std::llround(c.voltsPerDivision * 1e6)));
         mix(static_cast<std::uint64_t>(std::llround(c.offsetVolts * 1e6)));
         mix(static_cast<std::uint64_t>(std::llround(c.offsetDivisions * 1e4)));
@@ -144,8 +145,6 @@ void ScopeView::prepareTraces(const DiagramGeometry& geometry)
     const bool dots = disp.traceStyle == TraceStyle::Dots;
     const bool phosphor = disp.persistence != PersistenceMode::Off;
     std::size_t offset = 0;
-    const double t0 = model_.screenTime(0.0);
-    const double span = model_.screenTime(1.0) - t0;
     for(int slot = 0; slot < geometry.count; ++slot) {
         const auto index = static_cast<std::size_t>(slot);
         const auto& a = geometry.areas[index];
@@ -177,6 +176,8 @@ void ScopeView::prepareTraces(const DiagramGeometry& geometry)
                        static_cast<int>(selected) != pass) {
                         continue;
                     }
+                    const double t0 = model_.screenTimeForChannel(ch, 0.0);
+                    const double span = model_.screenTimeForChannel(ch, 1.0) - t0;
                     const auto color = isMath ? mathTeal() : channelColor(ch);
                     const std::uint32_t rgb = (static_cast<std::uint32_t>(color.red) << 16) |
                                               (static_cast<std::uint32_t>(color.green) << 8) | color.blue;
@@ -220,7 +221,7 @@ void ScopeView::drawTraces(lv_layer_t* layer, int slot)
     lv_draw_image(layer, &descriptor, &area);
 }
 
-void ScopeView::drawMarkers(lv_layer_t* layer, const lv_area_t& a, std::uint32_t mask)
+void ScopeView::drawMarkers(lv_layer_t* layer, const lv_area_t& a, std::uint32_t mask, int slot)
 {
     /* Zero-level flags from different channels often land on the same row.
        DESIGN §7 item 4: stack colliding flags downward in 22 px steps so every
@@ -228,6 +229,8 @@ void ScopeView::drawMarkers(lv_layer_t* layer, const lv_area_t& a, std::uint32_t
     constexpr int kFlagStep = 22;
     std::array<int, kChannelCount> flagRows{};
     std::size_t flagCount = 0;
+    const int paneW = std::max(1, static_cast<int>(a.x2 - a.x1));
+    const int paneH = std::max(1, static_cast<int>(a.y2 - a.y1));
     for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
         if((mask & (1U << ch)) == 0U || !model_.channels()[ch].enabled) {
             continue;
@@ -249,6 +252,47 @@ void ScopeView::drawMarkers(lv_layer_t* layer, const lv_area_t& a, std::uint32_t
         drawFlag(layer, a.x1, y, true,
                  std::string_view(channel_label,
                      static_cast<std::size_t>(channel_text.ptr - channel_label)), channelColor(ch));
+
+        /* Draggable custom channel label badge (MXO5-style pill with drag grip). */
+        const auto& customLabel = model_.channels()[ch].label;
+        if(!customLabel.empty()) {
+            FixedString<80> pillText;
+            pillText.format("C%u: ", static_cast<unsigned>(ch + 1U));
+            pillText.append(customLabel.view());
+            const lv_font_t* f = font(FontSize::Tiny, true);
+            const int pillW = std::clamp(textWidth(pillText, f) + 28, 76, std::max(76, paneW - kAxisGutter - 24));
+            constexpr int pillH = 26;
+            const int minX = a.x1 + kAxisGutter + 6;
+            const int maxX = std::max(minX, static_cast<int>(a.x2) - pillW - 6);
+            const int minY = a.y1 + (slot == 0 ? (kTabH + 8) : 8);
+            const bool zoomHere = model_.zoomState().active &&
+                                  ((mask & (1U << model_.selectedChannelIndex())) != 0U);
+            const int bottomLim = zoomHere ? (a.y2 - (a.y2 - a.y1) * 30 / 100 - pillH - 6)
+                                           : (static_cast<int>(a.y2) - 54);
+            const int maxY = std::max(minY, bottomLim);
+            const int cx = a.x1 + static_cast<int>(std::lround((model_.channelLabelPosX(ch) / 1000.0) * paneW));
+            const int cy = a.y1 + static_cast<int>(std::lround((model_.channelLabelPosY(ch) / 1000.0) * paneH));
+            const int bx1 = std::clamp(cx - pillW / 2, minX, maxX);
+            const int by1 = std::clamp(cy - pillH / 2, minY, maxY);
+            const int bx2 = bx1 + pillW - 1;
+            const int by2 = by1 + pillH - 1;
+            const lv_color_t chCol = channelColor(ch);
+            /* Subtle dashed leader line from pill to the channel zero-level reference. */
+            const int anchorX = bx1 + pillW / 2;
+            const int anchorY = (by1 + pillH / 2 < trueY) ? by2 : by1;
+            drawLine(layer, anchorX, anchorY, anchorX, trueY, chCol, 1, LV_OPA_50, 3, 4);
+            fillRect(layer, bx1, by1, bx2, by2, hex(0x0E151A), LV_OPA_90);
+            strokeRect(layer, bx1, by1, bx2, by2, chCol, 1);
+            fillRect(layer, bx1, by1, bx1 + 4, by2, chCol);
+            /* Subtle 2x3 drag-grip dots indicating mouse/touch draggability. */
+            for(int r = 0; r < 3; ++r) {
+                fillRect(layer, bx1 + 8, by1 + 6 + r * 6, bx1 + 9, by1 + 7 + r * 6, textSecondary());
+                fillRect(layer, bx1 + 12, by1 + 6 + r * 6, bx1 + 13, by1 + 7 + r * 6, textSecondary());
+            }
+            drawText(layer, pillText, bx1 + 18, by1 + 4, pillW - 22, f, chCol);
+            diagramHits_.push_back({{bx1 - 4, by1 - 4, bx2 + 4, by2 + 4},
+                                    HitChannelLabel, static_cast<int>(ch), slot});
+        }
     }
 
     const std::size_t source = model_.triggerSource();

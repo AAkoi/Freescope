@@ -36,6 +36,35 @@ double ScopeModel::screenTime(double fraction) const
             horizontalPositionDivisions()) * secondsPerDivision() + triggerDelaySeconds() + busPanSeconds_;
 }
 
+double ScopeModel::screenTimeForChannel(std::size_t ch, double fraction) const
+{
+    return ((fraction * kHorizontalDivisions - kHorizontalDivisions / 2) +
+            horizontalPositionDivisions()) * channelSecondsPerDivision(ch) + triggerDelaySeconds() + busPanSeconds_;
+}
+
+double ScopeModel::mathReferenceFrequencyHz(std::size_t srcCh) const
+{
+    if(srcCh >= kChannelCount) {
+        return 1.0 / std::max(5.0 * secondsPerDivision(), 1e-12);
+    }
+    if(externalCaptureActive_ && srcCh < externalCapture_.channelCount) {
+        const double fExt = externalCapture_.channels[srcCh].measurements.frequencyHz;
+        if(std::isfinite(fExt) && fExt > 1.0) {
+            return fExt;
+        }
+        const auto m = measurements(srcCh);
+        if(std::isfinite(m.frequencyHz) && m.frequencyHz > 1.0) {
+            return m.frequencyHz;
+        }
+        return 1.0 / std::max(5.0 * channelSecondsPerDivision(srcCh), 1e-12);
+    }
+    const double fSim = channels()[srcCh].frequencyHz;
+    if(std::isfinite(fSim) && fSim > 1.0) {
+        return fSim;
+    }
+    return 1.0 / std::max(5.0 * channelSecondsPerDivision(srcCh), 1e-12);
+}
+
 double ScopeModel::sampleVoltage(std::size_t ch, double t) const
 {
     if(ch >= kTraceCount || !std::isfinite(t)) {
@@ -59,12 +88,52 @@ double ScopeModel::sampleVoltage(std::size_t ch, double t) const
             case MathOperation::Abs: return std::fabs(first);
             case MathOperation::Sqrt: return std::sqrt(std::max(0.0, first));
             case MathOperation::Differentiate: {
-                const double dt = std::max(1e-12, secondsPerDivision() * 10.0 / 1024.0);
-                const double vPlus = sampleAnalogVoltage(mathSourceA(), t + dt);
-                const double vMinus = sampleAnalogVoltage(mathSourceA(), t - dt);
+                const std::size_t srcA = mathSourceA();
+                double dt = 1e-9;
+                if(externalCaptureActive_ && srcA < externalCapture_.channelCount &&
+                   externalCapture_.channels[srcA].sampleRateHz > 0.0) {
+                    dt = std::max(1e-12, 1.0 / externalCapture_.channels[srcA].sampleRateHz);
+                }
+                else {
+                    const double fA = std::max(1.0, channels()[srcA].frequencyHz);
+                    dt = std::clamp(0.005 / fA, 1e-10, 1e-4);
+                }
+                const double vPlus = sampleAnalogVoltage(srcA, t + dt);
+                const double vMinus = sampleAnalogVoltage(srcA, t - dt);
                 return std::clamp((vPlus - vMinus) / (2.0 * dt), -1e12, 1e12);
             }
             case MathOperation::Integrate: {
+                const std::size_t srcA = mathSourceA();
+                if(!externalCaptureActive_ && !(settings_.bus.enabled && settings_.bus.demo) &&
+                   srcA < kChannelCount) {
+                    const auto& trace = currentTrace();
+                    if(trace.coupling[srcA] == Coupling::GND) {
+                        return 0.0;
+                    }
+                    const auto& channel = channels()[srcA];
+                    const double probe = probeRatioScale(channel.probeRatioIndex);
+                    const double freq = std::max(1e-6, channel.frequencyHz);
+                    const double period = 1.0 / freq;
+                    const double halfVpp = channel.peakToPeakVolts * 0.5 * probe;
+                    const double u = unitCycle((t + trace.time - trace.skew[srcA]) * freq +
+                                               channel.phaseRadians / kTau);
+                    switch(channel.waveform) {
+                        case Waveform::Sine:
+                            return -(halfVpp * period / kTau) * std::cos(kTau * u);
+                        case Waveform::Square:
+                            return halfVpp * period * (u < 0.5 ? (u - 0.25) : (0.75 - u));
+                        case Waveform::Triangle:
+                            if(u < 0.25) return halfVpp * period * (2.0 * u * u - 0.125);
+                            if(u < 0.75) return halfVpp * period * (-2.0 * (u - 0.5) * (u - 0.5) + 0.125);
+                            return halfVpp * period * (2.0 * (u - 1.0) * (u - 1.0) - 0.125);
+                        case Waveform::Pulse: {
+                            const double d = kSimulationPulseDuty;
+                            const double peak = halfVpp * (1.0 - kSimulationPulseLow) * d * (1.0 - d) * period;
+                            return u < d ? peak * (u / d - 0.5) : peak * ((1.0 - u) / (1.0 - d) - 0.5);
+                        }
+                    }
+                    return 0.0;
+                }
                 constexpr std::size_t kIntPoints = 512;
                 struct IntegrateCache {
                     const ScopeModel* owner = nullptr;
@@ -78,16 +147,16 @@ double ScopeModel::sampleVoltage(std::size_t ch, double t) const
                     bool valid = false;
                 };
                 static IntegrateCache cache{};
-                const double t0 = screenTime(0.0);
-                const double span = screenTime(1.0) - t0;
+                const double t0 = screenTimeForChannel(srcA, 0.0);
+                const double span = screenTimeForChannel(srcA, 1.0) - t0;
                 if(!(span > 0.0)) return 0.0;
-                if(!cache.valid || cache.owner != this || cache.source != mathSourceA() ||
+                if(!cache.valid || cache.owner != this || cache.source != srcA ||
                    cache.waveRev != waveformRevision_ || cache.modelRev != revision_ ||
                    cache.t0 != t0 || cache.span != span) {
                     const double dt = span / static_cast<double>(kIntPoints - 1U);
                     double mean = 0.0;
                     for(std::size_t i = 0; i < kIntPoints; ++i) {
-                        cache.raw[i] = sampleAnalogVoltage(mathSourceA(), t0 + static_cast<double>(i) * dt);
+                        cache.raw[i] = sampleAnalogVoltage(srcA, t0 + static_cast<double>(i) * dt);
                         mean += cache.raw[i];
                     }
                     mean /= static_cast<double>(kIntPoints);
@@ -98,7 +167,7 @@ double ScopeModel::sampleVoltage(std::size_t ch, double t) const
                         cache.values[i] = acc;
                     }
                     cache.owner = this;
-                    cache.source = mathSourceA();
+                    cache.source = srcA;
                     cache.waveRev = waveformRevision_;
                     cache.modelRev = revision_;
                     cache.t0 = t0;
@@ -118,7 +187,7 @@ double ScopeModel::sampleVoltage(std::size_t ch, double t) const
     }
     double voltage = sampleAnalogVoltage(ch, t);
     if(acquisitionMode() == AcquisitionMode::PeakDetect && channels()[ch].waveform == Waveform::Pulse) {
-        const double sampleInterval = secondsPerDivision() / kSimulationSamplesPerDivision;
+        const double sampleInterval = channelSecondsPerDivision(ch) / kSimulationSamplesPerDivision;
         const double halfInterval = sampleInterval * 0.5;
         for(int sample = -2; sample <= 2; ++sample) {
             const double candidate = sampleAnalogVoltage(ch, t + static_cast<double>(sample) * halfInterval);
@@ -155,7 +224,7 @@ double ScopeModel::sampleAnalogVoltage(std::size_t ch, double t) const
         if(!std::isfinite(position) || capture.sampleCount == 0U) {
             return 0.0;
         }
-        const bool rollCyclic = (secondsPerDivision() >= 100e-3 || externalCapture_.rollSampleOffset != 0U);
+        const bool rollCyclic = (channelSecondsPerDivision(ch) >= 100e-3);
         if(rollCyclic) {
             const double countD = static_cast<double>(capture.sampleCount);
             position = std::fmod(position, countD);
@@ -168,7 +237,7 @@ double ScopeModel::sampleAnalogVoltage(std::size_t ch, double t) const
             position = std::clamp(position, 0.0, maxPos);
         }
         const auto firstRaw = static_cast<std::size_t>(position) % capture.sampleCount;
-        const std::size_t rollOff = externalCapture_.rollSampleOffset % capture.sampleCount;
+        const std::size_t rollOff = rollCyclic ? (externalCapture_.rollSampleOffset % capture.sampleCount) : 0U;
         auto rolledSample = [&](std::size_t idx) -> std::int16_t {
             return capture.samples[(idx + rollOff) % capture.sampleCount];
         };
@@ -176,7 +245,7 @@ double ScopeModel::sampleAnalogVoltage(std::size_t ch, double t) const
         double code = 0.0;
         /* Fast timebases (<= 50 ns/div): 8-tap Lanczos-4 sinc(x) reconstruction eliminates
            piecewise-linear corner distortion when few ADC samples span the screen. */
-        if(secondsPerDivision() <= 50e-9 && fraction > 1e-6 && fraction < 1.0 - 1e-6 &&
+        if(channelSecondsPerDivision(ch) <= 50e-9 && fraction > 1e-6 && fraction < 1.0 - 1e-6 &&
            capture.sampleCount >= 8U) {
             constexpr double kPiVal = 3.14159265358979323846;
             auto sincFn = [&](double x) {
@@ -868,10 +937,45 @@ ComputedWaveformMetrics analyzeExternalChannel(const ExternalCaptureChannelView&
             [&](std::size_t i) { return static_cast<double>(capture.samples[i]) * scale + off; },
             hasMax,
             [&](std::size_t i) { return static_cast<double>(capture.maximumSamples[i]) * scale + off; });
+        if(capture.authoritativeMeasurements) {
+            const double fullMean = capture.measurements.meanVolts * sign * probe;
+            const double fullRms = capture.measurements.rmsVolts * probe;
+            const double fullVpp = std::max(0.0, capture.measurements.peakToPeakVolts * probe);
+            if(std::isfinite(fullMean) && std::isfinite(fullRms) && std::isfinite(fullVpp)) {
+                m.valid = true;
+                m.meanVolts = fullMean;
+                m.rawMeanVolts = fullMean;
+                m.rmsVolts = fullRms;
+                m.rawRmsVolts = fullRms;
+                if(fullVpp <= 0.0) {
+                    m.maxVolts = fullMean;
+                    m.minVolts = fullMean;
+                }
+                else if(fullVpp > m.peakToPeakVolts) {
+                    const double halfDelta = 0.5 * (fullVpp - m.peakToPeakVolts);
+                    m.maxVolts += halfDelta;
+                    m.minVolts -= halfDelta;
+                }
+                else if(m.peakToPeakVolts > fullVpp * 1.02) {
+                    m.maxVolts = fullMean + 0.5 * fullVpp;
+                    m.minVolts = fullMean - 0.5 * fullVpp;
+                }
+                m.peakToPeakVolts = fullVpp;
+                m.amplitudeVolts = fullVpp;
+            }
+            if(capture.measurements.frequencyHz > 0.0 && std::isfinite(capture.measurements.frequencyHz)) {
+                m.frequencyHz = capture.measurements.frequencyHz;
+                m.periodSeconds = 1.0 / m.frequencyHz;
+            }
+            else {
+                m.frequencyHz = 0.0;
+                m.periodSeconds = 0.0;
+            }
+        }
         if(channel.coupling == Coupling::AC) {
             applyAcCoupling(m);
         }
-        if(m.frequencyHz <= 0.0 && capture.measurements.frequencyHz > 0.0) {
+        if(!capture.authoritativeMeasurements && m.frequencyHz <= 0.0 && capture.measurements.frequencyHz > 0.0) {
             m.frequencyHz = capture.measurements.frequencyHz;
             m.periodSeconds = 1.0 / m.frequencyHz;
         }
@@ -913,6 +1017,124 @@ ComputedWaveformMetrics analyzeExternalChannel(const ExternalCaptureChannelView&
     return m;
 }
 
+ComputedWaveformMetrics analyzeMathMetrics(const ScopeModel& model)
+{
+    const auto op = model.mathOperation();
+    const std::size_t srcA = model.mathSourceA();
+    const std::size_t srcB = model.mathSourceB();
+    if(const auto* ext = model.externalCapture(); ext != nullptr && srcA < ext->channelCount &&
+       ext->channels[srcA].samples != nullptr && ext->channels[srcA].sampleCount >= 2U &&
+       ext->channels[srcA].sampleRateHz > 0.0) {
+        const auto& capA = ext->channels[srcA];
+        const bool hasB = (srcB < ext->channelCount && ext->channels[srcB].samples != nullptr &&
+                           ext->channels[srcB].sampleCount >= 2U && ext->channels[srcB].sampleRateHz > 0.0);
+        const std::size_t commonCount = hasB ? std::min(capA.sampleCount, ext->channels[srcB].sampleCount)
+                                             : capA.sampleCount;
+        const std::size_t winLen = std::min<std::size_t>(commonCount, 2048U);
+        const std::size_t winStart = (commonCount - winLen) / 2U;
+        const double dt = 1.0 / capA.sampleRateHz;
+
+        const auto makeExtReader = [&](std::size_t ch) {
+            const auto& cap = ext->channels[ch];
+            const auto& cfg = model.channels()[ch];
+            const bool isGnd = (cfg.coupling == Coupling::GND);
+            const double probe = probeRatioScale(cfg.probeRatioIndex);
+            const double sign = cfg.invert ? -1.0 : 1.0;
+            const double scale = isGnd ? 0.0 : (cap.voltsPerCode / 256.0) * sign * probe;
+            double acShift = 0.0;
+            if(!isGnd && cfg.coupling == Coupling::AC && !ext->preProcessedAc) {
+                if(std::isfinite(cap.measurements.meanVolts) &&
+                   (cap.measurements.peakToPeakVolts > 0.0 || cap.measurements.rmsVolts > 0.0)) {
+                    acShift = cap.measurements.meanVolts;
+                }
+                else if(cap.samples != nullptr && cap.sampleCount > 0U) {
+                    const std::size_t cLen = std::min(winLen, cap.sampleCount);
+                    const std::size_t cStart = (cap.sampleCount - cLen) / 2U;
+                    double rawSum = 0.0;
+                    for(std::size_t k = 0; k < cLen; ++k) {
+                        rawSum += static_cast<double>(cap.samples[cStart + k]) * (cap.voltsPerCode / 256.0) +
+                                  cap.offsetVolts;
+                    }
+                    acShift = rawSum / static_cast<double>(cLen);
+                }
+            }
+            const double off = isGnd ? 0.0 : (cap.offsetVolts - acShift) * sign * probe;
+            const std::int16_t* samples = cap.samples;
+            const std::size_t count = cap.sampleCount;
+            return [=](std::size_t idx) -> double {
+                if(samples == nullptr || count == 0U) return 0.0;
+                const std::size_t ci = std::min(idx, count - 1U);
+                return static_cast<double>(samples[ci]) * scale + off;
+            };
+        };
+        const auto readA = makeExtReader(srcA);
+        const auto readB = makeExtReader(hasB ? srcB : srcA);
+
+        if(op == MathOperation::Integrate) {
+            std::array<double, 2048> raw{};
+            std::array<double, 2048> integrated{};
+            double mean = 0.0;
+            for(std::size_t i = 0; i < winLen; ++i) {
+                raw[i] = readA(winStart + i);
+                mean += raw[i];
+            }
+            mean /= static_cast<double>(winLen);
+            double acc = 0.0;
+            integrated[0] = 0.0;
+            for(std::size_t i = 1; i < winLen; ++i) {
+                acc += 0.5 * ((raw[i - 1U] - mean) + (raw[i] - mean)) * dt;
+                integrated[i] = acc;
+            }
+            return analyzeSampledSeries(winLen, dt, [&](std::size_t i) { return integrated[i]; });
+        }
+        return analyzeSampledSeries(winLen, dt, [&](std::size_t i) -> double {
+            const std::size_t idx = winStart + i;
+            const double a = readA(idx);
+            const double b = hasB ? readB(idx) : 0.0;
+            switch(op) {
+                case MathOperation::Add: return a + b;
+                case MathOperation::Subtract: return a - b;
+                case MathOperation::Multiply: return a * b;
+                case MathOperation::Invert: return -a;
+                case MathOperation::Divide: {
+                    const double denom = std::fabs(b) < 1e-6 ? (b < 0.0 ? -1e-6 : 1e-6) : b;
+                    return std::clamp(a / denom, -1e6, 1e6);
+                }
+                case MathOperation::Abs: return std::fabs(a);
+                case MathOperation::Sqrt: return std::sqrt(std::max(0.0, a));
+                case MathOperation::Differentiate: {
+                    const std::size_t iPrev = (idx > 0U) ? (idx - 1U) : idx;
+                    const std::size_t iNext = std::min(idx + 1U, capA.sampleCount - 1U);
+                    const double spanDt = static_cast<double>(std::max<std::size_t>(1U, iNext - iPrev)) * dt;
+                    return (readA(iNext) - readA(iPrev)) / spanDt;
+                }
+                case MathOperation::Integrate:
+                case MathOperation::Fft: return 0.0;
+            }
+            return 0.0;
+        });
+    }
+
+    /* Offline simulation: evaluate M1 over a fixed, Timebase- and Y-scale-independent physical
+       window spanning exact integer cycles of the source signal(s). */
+    const bool unary = (op == MathOperation::Invert || op == MathOperation::Abs ||
+                        op == MathOperation::Sqrt || op == MathOperation::Differentiate ||
+                        op == MathOperation::Integrate);
+    const double fA = std::max(1.0, model.channels()[srcA].frequencyHz);
+    const double fB = unary ? fA : std::max(1.0, model.channels()[srcB].frequencyHz);
+    const double fMin = std::min(fA, fB);
+    double windowSec = 4.0 / fMin;
+    if(!unary && fMin >= 2.0e5 && std::max(fA, fB) <= 2.0e6 &&
+       std::fabs(std::fmod(fA, 2.5e5)) < 1.0 && std::fabs(std::fmod(fB, 2.5e5)) < 1.0) {
+        windowSec = 8.0e-6; /* Exact integer cycles of 1 MHz, 750 kHz, 500 kHz, 250 kHz. */
+    }
+    constexpr std::size_t kMathSamples = 2048U;
+    const double dt = windowSec / static_cast<double>(kMathSamples - 1U);
+    return analyzeSampledSeries(kMathSamples, dt, [&](std::size_t i) {
+        return model.sampleVoltage(kChannelCount, static_cast<double>(i) * dt);
+    });
+}
+
 } // namespace
 
 MeasurementValues ScopeModel::measurements(std::size_t ch) const
@@ -921,12 +1143,7 @@ MeasurementValues ScopeModel::measurements(std::size_t ch) const
         if(!mathEnabled() || mathOperation() == MathOperation::Fft) {
             return {};
         }
-        constexpr std::size_t kMathSamples = 512;
-        const double t0 = screenTime(0.0);
-        const double dt = (screenTime(1.0) - t0) / static_cast<double>(kMathSamples - 1);
-        const auto m = analyzeSampledSeries(kMathSamples, dt, [&](std::size_t i) {
-            return sampleVoltage(kChannelCount, t0 + static_cast<double>(i) * dt);
-        });
+        const auto m = analyzeMathMetrics(*this);
         return {m.frequencyHz, m.peakToPeakVolts, m.rmsVolts, m.meanVolts};
     }
     if(ch >= kChannelCount) {
@@ -1115,13 +1332,7 @@ double ScopeModel::measurementValue(std::size_t ch, MeasurementType type) const
     };
 
     if(ch == kChannelCount) {
-        constexpr std::size_t kMathSamples = 512;
-        const double t0 = screenTime(0.0);
-        const double dt = (screenTime(1.0) - t0) / static_cast<double>(kMathSamples - 1);
-        const auto m = analyzeSampledSeries(kMathSamples, dt, [&](std::size_t i) {
-            return sampleVoltage(kChannelCount, t0 + static_cast<double>(i) * dt);
-        });
-        return pickFromMetrics(m);
+        return pickFromMetrics(analyzeMathMetrics(*this));
     }
 
     const auto& channel = channels()[ch];

@@ -119,6 +119,34 @@ int ScopeView::paneAt(const DiagramGeometry& g, const lv_point_t& p) const
     return -1;
 }
 
+bool ScopeView::selectPaneAtScreenPoint(int screenX, int screenY)
+{
+    if(model_.isUnifiedTimebaseMode()) {
+        return false;
+    }
+    const DiagramGeometry g = computeGeometry();
+    const lv_point_t p{unpx(screenX), unpx(screenY)};
+    const int slot = paneAt(g, p);
+    if(slot < 0) {
+        return false;
+    }
+    const std::uint32_t mask = g.masks[static_cast<std::size_t>(slot)];
+    if((mask & (1U << model_.selectedChannelIndex())) != 0U) {
+        return true;
+    }
+    for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+        if((mask & (1U << ch)) != 0U) {
+            model_.dispatch(UiAction::SelectChannel, static_cast<int>(ch));
+            return true;
+        }
+    }
+    if((mask & (1U << kChannelCount)) != 0U) {
+        model_.dispatch(UiAction::SelectChannel, static_cast<int>(model_.mathSourceA()));
+        return true;
+    }
+    return false;
+}
+
 int ScopeView::selectedPaneSlot(const DiagramGeometry& g) const
 {
     for(int slot = 0; slot < g.count; ++slot) {
@@ -273,6 +301,15 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
                 return;
             }
             if(hit->kind == HitBusTable || hit->kind == HitOverlayPassive) return;
+            if(hit->kind == HitChannelLabel) {
+                drag_ = DragChannelLabel;
+                dragChannel_ = hit->a;
+                dragLabelSlot_ = hit->b;
+                dragLabelOffX_ = p.x - (hit->area.x1 + hit->area.x2) / 2;
+                dragLabelOffY_ = p.y - (hit->area.y1 + hit->area.y2) / 2;
+                dragMoved_ = false;
+                return;
+            }
             if(hit->kind == HitStatsNext) {
                 const int maxPage = std::max(0, static_cast<int>((model_.measurementResults().size() + 1U) / 2U) - 1);
                 if(statsPage_ < maxPage) ++statsPage_;
@@ -504,6 +541,24 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
                 model_.setTriggerLevelVolts(((div - ch.offsetDivisions) * ch.voltsPerDivision * sign - ch.offsetVolts) * probe);
                 break;
             }
+            case DragChannelLabel: {
+                if(dragChannel_ >= 0 && static_cast<std::size_t>(dragChannel_) < kChannelCount &&
+                   dragLabelSlot_ >= 0 && dragLabelSlot_ < g.count) {
+                    if(std::hypot(dx, dy) > 4) dragMoved_ = true;
+                    if(dragMoved_) {
+                        const lv_area_t& la = g.areas[static_cast<std::size_t>(dragLabelSlot_)];
+                        const double lw = std::max(1.0, static_cast<double>(la.x2 - la.x1));
+                        const double lh = std::max(1.0, static_cast<double>(la.y2 - la.y1));
+                        const double fx = clampFraction((p.x - dragLabelOffX_ - la.x1) / lw, 0.06, 0.94);
+                        const double fy = clampFraction((p.y - dragLabelOffY_ - la.y1) / lh, 0.06, 0.90);
+                        model_.setChannelLabelPos(static_cast<std::size_t>(dragChannel_),
+                                                  static_cast<std::uint16_t>(std::lround(fx * 1000.0)),
+                                                  static_cast<std::uint16_t>(std::lround(fy * 1000.0)));
+                        lv_obj_invalidate(diagram_);
+                    }
+                }
+                break;
+            }
             case DragPan:
                 if(!dragMoved_ && std::hypot(dx, dy) > kMoveThreshold) {
                     dragMoved_ = true;
@@ -546,6 +601,11 @@ void ScopeView::onDiagramInput(lv_event_code_t code, const lv_point_t& p)
         const double width = std::max(1, static_cast<int>(area.x2 - area.x1));
         const double fraction = clampFraction((p.x - area.x1) / width, 0.0, 1.0);
         model_.setZoomWindow(dragZoomCenter_ + (fraction - 0.5) * dragZoomWidth_, dragZoomWidth_);
+    }
+    else if(code == LV_EVENT_RELEASED && drag_ == DragChannelLabel && !dragMoved_) {
+        if(dragChannel_ >= 0 && static_cast<std::size_t>(dragChannel_) < kChannelCount) {
+            model_.dispatch(UiAction::SelectChannel, dragChannel_);
+        }
     }
     else if(code == LV_EVENT_RELEASED && drag_ == DragPan && !dragMoved_) {
         const int slot = paneAt(g, p);

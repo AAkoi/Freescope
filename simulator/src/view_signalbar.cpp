@@ -49,7 +49,15 @@ void ScopeView::drawSignalBar(lv_layer_t* layer)
         const lv_color_t color = i == kChannelCount ? mathTeal() : channelColor(i);
         fillRect(layer, x, kSignalBarY, x + kCardW - 2, kScreenH - 1, deepSlate());
         fillRect(layer, x, kSignalBarY, x + kCardW - 2, kSignalBarY + kCardHeaderH - 1, color);
-        drawText(layer, card.name, x + 10, kSignalBarY + 2, 60, font(FontSize::Small, true), hex(0x000000));
+        if(i < kChannelCount && !model_.channels()[i].label.empty()) {
+            FixedString<80> hdrName(card.name.view());
+            hdrName.append(" \u00B7 ");
+            hdrName.append(model_.channels()[i].label.view());
+            drawText(layer, hdrName, x + 10, kSignalBarY + 2, kCardW - 48, font(FontSize::Small, true), hex(0x000000));
+        }
+        else {
+            drawText(layer, card.name, x + 10, kSignalBarY + 2, 60, font(FontSize::Small, true), hex(0x000000));
+        }
         drawLine(layer, x + kCardW - 30, kSignalBarY + 13, x + kCardW - 14, kSignalBarY + 13, hex(0x000000), 2);
         drawText(layer, card.scale, x + 10, kSignalBarY + 30, 150, font(FontSize::Value, true), textPrimary());
         drawText(layer, i18n::tr(card.bandwidth.view(), model_.isChinese()), x + 150, kSignalBarY + 34, 130,

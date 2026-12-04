@@ -81,7 +81,56 @@ double ScopeModel::triggerUpperLevelVolts() const { return static_cast<double>(s
 double ScopeModel::triggerLowerLevelVolts() const { return static_cast<double>(settings_.triggerLowerLevel); }
 double ScopeModel::triggerDelaySeconds() const { return settings_.triggerDelay; }
 double ScopeModel::secondsPerDivision() const { return kSecondsPerDivision[settings_.timebaseIndex]; }
+bool ScopeModel::isUnifiedTimebaseMode() const
+{
+    const auto& sets = settings_.diagramSets;
+    const std::size_t active = std::min(settings_.activeDiagramSet, sets.empty() ? 0U : sets.size() - 1U);
+    return sets.empty() || sets[active].masks.size() <= 1U;
+}
+int ScopeModel::channelTimebaseIndex(std::size_t ch) const
+{
+    if(isUnifiedTimebaseMode()) {
+        return std::clamp(settings_.timebaseIndex, 0, static_cast<int>(kTimebaseCount) - 1);
+    }
+    if(ch == kChannelCount) {
+        ch = settings_.mathSourceA;
+    }
+    if(ch >= kChannelCount) {
+        return std::clamp(settings_.timebaseIndex, 0, static_cast<int>(kTimebaseCount) - 1);
+    }
+    return std::clamp<int>(settings_.channelTimebaseIndex[ch], 0, static_cast<int>(kTimebaseCount) - 1);
+}
+double ScopeModel::channelSecondsPerDivision(std::size_t ch) const
+{
+    return kSecondsPerDivision[static_cast<std::size_t>(channelTimebaseIndex(ch))];
+}
+bool ScopeModel::hasMixedTimebases() const
+{
+    if(isUnifiedTimebaseMode()) return false;
+    const auto& sets = settings_.diagramSets;
+    const std::size_t active = std::min(settings_.activeDiagramSet, sets.size() - 1U);
+    int firstTb = -1;
+    for(const std::uint32_t mask : sets[active].masks) {
+        for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+            if((mask & (1U << ch)) != 0U) {
+                const int tb = channelTimebaseIndex(ch);
+                if(firstTb < 0) firstTb = tb;
+                else if(tb != firstTb) return true;
+                break;
+            }
+        }
+    }
+    return false;
+}
 double ScopeModel::horizontalPositionDivisions() const { return settings_.horizontalPosition; }
+std::uint16_t ScopeModel::channelLabelPosX(std::size_t ch) const
+{
+    return ch < kChannelCount ? channelLabelPosX_[ch] : 180U;
+}
+std::uint16_t ScopeModel::channelLabelPosY(std::size_t ch) const
+{
+    return ch < kChannelCount ? channelLabelPosY_[ch] : 120U;
+}
 bool ScopeModel::xyMode() const { return settings_.xyMode; }
 bool ScopeModel::rollModeActive() const { return settings_.running && secondsPerDivision() >= 100e-3; }
 bool ScopeModel::refEnabled() const { return settings_.refEnabled && refValid_; }
@@ -284,7 +333,9 @@ double ScopeModel::cursorYVolts(int which) const
 {
     const std::size_t index = which == 1 ? 1U : 0U;
     return settings_.cursorTrackWaveform ?
-        sampleVoltage(settings_.cursorTrackChannel, screenTime(settings_.cursorX[index])) : settings_.cursorY[index];
+        sampleVoltage(settings_.cursorTrackChannel,
+                      screenTimeForChannel(settings_.cursorTrackChannel, settings_.cursorX[index]))
+        : settings_.cursorY[index];
 }
 bool ScopeModel::spectrumEnabled() const { return hasAnalysis(AnalysisKind::Spectrum); }
 double ScopeModel::spectrumSpanHz() const { return kSimulationSpectrumSpansHz[settings_.spectrumSpanIndex]; }
@@ -329,7 +380,16 @@ std::size_t ScopeModel::targetRecordLength() const
         case MemoryDepth::Pts1M: return 1048576U;
         case MemoryDepth::Pts10M: return 10000000U;
         case MemoryDepth::Auto: {
-            const double screenSpan = 10.0 * secondsPerDivision();
+            double maxTb = 0.0;
+            for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+                if(settings_.channels[ch].enabled) {
+                    maxTb = std::max(maxTb, channelSecondsPerDivision(ch));
+                }
+            }
+            if(!(maxTb > 0.0)) {
+                maxTb = secondsPerDivision();
+            }
+            const double screenSpan = 10.0 * maxTb;
             if(screenSpan <= 16.0e-6) return 4096U;
             if(screenSpan <= 260.0e-6) return 65536U;
             if(screenSpan <= 4.0e-3) return 1048576U;
@@ -389,11 +449,13 @@ double ScopeModel::displayDivisions(std::size_t ch, double volts) const
             case MathOperation::Divide: return volts; // 1.0 / div
             case MathOperation::Sqrt: return volts / std::max(std::sqrt(std::max(scaleA, 1e-6)), 1e-4);
             case MathOperation::Differentiate: {
-                const double vPerSecDiv = (4.0 * scaleA) / std::max(secondsPerDivision(), 1e-12);
+                const double omega = kTau * mathReferenceFrequencyHz(mathSourceA());
+                const double vPerSecDiv = scaleA * std::max(omega, 1.0);
                 return volts / std::max(vPerSecDiv, 1e-12);
             }
             case MathOperation::Integrate: {
-                const double vSecDiv = scaleA * std::max(secondsPerDivision(), 1e-12);
+                const double omega = kTau * mathReferenceFrequencyHz(mathSourceA());
+                const double vSecDiv = scaleA / std::max(omega, 1.0);
                 return volts / std::max(vSecDiv, 1e-18);
             }
             default:

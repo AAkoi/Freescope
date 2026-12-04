@@ -265,9 +265,10 @@ void ScopeView::drawKeyboard(lv_layer_t* layer)
     fillRect(layer, kKeyboardX, kKeyboardY, x2, y2, deepSlate());
     fillRect(layer, kKeyboardX, kKeyboardY, x2, kKeyboardY + 27, wellSlate());
     const std::string_view prefix = keyboardTileIndex_ == -3 ? "Search menu: "
-                                                             : (keyboardTileIndex_ == -2 ? "Target IP: " : "");
+                                                             : (keyboardTileIndex_ == -2 ? "Target IP: " : "Label: ");
     FixedString<96> disp(prefix);
     disp.append(keyboardBuffer_.view());
+    disp.append("_");
     drawText(layer, disp, kKeyboardX + 18, kKeyboardY + 5, kKeyboardWidth - 92,
              font(FontSize::Small), textPrimary());
     const int closeX = x2 - 40;
@@ -315,7 +316,10 @@ void ScopeView::onKeyboardInput(lv_event_code_t code, const lv_point_t& point, s
                 appendKeyboardText(static_cast<char>(key));
             }
         }
-        else if(key >= 32U && key <= 126U) appendKeyboardText(static_cast<char>(key));
+        else if(key >= 32U && key <= 126U) {
+            const char rawText[2]{static_cast<char>(key), '\0'};
+            keyboardBuffer_.append(std::string_view(rawText, 1));
+        }
         lv_obj_invalidate(keyboard_);
         refresh();
         return;

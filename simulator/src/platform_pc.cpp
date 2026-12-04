@@ -32,12 +32,15 @@ namespace {
 
 int g_wheelSteps = 0;
 bool g_wheelShift = false;
+int g_wheelX = 0;
+int g_wheelY = 0;
 
 int wheelWatcher(void*, SDL_Event* event)
 {
     if(event->type == SDL_MOUSEWHEEL) {
         g_wheelSteps += event->wheel.y;
         g_wheelShift = (SDL_GetModState() & KMOD_SHIFT) != 0;
+        SDL_GetMouseState(&g_wheelX, &g_wheelY);
     }
     return 0;
 }
@@ -152,6 +155,12 @@ bool captureDisplayRgb565(lv_display_t* display, std::uint32_t& outW, std::uint3
 bool takeEncoderShiftHeld()
 {
     return g_wheelShift;
+}
+
+void getLastWheelPointer(int& x, int& y)
+{
+    x = g_wheelX;
+    y = g_wheelY;
 }
 
 bool initialize(bool softwareRenderer)

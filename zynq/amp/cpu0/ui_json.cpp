@@ -247,6 +247,27 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
         o.close(']');
         o.key("sel"); o.num(static_cast<long long>(m.selectedChannelIndex()));
         o.key("tbns"); o.num(static_cast<long long>(std::llround(m.secondsPerDivision() * 1e9)));
+        o.key("uni"); o.boolean(m.isUnifiedTimebaseMode());
+        o.key("ctb");
+        o.open('[');
+        for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+            o.item();
+            o.num(static_cast<long long>(std::llround(m.channelSecondsPerDivision(ch) * 1e9)));
+        }
+        o.close(']');
+        o.key("lbls");
+        o.open('[');
+        for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+            o.item();
+            o.open('[');
+            o.str(m.channels()[ch].label.view());
+            o.item();
+            o.num(m.channelLabelPosX(ch));
+            o.item();
+            o.num(m.channelLabelPosY(ch));
+            o.close(']');
+        }
+        o.close(']');
         o.key("hpos"); o.num(static_cast<long long>(std::llround(m.horizontalPositionDivisions() * 1000.0)));
         o.key("spec"); o.boolean(m.spectrumEnabled());
         o.key("spw"); o.num(static_cast<int>(m.spectrumWindow()));
@@ -434,6 +455,28 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
         o.open('[');
         for(int i = 1; i < 10; ++i) strItem(o, m.horizontalTickLabel(i).view());
         o.close(']');
+        if(!m.isUnifiedTimebaseMode() && activeDs < dsets.size()) {
+            o.key("pht");
+            o.open('[');
+            for(std::size_t p = 0; p < dsets[activeDs].masks.size() && p < 4U; ++p) {
+                const std::uint32_t pm = dsets[activeDs].masks[p];
+                std::size_t pri = m.selectedChannelIndex();
+                if((pm & (1U << pri)) == 0U) {
+                    bool foundAnalog = false;
+                    for(std::size_t c = 0; c < kChannelCount; ++c) {
+                        if((pm & (1U << c)) != 0U) { pri = c; foundAnalog = true; break; }
+                    }
+                    if(!foundAnalog && (pm & (1U << kChannelCount)) != 0U) {
+                        pri = kChannelCount;
+                    }
+                }
+                o.item();
+                o.open('[');
+                for(int i = 1; i < 10; ++i) strItem(o, m.horizontalTickLabelFor(pri, i).view());
+                o.close(']');
+            }
+            o.close(']');
+        }
 
         if(m.toastState().visible) {
             o.key("toast");

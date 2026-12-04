@@ -139,6 +139,37 @@ bool applyCommand(const char* command, char* response, std::size_t capacity)
         if (opt < 0) { std::snprintf(response, capacity, "ERR invalid probe\n"); return false; }
         return setVerticalDropdown(channel - 1u, 2, "Attenuation", opt);
     }
+    if (std::sscanf(command, "CH%u:TIM:SCALE %lf%n", &channel, &value, &consumed) == 2 &&
+        command[consumed] == '\0' && channel >= 1u && channel <= 4u && std::isfinite(value)) {
+        static constexpr double kTimebases[] = {
+            20e-9, 50e-9, 100e-9, 200e-9, 500e-9, 1e-6,
+            2e-6, 5e-6, 10e-6, 20e-6, 50e-6, 100e-6,
+            200e-6, 500e-6, 1e-3, 2e-3, 5e-3, 10e-3,
+            20e-3, 50e-3, 100e-3, 200e-3, 500e-3,
+        };
+        const double target = value * 1.0e-9;
+        for (double tb : kTimebases) {
+            if (std::fabs(tb - target) <= tb * 1e-4) {
+                return model.setChannelTimebaseSecondsPerDivision(channel - 1u, tb);
+            }
+        }
+        return model.setChannelTimebaseSecondsPerDivision(channel - 1u, target);
+    }
+    if (std::sscanf(command, "CH%u:LABEL%n", &channel, &consumed) == 1 &&
+        channel >= 1u && channel <= 4u && (command[consumed] == '\0' || command[consumed] == ' ')) {
+        const char* txt = command + consumed;
+        if (*txt == ' ') ++txt;
+        model.setChannelLabel(channel - 1u, txt);
+        return true;
+    }
+    unsigned lx = 0u, ly = 0u;
+    if (std::sscanf(command, "CH%u:LBLPOS %u %u%n", &channel, &lx, &ly, &consumed) == 3 &&
+        command[consumed] == '\0' && channel >= 1u && channel <= 4u) {
+        lx = std::clamp(lx, 60u, 940u);
+        ly = std::clamp(ly, 60u, 900u);
+        model.setChannelLabelPos(channel - 1u, static_cast<std::uint16_t>(lx), static_cast<std::uint16_t>(ly));
+        return true;
+    }
     if (std::sscanf(command, "TIM:SCALE %lf%n", &value, &consumed) == 1 && command[consumed] == '\0') {
         static constexpr double kTimebases[] = {
             20e-9, 50e-9, 100e-9, 200e-9, 500e-9, 1e-6,

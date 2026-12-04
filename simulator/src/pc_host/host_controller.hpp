@@ -89,6 +89,10 @@ private:
         std::array<Coupling, kChannelCount> chCoupling{};
         std::array<bool, kChannelCount> chInvert{};
         std::array<int, kChannelCount> chProbeIndex{};
+        std::array<double, kChannelCount> chTimebaseSec{};
+        std::array<std::string, kChannelCount> chLabel{};
+        std::array<std::uint16_t, kChannelCount> chLabelX{};
+        std::array<std::uint16_t, kChannelCount> chLabelY{};
     };
 
     static ControlSnapshot captureSnapshot(const ScopeModel& model);

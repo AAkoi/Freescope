@@ -75,6 +75,7 @@ std::uint64_t computeAxisHash(const ScopeModel& model, const DiagramGeometry& g)
     for(std::size_t ch = 0; ch < 4; ++ch) {
         const auto& c = model.channels()[ch];
         mix(c.enabled ? 1ULL : 0ULL);
+        mix(static_cast<std::uint64_t>(model.channelTimebaseIndex(ch)));
         mix(static_cast<std::uint64_t>(std::llround(c.voltsPerDivision * 1e6)));
         mix(static_cast<std::uint64_t>(std::llround(c.offsetVolts * 1e6)));
         mix(static_cast<std::uint64_t>(std::llround(c.offsetDivisions * 1e4)));
@@ -142,9 +143,18 @@ int collectGlobalClips(const ScopeModel& model, const ScopeView& view,
         const int s_top = area.y1 + 14;
         push({s_right - iw, s_top, s_right, s_top + ih});
     }
+    int zoomPane = 0;
+    for(int p = 0; p < geometry.count; ++p) {
+        if((geometry.masks[static_cast<std::size_t>(p)] & (1U << model.selectedChannelIndex())) != 0U) {
+            zoomPane = p;
+            break;
+        }
+    }
     if(model.zoomState().active && geometry.count > 0) {
-        const auto area = ui::pixelArea(geometry.areas[0].x1, geometry.areas[0].y1,
-                                        geometry.areas[0].x2, geometry.areas[0].y2);
+        const auto area = ui::pixelArea(geometry.areas[static_cast<std::size_t>(zoomPane)].x1,
+                                        geometry.areas[static_cast<std::size_t>(zoomPane)].y1,
+                                        geometry.areas[static_cast<std::size_t>(zoomPane)].x2,
+                                        geometry.areas[static_cast<std::size_t>(zoomPane)].y2);
         const int zTop = area.y2 - (area.y2 - area.y1) * 30 / 100;
         push({area.x1, zTop, area.x2, area.y2});
     }
@@ -162,7 +172,7 @@ int collectGlobalClips(const ScopeModel& model, const ScopeView& view,
                                         geometry.areas[static_cast<std::size_t>(xyPane)].y2);
         const int xl = area.x1 + 92;
         const int yt = area.y1 + 14;
-        const int yLim = (xyPane == 0 && model.zoomState().active)
+        const int yLim = (xyPane == zoomPane && model.zoomState().active)
             ? (area.y2 - (area.y2 - area.y1) * 30 / 100 - 8) : (area.y2 - 22);
         const int xLim = model.spectrumEnabled()
             ? (area.x2 - 12 - (area.x2 - area.x1) * 48 / 100 - 8) : (area.x2 - 22);
@@ -466,12 +476,6 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
         pane_right_[pane] = static_cast<std::int16_t>(area.x2);
         pane_masks_[pane] = 0U;
     }
-    const double first_time = model.screenTime(0.0);
-    const double time_span = model.screenTime(1.0) - first_time;
-    if(time_span <= 0.0) {
-        return;
-    }
-
     const auto& disp = model.displaySettings();
     const int intensity = std::clamp(disp.intensity, 0, 100);
     const bool dotsMode = disp.traceStyle == TraceStyle::Dots;
@@ -487,6 +491,14 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
 
     lv_area_t global_clips[kMaxGlobalClips]{};
     const int global_clip_count = collectGlobalClips(model, view, geometry, global_clips);
+
+    int zoom_pane = 0;
+    for(int p = 0; p < geometry.count; ++p) {
+        if((geometry.masks[static_cast<std::size_t>(p)] & (1U << model.selectedChannelIndex())) != 0U) {
+            zoom_pane = p;
+            break;
+        }
+    }
 
     for(int pane = 0; pane < geometry.count; ++pane) {
         const auto area = ui::pixelArea(geometry.areas[static_cast<std::size_t>(pane)].x1,
@@ -506,7 +518,7 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
             }
         }
         const int effective_pane_bottom =
-            (pane == 0 && model.zoomState().active)
+            (pane == zoom_pane && model.zoomState().active)
                 ? std::min<int>(area.y2, area.y2 - (area.y2 - area.y1) * 30 / 100 - 1)
                 : static_cast<int>(area.y2);
 
@@ -536,6 +548,11 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
                 const std::int64_t y_base_q16 = static_cast<std::int64_t>(
                     std::llround((static_cast<double>(center_y) - base_divisions * px_per_div) * 65536.0)) + 32768;
 
+                const double first_time = model.screenTimeForChannel(channel, 0.0);
+                const double time_span = model.screenTimeForChannel(channel, 1.0) - first_time;
+                if(time_span <= 0.0) {
+                    continue;
+                }
                 const double first_position =
                     (capture->triggerTimeSeconds + first_time) * source.sampleRateHz -
                     static_cast<double>(source.firstSample);
@@ -565,9 +582,9 @@ void Rgb565WaveformRenderer::drawCurrent(const ScopeModel& model, const ScopeVie
                 const std::int64_t advance_q16 = step_q16 * colStep;
                 const bool highRes = model.acquisitionMode() == AcquisitionMode::HighRes;
                 const bool envMode = model.acquisitionMode() == AcquisitionMode::Envelope;
-                const bool rollCyclic = (model.secondsPerDivision() >= 100e-3);
+                const bool rollCyclic = (model.channelSecondsPerDivision(channel) >= 100e-3);
                 const std::size_t sampleCount = source.sampleCount;
-                const std::size_t rollOff = (sampleCount > 0u) ? (capture->rollSampleOffset % sampleCount) : 0u;
+                const std::size_t rollOff = (rollCyclic && sampleCount > 0u) ? (capture->rollSampleOffset % sampleCount) : 0u;
                 const std::int64_t record_q16 = static_cast<std::int64_t>(sampleCount) << 16;
                 auto wrapQ16 = [&](std::int64_t q) -> std::int64_t {
                     if(record_q16 <= 0) return 0;

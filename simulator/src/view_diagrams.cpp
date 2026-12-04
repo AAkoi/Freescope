@@ -24,6 +24,9 @@ std::size_t primaryChannel(const ScopeModel& model, std::uint32_t mask)
             return i;
         }
     }
+    if((mask & (1U << kChannelCount)) != 0U) {
+        return kChannelCount;
+    }
     return selected;
 }
 
@@ -402,14 +405,15 @@ void ScopeView::drawDiagramPane(lv_layer_t* layer, const DiagramGeometry& g, int
     }
 
     const std::size_t primary = primaryChannel(model_, mask);
-    const lv_color_t ink = mask != 0U ? channelColor(primary) : textSecondary();
+    const lv_color_t ink = mask == 0U ? textSecondary()
+                                      : (primary == kChannelCount ? mathTeal() : channelColor(primary));
     const lv_font_t* tiny = font(FontSize::Tiny);
     for(int j = 0; j <= 10; ++j) {
         const int y = std::clamp(a.y1 + j * h / 10 - 10, a.y1 + 2, a.y2 - 24);
         drawText(layer, model_.verticalTickLabel(primary, 5 - j), a.x1 + 8, y, kAxisGutter, tiny, ink);
     }
     for(int i = 1; i < 10; ++i) {
-        const auto hLabel = model_.horizontalTickLabel(i);
+        const auto hLabel = model_.horizontalTickLabelFor(primary, i);
         const int tx = a.x1 + i * w / 10;
         const int lw = std::min(100, textWidth(hLabel, tiny) + 8);
         const int lx = std::clamp(tx - lw / 2, static_cast<int>(a.x1 + kAxisGutter + 2),
@@ -419,7 +423,22 @@ void ScopeView::drawDiagramPane(lv_layer_t* layer, const DiagramGeometry& g, int
     }
 
     drawTraces(layer, slot);
-    drawMarkers(layer, a, mask);
+    drawMarkers(layer, a, mask, slot);
+    if(!model_.isUnifiedTimebaseMode() && mask != 0U) {
+        FixedString<63> tbBadge = format::time(model_.channelSecondsPerDivision(primary));
+        tbBadge.append("/div");
+        const int bw = textWidth(tbBadge, tiny) + 14;
+        const int bx2 = a.x2 - 8;
+        const int bx1 = bx2 - bw + 1;
+        const bool hasZoomInset = (slot == selectedPaneSlot(g) && model_.zoomState().active);
+        const int by2 = hasZoomInset ? (a.y2 - (a.y2 - a.y1) * 30 / 100 - 6) : (a.y2 - 28);
+        const int by1 = by2 - 20;
+        if(bx1 > a.x1 + kAxisGutter + 4 && by1 > a.y1 + 36) {
+            fillRect(layer, bx1, by1, bx2, by2, hex(0x0C1318), LV_OPA_80);
+            strokeRect(layer, bx1, by1, bx2, by2, ink, 1);
+            drawText(layer, tbBadge, bx1 + 4, by1 + 1, bw - 8, tiny, ink, LV_TEXT_ALIGN_CENTER);
+        }
+    }
 
     /* Zoom pane: DESIGN §7 item 7.  When zoom is active the pane containing the
        selected channel gives up its lower strip to a magnified copy of the
@@ -489,13 +508,13 @@ void ScopeView::drawDiagramPane(lv_layer_t* layer, const DiagramGeometry& g, int
             }
         }
         /* Y-axis voltage tick labels inside Zoom inset (in primary channel color). */
-        const int yTicks5[5] = {1, 3, 5, 7, 9};
-        const int yTicks3[3] = {1, 5, 9};
+        const int yTicks5[5] = {1, 3, 5, 7, 8};
+        const int yTicks3[3] = {1, 5, 8};
         const int* yTickList = (zh >= 165) ? yTicks5 : yTicks3;
         const int yTickCount = (zh >= 165) ? 5 : 3;
         for(int k = 0; k < yTickCount; ++k) {
             const int j = yTickList[k];
-            const int ty = std::clamp(z.y1 + j * zh / 10 - 9, z.y1 + 2, z.y2 - 24);
+            const int ty = std::clamp<int>(z.y1 + j * zh / 10 - 9, z.y1 + 2, std::max<int>(z.y1 + 2, z.y2 - 42));
             const auto yLbl = model_.verticalTickLabel(primary, 5 - j);
             const int yw = std::min<int>(kAxisGutter, textWidth(yLbl, tiny) + 6);
             fillRect(layer, z.x1 + 4, ty, z.x1 + 4 + yw, ty + 18, hex(0x000000), LV_OPA_80);

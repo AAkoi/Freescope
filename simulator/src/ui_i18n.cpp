@@ -308,6 +308,7 @@ constexpr Entry kTable[] = {
     {"No more matches", "无更多匹配"},
     {"Status", "状态"},
     {"Limit bandwidth", "限制带宽"},
+    {"Tap to add label...", "点击添加标签..."},
     {"Simulated input", "仿真输入"},
     {"Input", "输入通道"},
     {"Clock", "时钟"},
