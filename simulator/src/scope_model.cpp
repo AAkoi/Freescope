@@ -359,12 +359,20 @@ double ScopeModel::spectrumRbwHz() const
         const auto& cap = externalCapture_.channels[selectedChannel_];
         if(cap.samples != nullptr && cap.sampleCount >= 64U && cap.sampleRateHz > 0.0) {
             while(n > cap.sampleCount && n > 64U) n >>= 1;
-            fs = cap.sampleRateHz;
+            const std::size_t decim = externalSpectrumDecimation(
+                cap.sampleCount, n, cap.sampleRateHz, spectrumSpanHz());
+            fs = cap.sampleRateHz / static_cast<double>(decim);
         }
     }
     return spectrumWindowEnbwBins(settings_.spectrumWindow, n) * (fs / static_cast<double>(n));
 }
-std::uint64_t ScopeModel::historyIndex() const { return currentTrace().index; }
+std::uint64_t ScopeModel::historyIndex() const
+{
+    if(externalCaptureActive_ && externalHistoryLatest_ > 0U) {
+        return externalHistoryCurrent_;
+    }
+    return currentTrace().index;
+}
 MeasurementValues ScopeModel::measurements() const { return measurements(selectedChannel_); }
 bool ScopeModel::measurementEnabled(std::size_t index) const
 {

@@ -34,6 +34,7 @@ extern std::size_t g_roll_sample_offset;
 const ExternalCaptureView& activeCaptureView();
 double maxActiveTimebase(const ScopeModel& m);
 void prepareInstrumentAutoSet();
+bool selectInstrumentHistoryFrame(std::uint64_t frameIndex);
 void updateRollOffset(std::uint32_t nowUs);
 bool stepAcquisition(std::uint64_t nowCycles);
 void invalidateUiRevision();

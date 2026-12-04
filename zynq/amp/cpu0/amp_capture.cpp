@@ -37,6 +37,60 @@ std::uint32_t deep_tick_counter = 0u;
 double g_roll_phase_sec = 0.0;
 std::uint32_t g_roll_last_us = 0u;
 
+constexpr std::size_t kAmpHistoryCapacity = 8u;
+constexpr std::size_t kAmpHistoryPoints = 4096u;
+struct AmpHistorySlot {
+    std::uint64_t frameIndex = 0u;
+    ExternalCaptureView view{};
+    std::int16_t samples[kChannelCount][kAmpHistoryPoints]{};
+};
+AmpHistorySlot g_history_slots[kAmpHistoryCapacity]{};
+std::uint64_t g_history_seq = 0u;
+bool g_history_browse_active = false;
+std::size_t g_history_active_slot = 0u;
+
+void pushAmpHistoryFrame(const ExternalCaptureView& src)
+{
+    if (src.channelCount == 0u) {
+        return;
+    }
+    const std::uint64_t nextSeq = ++g_history_seq;
+    auto& slot = g_history_slots[(nextSeq - 1u) % kAmpHistoryCapacity];
+    slot.frameIndex = nextSeq;
+    slot.view = src;
+    slot.view.channelCount = std::min<std::size_t>(src.channelCount, kChannelCount);
+    for (std::size_t ch = 0u; ch < slot.view.channelCount; ++ch) {
+        const auto& sCh = src.channels[ch];
+        auto& dCh = slot.view.channels[ch];
+        dCh = sCh;
+        dCh.maximumSamples = nullptr;
+        if (sCh.samples == nullptr || sCh.sampleCount == 0u) {
+            dCh.samples = slot.samples[ch];
+            dCh.sampleCount = 0u;
+            continue;
+        }
+        if (sCh.sampleCount <= kAmpHistoryPoints) {
+            std::memcpy(slot.samples[ch], sCh.samples, sCh.sampleCount * sizeof(std::int16_t));
+            dCh.samples = slot.samples[ch];
+            dCh.sampleCount = sCh.sampleCount;
+        } else {
+            const std::size_t stride = std::max<std::size_t>(1u, sCh.sampleCount / kAmpHistoryPoints);
+            const std::size_t outCount = std::min<std::size_t>(kAmpHistoryPoints, sCh.sampleCount / stride);
+            for (std::size_t i = 0u; i < outCount; ++i) {
+                slot.samples[ch][i] = sCh.samples[i * stride];
+            }
+            dCh.samples = slot.samples[ch];
+            dCh.sampleCount = outCount;
+            dCh.sampleRateHz = sCh.sampleRateHz / static_cast<double>(stride);
+            dCh.firstSample = sCh.firstSample / static_cast<std::int64_t>(stride);
+        }
+    }
+    const std::uint64_t oldest = nextSeq > kAmpHistoryCapacity
+                                     ? (nextSeq - kAmpHistoryCapacity + 1u)
+                                     : 1u;
+    model.setExternalHistoryRange(oldest, nextSeq, nextSeq);
+}
+
 std::uint64_t computeTriggerConfigHash(const ScopeModel& m)
 {
     std::uint64_t h = 1469598103934665603ULL;
@@ -140,10 +194,32 @@ int neonFindRisingTrigger(const std::int8_t* data, std::size_t n, std::int8_t lo
 
 const ExternalCaptureView& activeCaptureView()
 {
+    if (g_history_browse_active && g_history_active_slot < kAmpHistoryCapacity &&
+        g_history_slots[g_history_active_slot].frameIndex > 0u) {
+        return g_history_slots[g_history_active_slot].view;
+    }
     if (deep_mode_active && deepMemoryPool().attached() && deepMemoryPool().activeSampleCount() >= 2u) {
         return deepMemoryPool().captureView();
     }
     return captureSlot(capture_index).view;
+}
+
+bool selectInstrumentHistoryFrame(std::uint64_t frameIndex)
+{
+    if (frameIndex == 0u) {
+        return false;
+    }
+    for (std::size_t i = 0u; i < kAmpHistoryCapacity; ++i) {
+        auto& slot = g_history_slots[i];
+        if (slot.frameIndex == frameIndex && slot.view.channelCount > 0u) {
+            g_history_browse_active = true;
+            g_history_active_slot = i;
+            ExternalCaptureView v = slot.view;
+            v.revision = ++deep_revision;
+            return model.ingestExternalCapture(v);
+        }
+    }
+    return false;
 }
 
 void prepareInstrumentAutoSet()
@@ -221,6 +297,7 @@ bool stepAcquisition(std::uint64_t nowCycles)
         }
         return false;
     }
+    g_history_browse_active = false;
 
     const std::size_t targetDepth = effectiveAmpTargetDepth(model);
     const double tb = maxActiveTimebase(model);
@@ -239,6 +316,7 @@ bool stepAcquisition(std::uint64_t nowCycles)
         ExternalCaptureView v = captureSlot(capture_index).view;
         v.rollSampleOffset = g_roll_sample_offset;
         (void)model.ingestExternalCapture(v);
+        pushAmpHistoryFrame(v);
         if (single_shot_armed) {
             single_shot_armed = false;
             if (model.isRunning()) model.dispatch(UiAction::RunStop);
@@ -283,6 +361,7 @@ bool stepAcquisition(std::uint64_t nowCycles)
         ExternalCaptureView v = deepMemoryPool().captureView();
         v.rollSampleOffset = g_roll_sample_offset;
         (void)model.ingestExternalCapture(v);
+        pushAmpHistoryFrame(v);
         if (single_shot_armed && deepMemoryPool().revision() > single_armed_rev) {
             single_shot_armed = false;
             if (model.isRunning()) model.dispatch(UiAction::RunStop);

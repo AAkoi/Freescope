@@ -10,6 +10,7 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <vector>
 #include <new>
 #include <string_view>
 
@@ -2310,6 +2311,85 @@ void testRound4InvariancePerPaneTimebaseAndLabels()
     assert(near(restored.channelSecondsPerDivision(1), 200e-9));
 }
 
+void testRound5DdcFftAcqRangeAndHistory()
+{
+    /* 1. Deep-memory CIC-2 DDC FFT: 1 Mpts @ 1 GSa/s, 800 kHz sine, Span = 1 MHz, 16384 pts. */
+    constexpr std::size_t kDeepN = 1048576U;
+    constexpr double kFs = 1.0e9;
+    constexpr double kF0 = 800.0e3;
+    constexpr double kAmpV = 0.40;
+    constexpr double kVpc = 0.0078125; /* 2.0 V / 256 */
+    std::vector<std::int16_t> deepSamples(kDeepN);
+    for(std::size_t i = 0; i < kDeepN; ++i) {
+        const double t = static_cast<double>(i) / kFs;
+        const double v = kAmpV * std::sin(2.0 * 3.14159265358979323846 * kF0 * t);
+        deepSamples[i] = static_cast<std::int16_t>(std::lround((v / kVpc) * 256.0));
+    }
+    ScopeModel m;
+    assert(near(m.channels()[2].voltsPerDivision, 0.2)); /* C3 startup scale fits 0.8 Vpp unclipped! */
+    m.setSpectrumFftSize(SpectrumFftSize::Pts16384);
+    m.setSpectrumWindow(SpectrumWindow::Hann);
+    m.setSpectrumSpanIndex(3); /* 1 MHz span */
+    ExternalCaptureView ext{};
+    ext.channelCount = 1;
+    ext.triggerTimeSeconds = static_cast<double>(kDeepN / 2U) / kFs;
+    ext.revision = 501;
+    ext.adcSampleRateHz = kFs;
+    ext.channels[0].samples = deepSamples.data();
+    ext.channels[0].sampleCount = kDeepN;
+    ext.channels[0].sampleRateHz = kFs;
+    ext.channels[0].voltsPerCode = kVpc;
+    assert(m.ingestExternalCapture(ext));
+    /* Decim = 64 -> fs_eff = 15.625 MSa/s -> Hann RBW = 1.5 * 15.625M / 16384 = 1430.5 Hz! */
+    const double rbw = m.spectrumRbwHz();
+    assert(rbw > 1200.0 && rbw < 1800.0);
+    SpectrumAnalysisResult spec{};
+    assert(calculateSpectrumAnalysis(m, spec) && spec.valid && spec.metricsValid);
+    assert(std::fabs(spec.rbwHz - rbw) < 1.0);
+    assert(std::fabs(spec.fundHz - kF0) < 200.0);
+    const double expDbv = 20.0 * std::log10(kAmpV / std::sqrt(2.0));
+    assert(std::fabs(spec.fundDbv - expDbv) < 0.05);
+
+    /* 2. sampleExternalVoltageRange: PeakDetect catches narrow spike; HighRes smooths it. */
+    std::array<std::int16_t, 2048> spikeBuf{};
+    spikeBuf[1024] = static_cast<std::int16_t>(std::lround((0.60 / kVpc) * 256.0));
+    ExternalCaptureView spExt{};
+    spExt.channelCount = 1;
+    spExt.triggerTimeSeconds = 1024.0 / 10.0e6;
+    spExt.revision = 502;
+    spExt.adcSampleRateHz = 10.0e6;
+    spExt.channels[0].samples = spikeBuf.data();
+    spExt.channels[0].sampleCount = spikeBuf.size();
+    spExt.channels[0].sampleRateHz = 10.0e6;
+    spExt.channels[0].voltsPerCode = kVpc;
+    assert(m.ingestExternalCapture(spExt));
+    m.setAcquisitionMode(AcquisitionMode::PeakDetect);
+    double loV = 0.0, hiV = 0.0;
+    assert(m.sampleExternalVoltageRange(0, -10.0e-6, 10.0e-6, loV, hiV));
+    assert(hiV > 0.55 && std::fabs(loV) < 0.05);
+    m.setAcquisitionMode(AcquisitionMode::HighRes);
+    assert(m.sampleExternalVoltageRange(0, -10.0e-6, 10.0e-6, loV, hiV));
+    assert(hiV < 0.05 && std::fabs(hiV - loV) < 1e-9);
+
+    /* 3. Real-ADC External History ring hook scrubbing. */
+    struct MockHist {
+        std::uint64_t selected = 0;
+    } mockHist{};
+    m.setExternalHistoryHook(
+        [](std::uint64_t idx, void* ctx) -> bool {
+            static_cast<MockHist*>(ctx)->selected = idx;
+            return true;
+        },
+        &mockHist);
+    m.setExternalHistoryRange(1U, 6U, 6U);
+    assert(m.historyIndex() == 6U);
+    m.stepHistoryPublic(-2);
+    assert(mockHist.selected == 4U);
+    assert(m.historyIndex() == 4U);
+    assert(!m.isRunning());
+    m.setExternalHistoryHook(nullptr, nullptr);
+}
+
 } // namespace
 
 int main()
@@ -2338,5 +2418,6 @@ int main()
     testRound2SampleRateAutoRefAndI18n();
     testRound3OfflineFftAndManualSampleRate();
     testRound4InvariancePerPaneTimebaseAndLabels();
+    testRound5DdcFftAcqRangeAndHistory();
     std::cout << "All ScopeModel tests passed.\n";
 }

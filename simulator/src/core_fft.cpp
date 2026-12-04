@@ -317,6 +317,8 @@ bool computePackedRealFft(const ScopeModel& model, std::size_t sourceChannel, st
     const ExternalCaptureView* ext = model.externalCapture();
     bool useDirectCapture = false;
     std::size_t extStart = 0;
+    std::size_t extDecim = 1;
+    std::size_t extCount = 0;
     double extVoltsPerQ88 = 0.0;
     double extOffsetVolts = 0.0;
     double extProbe = 1.0;
@@ -336,16 +338,20 @@ bool computePackedRealFft(const ScopeModel& model, std::size_t sourceChannel, st
             if(n <= cap.sampleCount) {
                 useDirectCapture = true;
                 extSamples = cap.samples;
-                sampleRateHz = cap.sampleRateHz;
+                extCount = cap.sampleCount;
+                extDecim = scope_model_internal::externalSpectrumDecimation(
+                    cap.sampleCount, n, cap.sampleRateHz, model.spectrumSpanHz());
+                sampleRateHz = cap.sampleRateHz / static_cast<double>(extDecim);
                 // Center FFT window around trigger time (or record midpoint) inside the captured buffer.
                 const double trigIdxD = ext->triggerTimeSeconds * cap.sampleRateHz - static_cast<double>(cap.firstSample);
                 std::size_t centerIdx = cap.sampleCount / 2u;
                 if(std::isfinite(trigIdxD) && trigIdxD >= 0.0 && trigIdxD < static_cast<double>(cap.sampleCount)) {
                     centerIdx = static_cast<std::size_t>(trigIdxD);
                 }
-                const std::size_t halfWin = n / 2u;
+                const std::size_t rawSpan = n * extDecim;
+                const std::size_t halfWin = rawSpan / 2u;
                 if(centerIdx <= halfWin) extStart = 0u;
-                else if(centerIdx + halfWin >= cap.sampleCount) extStart = cap.sampleCount - n;
+                else if(centerIdx + halfWin >= cap.sampleCount) extStart = cap.sampleCount - rawSpan;
                 else extStart = centerIdx - halfWin;
 
                 constexpr double kProbeMult[4] = {1.0, 10.0, 100.0, 1000.0};
@@ -449,11 +455,46 @@ bool computePackedRealFft(const ScopeModel& model, std::size_t sourceChannel, st
     double extCodeMean = 0.0;
     if(useDirectCapture) {
         if(!extGnd) {
-            std::int64_t codeSum = 0;
-            for(std::size_t i = 0; i < n; ++i) {
-                codeSum += extSamples[extStart + i];
+            if(extDecim <= 1u) {
+                std::int64_t codeSum = 0;
+                for(std::size_t i = 0; i < n; ++i) {
+                    codeSum += extSamples[extStart + i];
+                }
+                extCodeMean = static_cast<double>(codeSum) / nD;
+            } else {
+                // Single-pass CIC-2 (Bartlett/triangular 2-stage) anti-alias decimation by extDecim.
+                // Stores decimated Q8.8 codes in re[k] (even) and im[k] (odd) for Pass 2 without extra buffers.
+                const auto safeSample = [&](std::size_t idx) -> std::int64_t {
+                    return static_cast<std::int64_t>(extSamples[idx < extCount ? idx : (extCount - 1u)]);
+                };
+                std::int64_t box = 0;
+                for(std::size_t j = 0; j < extDecim; ++j) {
+                    box += safeSample(extStart + j);
+                }
+                const double invD2 = 1.0 / (static_cast<double>(extDecim) * static_cast<double>(extDecim));
+                std::size_t p = extStart;
+                double codeSumD = 0.0;
+                for(std::size_t k = 0; k < half; ++k) {
+                    std::int64_t tri0 = 0;
+                    for(std::size_t r = 0; r < extDecim; ++r) {
+                        tri0 += box;
+                        box += safeSample(p + extDecim) - safeSample(p);
+                        ++p;
+                    }
+                    std::int64_t tri1 = 0;
+                    for(std::size_t r = 0; r < extDecim; ++r) {
+                        tri1 += box;
+                        box += safeSample(p + extDecim) - safeSample(p);
+                        ++p;
+                    }
+                    const double y0 = static_cast<double>(tri0) * invD2;
+                    const double y1 = static_cast<double>(tri1) * invD2;
+                    re[k] = y0;
+                    im[k] = y1;
+                    codeSumD += y0 + y1;
+                }
+                extCodeMean = codeSumD / nD;
             }
-            extCodeMean = static_cast<double>(codeSum) / nD;
             dcMean = extAc ? 0.0 : (extCodeMean * extVoltsPerQ88 + extOffsetVolts);
         }
     } else {
@@ -512,8 +553,13 @@ bool computePackedRealFft(const ScopeModel& model, std::size_t sourceChannel, st
         double s1 = 0.0;
         if(useDirectCapture) {
             if(!extGnd) {
-                s0 = (static_cast<double>(extSamples[extStart + i0]) - extCodeMean) * extVoltsPerQ88;
-                s1 = (static_cast<double>(extSamples[extStart + i1]) - extCodeMean) * extVoltsPerQ88;
+                if(extDecim <= 1u) {
+                    s0 = (static_cast<double>(extSamples[extStart + i0]) - extCodeMean) * extVoltsPerQ88;
+                    s1 = (static_cast<double>(extSamples[extStart + i1]) - extCodeMean) * extVoltsPerQ88;
+                } else {
+                    s0 = (re[k] - extCodeMean) * extVoltsPerQ88;
+                    s1 = (im[k] - extCodeMean) * extVoltsPerQ88;
+                }
             }
         } else {
             s0 = sampleOffline(startSeconds + static_cast<double>(i0) * stepSeconds) - dcMean;
@@ -557,6 +603,22 @@ bool computePackedRealFft(const ScopeModel& model, std::size_t sourceChannel, st
         const double nextWr = twDc * wr - twDs * wi;
         wi = twDs * wr + twDc * wi;
         wr = nextWr;
+    }
+    if(useDirectCapture && extDecim > 1u) {
+        // Exact inverse CIC-2 droop compensation across the displayed passband (u <= 0.30,
+        // covering span <= 0.25 * fs_eff with < 0.001 dB flatness without amplifying Nyquist noise).
+        const double dD = static_cast<double>(extDecim);
+        const std::size_t compMax = std::min(half - 1u, static_cast<std::size_t>(std::ceil(0.30 * nD)));
+        for(std::size_t k = 1; k <= compMax; ++k) {
+            const double u = static_cast<double>(k) / nD;
+            const double num = std::sin(kPi * u);
+            const double den = dD * std::sin(kPi * u / dD);
+            if(den > 1e-12 && num > 1e-12) {
+                const double r = num / den;
+                const double invGain = std::min(1.0 / (r * r), 1.6);
+                outVrms[k] = static_cast<float>(static_cast<double>(outVrms[k]) * invGain);
+            }
+        }
     }
     return true;
 }

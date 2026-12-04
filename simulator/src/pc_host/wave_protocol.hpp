@@ -167,6 +167,10 @@ struct RemoteScopeState {
     std::array<MeasurementValues, kMaxWaveChannels> meas{};
     bool hasChannelTimebases = false;
     std::array<std::int8_t, kMaxWaveChannels> channelTimebaseIndex{{3, 3, 3, 3}};
+    bool hasLabels = false;
+    std::array<FixedString<48>, kMaxWaveChannels> labels{};
+    std::array<std::uint16_t, kMaxWaveChannels> labelPosX{{180, 180, 180, 180}};
+    std::array<std::uint16_t, kMaxWaveChannels> labelPosY{{120, 120, 120, 120}};
     RemoteRefData refData{};
     std::array<RemoteChannelState, kMaxWaveChannels> channels{};
 };

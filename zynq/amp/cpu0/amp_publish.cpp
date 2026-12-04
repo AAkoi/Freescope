@@ -521,7 +521,7 @@ void publishWave(std::uint32_t timestampUs)
     const char* edgeStr = model.triggerSlope() == TriggerSlope::Falling ? "FALL" :
                           (model.triggerSlope() == TriggerSlope::Both ? "BOTH" : "RISE");
     const auto& disp = model.displaySettings();
-    std::snprintf(wave.state_json, sizeof(wave.state_json),
+    const int baseLen = std::snprintf(wave.state_json, sizeof(wave.state_json),
         "{\"tb_ns\":%lu,\"ctb\":[%d,%d,%d,%d],\"rate\":%llu,\"hpos\":%ld,\"mdepth\":%u,\"srate\":%u,\"spts\":%u,\"swin\":%u,\"savg\":%u,\"sspan\":%u,\"atype\":%u,\"ttype\":%u,\"xy\":%u,\"ref\":%u,\"rval\":%u,\"rgen\":%lu,\"rch\":%u,\"rsrc\":%u,\"math\":%u,\"mop\":%u,\"lang\":%u,"
         "\"acq\":\"%s\",\"trig_src\":%u,\"trig_edge\":\"%s\",\"trig_mv\":%ld,\"model_revision\":%lu,"
         "\"pane_count\":%u,\"panes\":[%lu,%lu,%lu,%lu],\"cursor\":%u,\"menu\":%u,\"zoom\":%u,\"meas_on\":%u,\"sel\":%u,"
@@ -530,7 +530,7 @@ void publishWave(std::uint32_t timestampUs)
         "{\"on\":%s,\"mv\":%llu,\"off\":%lld,\"c\":%u,\"inv\":%u,\"p\":%u},"
         "{\"on\":%s,\"mv\":%llu,\"off\":%lld,\"c\":%u,\"inv\":%u,\"p\":%u},"
         "{\"on\":%s,\"mv\":%llu,\"off\":%lld,\"c\":%u,\"inv\":%u,\"p\":%u}],\"meas\":["
-        "[%ld,%ld,%ld,%ld],[%ld,%ld,%ld,%ld],[%ld,%ld,%ld,%ld],[%ld,%ld,%ld,%ld]]}",
+        "[%ld,%ld,%ld,%ld],[%ld,%ld,%ld,%ld],[%ld,%ld,%ld,%ld],[%ld,%ld,%ld,%ld]]",
         static_cast<unsigned long>(wave.timebase_ns_div),
         model.channelTimebaseIndex(0u), model.channelTimebaseIndex(1u),
         model.channelTimebaseIndex(2u), model.channelTimebaseIndex(3u),
@@ -574,6 +574,41 @@ void publishWave(std::uint32_t timestampUs)
         static_cast<long>(wave.meas_freq_hz[1]), static_cast<long>(wave.meas_vpp_uv[1]), static_cast<long>(wave.meas_rms_uv[1]), static_cast<long>(wave.meas_mean_uv[1]),
         static_cast<long>(wave.meas_freq_hz[2]), static_cast<long>(wave.meas_vpp_uv[2]), static_cast<long>(wave.meas_rms_uv[2]), static_cast<long>(wave.meas_mean_uv[2]),
         static_cast<long>(wave.meas_freq_hz[3]), static_cast<long>(wave.meas_vpp_uv[3]), static_cast<long>(wave.meas_rms_uv[3]), static_cast<long>(wave.meas_mean_uv[3]));
+    if (baseLen > 0 && static_cast<std::size_t>(baseLen) + 16u < sizeof(wave.state_json)) {
+        std::size_t pos = static_cast<std::size_t>(baseLen);
+        const std::size_t cap = sizeof(wave.state_json) - 2u; /* reserve closing "}" + '\0' */
+        auto putStr = [&](const char* s) {
+            while (*s != '\0' && pos < cap) wave.state_json[pos++] = *s++;
+        };
+        auto putEscaped = [&](std::string_view sv) {
+            for (const char c : sv) {
+                const auto uc = static_cast<unsigned char>(c);
+                if (uc < 0x20u || uc == 0x7Fu) continue;
+                if (c == '"' || c == '\\') {
+                    if (pos + 2u > cap) break;
+                    wave.state_json[pos++] = '\\';
+                    wave.state_json[pos++] = c;
+                } else {
+                    if (pos + 1u > cap) break;
+                    wave.state_json[pos++] = c;
+                }
+            }
+        };
+        putStr(",\"lbls\":[");
+        for (std::size_t ch = 0u; ch < 4u; ++ch) {
+            if (ch > 0u) putStr(",");
+            putStr("[\"");
+            putEscaped(model.channels()[ch].label.view());
+            char xyBuf[32];
+            std::snprintf(xyBuf, sizeof(xyBuf), "\",%u,%u]",
+                          static_cast<unsigned>(model.channelLabelPosX(ch)),
+                          static_cast<unsigned>(model.channelLabelPosY(ch)));
+            putStr(xyBuf);
+        }
+        putStr("]");
+        wave.state_json[pos++] = '}';
+        wave.state_json[pos] = '\0';
+    }
     /* Publish compact Ref waveform snapshot to IPC BEFORE wave/STATE? so any reader that sees
        a new rgen in STATE? is guaranteed to see the matching ref_snap already published. */
     static std::uint32_t lastRefPublishedGen = ~std::uint32_t{0};

@@ -296,6 +296,150 @@ double ScopeModel::sampleAnalogVoltage(std::size_t ch, double t) const
     return (signal + noise) * probe;
 }
 
+bool ScopeModel::sampleExternalVoltageRange(std::size_t ch, double t0, double t1,
+                                            double& outMinVolts, double& outMaxVolts) const
+{
+    if(!externalCaptureActive_ || ch >= kChannelCount || ch >= externalCapture_.channelCount) {
+        return false;
+    }
+    if((settings_.bus.enabled && settings_.bus.demo) || !std::isfinite(t0) || !std::isfinite(t1)) {
+        return false;
+    }
+    const auto& channel = channels()[ch];
+    if(channel.coupling == Coupling::GND) {
+        outMinVolts = 0.0;
+        outMaxVolts = 0.0;
+        return true;
+    }
+    const auto& capture = externalCapture_.channels[ch];
+    if(capture.samples == nullptr || capture.sampleCount == 0U ||
+       !(capture.sampleRateHz > 0.0) || !std::isfinite(capture.sampleRateHz)) {
+        return false;
+    }
+    double p0 = (externalCapture_.triggerTimeSeconds + t0) * capture.sampleRateHz -
+                static_cast<double>(capture.firstSample);
+    double p1 = (externalCapture_.triggerTimeSeconds + t1) * capture.sampleRateHz -
+                static_cast<double>(capture.firstSample);
+    if(!std::isfinite(p0) || !std::isfinite(p1)) {
+        return false;
+    }
+    if(p1 < p0) {
+        std::swap(p0, p1);
+    }
+
+    constexpr std::array<double, 4> kProbeScales{1.0, 10.0, 100.0, 1000.0};
+    const double probe = kProbeScales[static_cast<std::size_t>(std::clamp(channel.probeRatioIndex, 0, 3))];
+    const double voltsPerQ88 = capture.voltsPerCode / 256.0;
+    const double acShift = (channel.coupling == Coupling::AC && !externalCapture_.preProcessedAc)
+                               ? externalCaptureMeanVolts_[ch]
+                               : 0.0;
+    const auto codeToVolts = [&](double code) -> double {
+        return (code * voltsPerQ88 + capture.offsetVolts - acShift) * probe;
+    };
+
+    const bool rollCyclic = (channelSecondsPerDivision(ch) >= 100e-3);
+    const std::size_t count = capture.sampleCount;
+    const std::size_t rollOff = rollCyclic ? (externalCapture_.rollSampleOffset % count) : 0U;
+    const auto sampleAt = [&](std::int64_t idx) -> std::int16_t {
+        if(rollCyclic) {
+            const std::int64_t countI = static_cast<std::int64_t>(count);
+            std::int64_t m = idx % countI;
+            if(m < 0) m += countI;
+            return capture.samples[(static_cast<std::size_t>(m) + rollOff) % count];
+        }
+        const std::int64_t clamped = std::clamp<std::int64_t>(idx, 0, static_cast<std::int64_t>(count - 1U));
+        return capture.samples[static_cast<std::size_t>(clamped)];
+    };
+
+    const double maxPos = static_cast<double>(count - 1U);
+    if(!rollCyclic && (p1 < -1e-6 || p0 > maxPos + 1e-6)) {
+        outMinVolts = 0.0;
+        outMaxVolts = 0.0;
+        return true;
+    }
+
+    const AcquisitionMode mode = acquisitionMode();
+    if(p1 - p0 <= 1.5) {
+        if(mode == AcquisitionMode::HighRes && count >= 9U) {
+            constexpr double kGauss[9] = {1.0, 8.0, 28.0, 56.0, 70.0, 56.0, 28.0, 8.0, 1.0};
+            const std::int64_t center = static_cast<std::int64_t>(std::llround(0.5 * (p0 + p1)));
+            double sum = 0.0;
+            for(int k = -4; k <= 4; ++k) {
+                sum += kGauss[k + 4] * static_cast<double>(sampleAt(center + k));
+            }
+            const double v = codeToVolts(sum / 256.0);
+            outMinVolts = v;
+            outMaxVolts = v;
+            return true;
+        }
+        return false;
+    }
+
+    std::int64_t i0 = static_cast<std::int64_t>(std::floor(p0));
+    std::int64_t i1 = static_cast<std::int64_t>(std::ceil(p1));
+    if(!rollCyclic) {
+        i0 = std::clamp<std::int64_t>(i0, 0, static_cast<std::int64_t>(count - 1U));
+        i1 = std::clamp<std::int64_t>(i1, 0, static_cast<std::int64_t>(count - 1U));
+    }
+    if(i1 < i0) std::swap(i0, i1);
+    const std::int64_t span = i1 - i0 + 1;
+
+    if(mode == AcquisitionMode::HighRes) {
+        if(span < 9 && count >= 9U) {
+            constexpr double kGauss[9] = {1.0, 8.0, 28.0, 56.0, 70.0, 56.0, 28.0, 8.0, 1.0};
+            const std::int64_t center = (i0 + i1) / 2;
+            double sum = 0.0;
+            for(int k = -4; k <= 4; ++k) {
+                sum += kGauss[k + 4] * static_cast<double>(sampleAt(center + k));
+            }
+            const double v = codeToVolts(sum / 256.0);
+            outMinVolts = v;
+            outMaxVolts = v;
+            return true;
+        }
+        const std::int64_t step = std::max<std::int64_t>(1, span / 256);
+        double sum = 0.0;
+        std::int64_t nAcc = 0;
+        for(std::int64_t i = i0; i <= i1; i += step) {
+            sum += static_cast<double>(sampleAt(i));
+            ++nAcc;
+        }
+        const double v = codeToVolts(nAcc > 0 ? (sum / static_cast<double>(nAcc)) : 0.0);
+        outMinVolts = v;
+        outMaxVolts = v;
+        return true;
+    }
+
+    const std::int64_t budget = (mode == AcquisitionMode::PeakDetect || mode == AcquisitionMode::Envelope) ? 2048 : 256;
+    const std::int64_t step = std::max<std::int64_t>(1, span / budget);
+    std::int16_t minCode = sampleAt(i0);
+    std::int16_t maxCode = minCode;
+    const auto updateAt = [&](std::int64_t idx) {
+        const std::int16_t s = sampleAt(idx);
+        if(s < minCode) minCode = s;
+        if(s > maxCode) maxCode = s;
+        if(capture.maximumSamples != nullptr && !rollCyclic) {
+            const std::size_t cIdx = static_cast<std::size_t>(
+                std::clamp<std::int64_t>(idx, 0, static_cast<std::int64_t>(count - 1U)));
+            const std::int16_t hi = capture.maximumSamples[cIdx];
+            if(hi < minCode) minCode = hi;
+            if(hi > maxCode) maxCode = hi;
+        }
+    };
+    for(std::int64_t i = i0; i <= i1; i += step) {
+        updateAt(i);
+    }
+    if((i1 - i0) % step != 0) {
+        updateAt(i1);
+    }
+    outMinVolts = codeToVolts(static_cast<double>(minCode));
+    outMaxVolts = codeToVolts(static_cast<double>(maxCode));
+    if(outMinVolts > outMaxVolts) {
+        std::swap(outMinVolts, outMaxVolts);
+    }
+    return true;
+}
+
 std::optional<double> ScopeModel::triggerTime() const
 {
     const auto& source = channels()[triggerSource()];
@@ -577,8 +721,45 @@ void ScopeModel::forceTrigger()
     triggerState_ = isRunning() ? TriggerState::Triggered : TriggerState::Stop;
 }
 
+void ScopeModel::setExternalHistoryRange(std::uint64_t oldestIndex, std::uint64_t latestIndex,
+                                         std::uint64_t currentIndex)
+{
+    externalHistoryOldest_ = oldestIndex;
+    externalHistoryLatest_ = latestIndex;
+    externalHistoryCurrent_ = currentIndex;
+    ++statusHeaderRevision_;
+}
+
+void ScopeModel::stepHistoryPublic(int steps)
+{
+    changeHistory(steps);
+    markRevisionChanged();
+}
+
 void ScopeModel::changeHistory(int steps)
 {
+    if(externalCaptureActive_ && externalHistoryHook_ != nullptr &&
+       externalHistoryLatest_ >= externalHistoryOldest_ && externalHistoryLatest_ > 0U) {
+        const auto countU = externalHistoryLatest_ - externalHistoryOldest_ + 1U;
+        const int count = static_cast<int>(std::min<std::uint64_t>(countU, 1000000U));
+        const int displayed = static_cast<int>(
+            std::min<std::uint64_t>(externalHistoryCurrent_ >= externalHistoryOldest_
+                                        ? (externalHistoryCurrent_ - externalHistoryOldest_)
+                                        : 0U,
+                                    static_cast<std::uint64_t>(std::max(0, count - 1))));
+        const int next = boundedStep(displayed, steps, count);
+        if(next == displayed) {
+            return;
+        }
+        const std::uint64_t targetIdx = externalHistoryOldest_ + static_cast<std::uint64_t>(next);
+        if(externalHistoryHook_(targetIdx, externalHistoryCtx_)) {
+            externalHistoryCurrent_ = targetIdx;
+            settings_.running = false;
+            triggerState_ = TriggerState::Stop;
+            ++statusHeaderRevision_;
+        }
+        return;
+    }
     const auto first = traces_.front().index;
     const int displayed = static_cast<int>(historyIndex() - first);
     const int next = boundedStep(displayed, steps, static_cast<int>(traces_.size()));
@@ -1282,6 +1463,9 @@ void ScopeModel::clearExternalCapture()
     externalCapture_ = {};
     externalCaptureMeanVolts_ = {};
     externalCaptureActive_ = false;
+    externalHistoryOldest_ = 0;
+    externalHistoryLatest_ = 0;
+    externalHistoryCurrent_ = 0;
     ++waveformRevision_;
     ++statusHeaderRevision_;
 }

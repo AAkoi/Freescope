@@ -844,6 +844,63 @@ bool parseStateJson(std::string_view text, RemoteScopeState& out)
         }
     }
 
+    const auto lblsPos = text.find("\"lbls\"");
+    if(lblsPos != std::string_view::npos) {
+        const auto outerLb = text.find('[', lblsPos);
+        if(outerLb != std::string_view::npos) {
+            std::size_t scan = outerLb + 1;
+            std::size_t parsedLbl = 0;
+            for(std::size_t ch = 0; ch < kMaxWaveChannels; ++ch) {
+                const auto lb = text.find('[', scan);
+                if(lb == std::string_view::npos) break;
+                const auto q0 = text.find('"', lb + 1);
+                if(q0 == std::string_view::npos) break;
+                char txtBuf[49]{};
+                std::size_t txtLen = 0;
+                std::size_t p = q0 + 1;
+                while(p < text.size() && text[p] != '"') {
+                    char c = text[p++];
+                    if(c == '\\' && p < text.size()) {
+                        c = text[p++];
+                    }
+                    if(txtLen < 48U) {
+                        txtBuf[txtLen++] = c;
+                    }
+                }
+                if(p >= text.size()) break;
+                ++p; /* skip closing '"' */
+                const auto rb = text.find(']', p);
+                if(rb == std::string_view::npos) break;
+                long xy[2]{180, 120};
+                std::size_t k = 0;
+                while(p < rb && k < 2U) {
+                    while(p < rb && (text[p] == ' ' || text[p] == ',')) ++p;
+                    if(p >= rb) break;
+                    char numBuf[24]{};
+                    std::size_t n = 0;
+                    while(p < rb && n + 1 < sizeof(numBuf) && text[p] != ',' && text[p] != ']') {
+                        numBuf[n++] = text[p++];
+                    }
+                    char* end = nullptr;
+                    const long v = std::strtol(numBuf, &end, 10);
+                    if(end != numBuf) xy[k] = v;
+                    ++k;
+                }
+                if(k == 2U) {
+                    parsed.labels[ch] = FixedString<48>(std::string_view(txtBuf, txtLen));
+                    parsed.labelPosX[ch] = static_cast<std::uint16_t>(std::clamp<long>(xy[0], 0L, 1000L));
+                    parsed.labelPosY[ch] = static_cast<std::uint16_t>(std::clamp<long>(xy[1], 0L, 1000L));
+                    ++parsedLbl;
+                }
+                scan = rb + 1;
+            }
+            if(parsedLbl == kMaxWaveChannels) {
+                parsed.hasExtended = true;
+                parsed.hasLabels = true;
+            }
+        }
+    }
+
     parsed.valid = true;
     out = parsed;
     return true;

@@ -38,6 +38,55 @@ double traceRow(const void* context, double fraction)
     return std::clamp(row, inset, trace.height - inset);
 }
 
+double voltsToRow(const TraceSamples& trace, double volts)
+{
+    const double row = (0.5 - trace.model.displayDivisions(trace.channel, volts) * 0.1) * trace.height;
+    const double inset = std::min(1.0, trace.height / 2.0);
+    return std::clamp(row, inset, trace.height - inset);
+}
+
+bool traceExternalRange(const void* context, int col, int width, double& minRow, double& maxRow)
+{
+    const auto& trace = *static_cast<const TraceSamples*>(context);
+    if(width <= 0) return false;
+    const double invW = 1.0 / static_cast<double>(width);
+    const double t0 = trace.firstTime + static_cast<double>(col) * invW * trace.timeSpan;
+    const double t1 = trace.firstTime + static_cast<double>(col + 1) * invW * trace.timeSpan;
+    double loV = 0.0;
+    double hiV = 0.0;
+    if(trace.model.sampleExternalVoltageRange(trace.channel, t0, t1, loV, hiV)) {
+        const double r0 = voltsToRow(trace, loV);
+        const double r1 = voltsToRow(trace, hiV);
+        minRow = std::min(r0, r1);
+        maxRow = std::max(r0, r1);
+        return true;
+    }
+    const double midFrac = (static_cast<double>(col) + 0.5) * invW;
+    const double r = traceRow(context, midFrac);
+    minRow = r;
+    maxRow = r;
+    return true;
+}
+
+#if !defined(__arm__)
+struct CachedColumnRange {
+    const float* minRows = nullptr;
+    const float* maxRows = nullptr;
+    int width = 0;
+};
+
+bool cachedRangeCallback(const void* context, int col, int width, double& minRow, double& maxRow)
+{
+    const auto& c = *static_cast<const CachedColumnRange*>(context);
+    if(col < 0 || col >= c.width || col >= width || !c.minRows || !c.maxRows) {
+        return false;
+    }
+    minRow = static_cast<double>(c.minRows[col]);
+    maxRow = static_cast<double>(c.maxRows[col]);
+    return true;
+}
+#endif
+
 void drawFlag(lv_layer_t* layer, int x, int y, bool pointRight, std::string_view label,
               lv_color_t color)
 {
@@ -68,6 +117,8 @@ std::uint64_t computeTraceAxisHash(const ScopeModel& model, const DiagramGeometr
     mix(static_cast<std::uint64_t>(std::llround(model.triggerDelaySeconds() * 1e12)));
     mix(model.zoomState().active ? 1ULL : 0ULL);
     mix(model.mathEnabled() ? (1ULL + static_cast<std::uint64_t>(model.mathOperation())) : 0ULL);
+    mix(static_cast<std::uint64_t>(model.acquisitionMode()));
+    mix(static_cast<std::uint64_t>(model.averageCount()));
     for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
         const auto& c = model.channels()[ch];
         mix(c.enabled ? 1ULL : 0ULL);
@@ -124,6 +175,10 @@ void ScopeView::prepareTraces(const DiagramGeometry& geometry)
                               disp.persistence != tracePersistenceMode_ ||
                               disp.traceStyle != traceStyle_ ||
                               model_.persistenceGeneration() != tracePersistenceGen_;
+#if !defined(__arm__)
+    const bool acqAccumReset = !geometrySame || axisHash != traceAxisHash_ ||
+                               model_.persistenceGeneration() != tracePersistenceGen_;
+#endif
     if(traceRevision_ == model_.revision() && traceWaveformRevision_ == model_.waveformRevision() &&
        geometrySame && !persistReset) {
         return;
@@ -144,6 +199,15 @@ void ScopeView::prepareTraces(const DiagramGeometry& geometry)
 
     const bool dots = disp.traceStyle == TraceStyle::Dots;
     const bool phosphor = disp.persistence != PersistenceMode::Off;
+#if !defined(__arm__)
+    if(persistReset || acqAccumReset) {
+        for(auto& acc : pcAcqAccum_) {
+            acc.frameCount = 0;
+        }
+    }
+#endif
+    const ExternalCaptureView* extCap = model_.externalCapture();
+    const AcquisitionMode acqMode = model_.acquisitionMode();
     std::size_t offset = 0;
     for(int slot = 0; slot < geometry.count; ++slot) {
         const auto index = static_cast<std::size_t>(slot);
@@ -182,7 +246,99 @@ void ScopeView::prepareTraces(const DiagramGeometry& geometry)
                     const std::uint32_t rgb = (static_cast<std::uint32_t>(color.red) << 16) |
                                               (static_cast<std::uint32_t>(color.green) << 8) | color.blue;
                     const TraceSamples samples{model_, ch, t0, span, static_cast<double>(height)};
-                    waveform::rasterizeStyled(image, traceRow, &samples, rgb, scale.stroke(2), dots, phosphor);
+                    const int stroke = scale.stroke(2);
+                    const bool hasExtCh = !isMath && extCap != nullptr && ch < extCap->channelCount &&
+                                          extCap->channels[ch].samples != nullptr &&
+                                          extCap->channels[ch].sampleCount > 0U &&
+                                          !(model_.busConfig().enabled && model_.busConfig().demo);
+#if !defined(__arm__)
+                    if(hasExtCh && (acqMode == AcquisitionMode::Average || acqMode == AcquisitionMode::Envelope) &&
+                       width > 0 && height > 0) {
+                        auto& acc = pcAcqAccum_[ch];
+                        if(acc.width != width || acc.height != height) {
+                            acc.width = width;
+                            acc.height = height;
+                            acc.frameCount = 0;
+                            acc.avgRow.assign(static_cast<std::size_t>(width), 0.0f);
+                            acc.envMinRow.assign(static_cast<std::size_t>(width), 0.0f);
+                            acc.envMaxRow.assign(static_cast<std::size_t>(width), 0.0f);
+                        }
+                        if(acc.frameCount == 0U || waveformAdvanced) {
+                            const double invW = 1.0 / static_cast<double>(width);
+                            if(acqMode == AcquisitionMode::Average) {
+                                const std::uint32_t targetN = std::max<std::uint32_t>(
+                                    2U, static_cast<std::uint32_t>(model_.averageCount()));
+                                const std::uint32_t nextN = std::min(targetN, acc.frameCount + 1U);
+                                const float alpha = 1.0f / static_cast<float>(nextN);
+                                for(int x = 0; x < width; ++x) {
+                                    double rLo = 0.0;
+                                    double rHi = 0.0;
+                                    traceExternalRange(&samples, x, width, rLo, rHi);
+                                    const float mid = static_cast<float>(0.5 * (rLo + rHi));
+                                    const auto ux = static_cast<std::size_t>(x);
+                                    acc.avgRow[ux] = (acc.frameCount == 0U)
+                                                         ? mid
+                                                         : (acc.avgRow[ux] + alpha * (mid - acc.avgRow[ux]));
+                                }
+                                acc.frameCount = nextN;
+                            } else {
+                                for(int x = 0; x < width; ++x) {
+                                    double rLo = 0.0;
+                                    double rHi = 0.0;
+                                    const double colT0 = t0 + static_cast<double>(x) * invW * span;
+                                    const double colT1 = t0 + static_cast<double>(x + 1) * invW * span;
+                                    double loV = 0.0;
+                                    double hiV = 0.0;
+                                    if(model_.sampleExternalVoltageRange(ch, colT0, colT1, loV, hiV)) {
+                                        const double r0 = voltsToRow(samples, loV);
+                                        const double r1 = voltsToRow(samples, hiV);
+                                        rLo = std::min(r0, r1);
+                                        rHi = std::max(r0, r1);
+                                    } else {
+                                        rLo = static_cast<double>(height);
+                                        rHi = 0.0;
+                                        for(int sub = 0; sub < 4; ++sub) {
+                                            const double f = (static_cast<double>(x) + (sub + 0.5) * 0.25) * invW;
+                                            const double r = traceRow(&samples, f);
+                                            rLo = std::min(rLo, r);
+                                            rHi = std::max(rHi, r);
+                                        }
+                                    }
+                                    const auto ux = static_cast<std::size_t>(x);
+                                    if(acc.frameCount == 0U) {
+                                        acc.envMinRow[ux] = static_cast<float>(rLo);
+                                        acc.envMaxRow[ux] = static_cast<float>(rHi);
+                                    } else {
+                                        acc.envMinRow[ux] = std::min(acc.envMinRow[ux], static_cast<float>(rLo));
+                                        acc.envMaxRow[ux] = std::max(acc.envMaxRow[ux], static_cast<float>(rHi));
+                                    }
+                                }
+                                ++acc.frameCount;
+                            }
+                        }
+                        if(acqMode == AcquisitionMode::Average) {
+                            const CachedColumnRange range{acc.avgRow.data(), acc.avgRow.data(), width};
+                            waveform::rasterizeRange(image, cachedRangeCallback, &range, rgb, stroke, dots, phosphor, 255U);
+                        } else {
+                            const CachedColumnRange band{acc.envMinRow.data(), acc.envMaxRow.data(), width};
+                            const CachedColumnRange topEdge{acc.envMinRow.data(), acc.envMinRow.data(), width};
+                            const CachedColumnRange botEdge{acc.envMaxRow.data(), acc.envMaxRow.data(), width};
+                            waveform::rasterizeRange(image, cachedRangeCallback, &band, rgb, 1, false, false, 88U);
+                            waveform::rasterizeRange(image, cachedRangeCallback, &topEdge, rgb, stroke, dots, phosphor, 255U);
+                            waveform::rasterizeRange(image, cachedRangeCallback, &botEdge, rgb, stroke, dots, phosphor, 255U);
+                        }
+                        continue;
+                    }
+#endif
+                    if(hasExtCh && width > 0) {
+                        const double samplesPerCol =
+                            (span * extCap->channels[ch].sampleRateHz) / static_cast<double>(width);
+                        if(samplesPerCol > 1.5 || acqMode == AcquisitionMode::HighRes) {
+                            waveform::rasterizeRange(image, traceExternalRange, &samples, rgb, stroke, dots, phosphor, 255U);
+                            continue;
+                        }
+                    }
+                    waveform::rasterizeStyled(image, traceRow, &samples, rgb, stroke, dots, phosphor);
                 }
             }
         }

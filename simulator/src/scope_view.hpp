@@ -200,6 +200,17 @@ private:
     PersistenceMode tracePersistenceMode_ = PersistenceMode::Off;
     TraceStyle traceStyle_ = TraceStyle::Vectors;
     std::uint64_t statusHeaderRevision_ = 0;
+#if !defined(__arm__)
+    struct PcAcqChannelAccum {
+        int width = 0;
+        int height = 0;
+        std::uint32_t frameCount = 0;
+        std::vector<float> avgRow;
+        std::vector<float> envMinRow;
+        std::vector<float> envMaxRow;
+    };
+    std::array<PcAcqChannelAccum, kChannelCount> pcAcqAccum_{};
+#endif
 
     double verticalSplit_ = 0.5;
     double horizontalSplit_ = 0.5;

@@ -182,7 +182,7 @@ void ScopeModel::refreshCachedState() const
         if(cachedWaveformRevision_ != waveformRevision_) {
             buildCachedStatusHeader();
             buildCachedResultTable();
-            if(menuOpen_ && page_ == MenuPage::Measurement) {
+            if(menuOpen_ && (page_ == MenuPage::Measurement || page_ == MenuPage::Acquisition)) {
                 dialogCache_ = buildDialog(nullptr);
             }
             cachedWaveformRevision_ = waveformRevision_;

@@ -35,6 +35,25 @@ inline double offlineSpectrumSampleRateHz(double adcRateHz, double spanHz)
     const double desired = std::max(2.0 * spanHz, 20.0e6);
     return std::max(100.0, std::min(adcRateHz, desired));
 }
+/* Anti-alias CIC-2 DDC decimation factor for deep external captures.
+   When deep memory holds >= 2*N samples and fs > 4*spanHz, decimating by D
+   zooms all N FFT bins into the requested narrow span while keeping span <= 0.25*fs_eff. */
+inline std::size_t externalSpectrumDecimation(std::size_t sampleCount, std::size_t fftSize,
+                                              double sampleRateHz, double spanHz)
+{
+    if(fftSize == 0U || sampleCount < 2U * fftSize || !(sampleRateHz > 0.0) || !(spanHz > 0.0)) {
+        return 1U;
+    }
+    const double minEffectiveFs = 4.0 * spanHz;
+    if(sampleRateHz < minEffectiveFs * 2.0) {
+        return 1U;
+    }
+    const std::size_t maxByMem = sampleCount / fftSize;
+    const std::size_t wantBySpan = static_cast<std::size_t>(sampleRateHz / minEffectiveFs);
+    constexpr std::size_t kMaxDdcDecim = 64U;
+    const std::size_t d = std::min(kMaxDdcDecim, std::min(maxByMem, wantBySpan));
+    return d >= 2U ? d : 1U;
+}
 /* HMCAD1511 physical sample rate ladder (1ch <= 1 GSa/s, 2ch <= 500 MSa/s, 3-4ch <= 250 MSa/s). */
 inline constexpr std::array<double, 30> kHardwareSampleRatesHz{
     1.0e9, 500e6, 250e6, 200e6, 125e6, 100e6, 50e6, 25e6, 20e6, 10e6,

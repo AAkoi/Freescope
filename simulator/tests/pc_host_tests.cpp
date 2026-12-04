@@ -827,6 +827,24 @@ int main()
         CHECK(std::abs(loFft - loOff) < 1e-6 && std::abs(hiFft - hiOff) < 1e-6);
     }
 
+    /* 7. STATE? "lbls" parsing (Zynq -> PC reverse label sync). */
+    {
+        RemoteScopeState lblState{};
+        const char* json =
+            "{\"tb_ns\":1000,\"rate\":250000000,\"acq\":\"RUN\",\"trig_src\":1,\"trig_edge\":\"RISE\","
+            "\"trig_mv\":0,\"ch\":[{\"on\":true,\"mv\":200,\"off\":0,\"c\":0,\"inv\":0,\"p\":1},"
+            "{\"on\":true,\"mv\":200,\"off\":0,\"c\":0,\"inv\":0,\"p\":1},"
+            "{\"on\":true,\"mv\":200,\"off\":0,\"c\":0,\"inv\":0,\"p\":1},"
+            "{\"on\":false,\"mv\":200,\"off\":0,\"c\":0,\"inv\":0,\"p\":1}],"
+            "\"lbls\":[[\"VCC_3V3\",210,145],[\"CLK\\\"1M\",180,120],[\"\",180,120],[\"SW_OUT\",750,320]]}";
+        CHECK(parseStateJson(json, lblState));
+        CHECK(lblState.hasLabels);
+        CHECK(lblState.labels[0] == "VCC_3V3" && lblState.labelPosX[0] == 210U && lblState.labelPosY[0] == 145U);
+        CHECK(lblState.labels[1] == "CLK\"1M" && lblState.labelPosX[1] == 180U && lblState.labelPosY[1] == 120U);
+        CHECK(lblState.labels[2].empty());
+        CHECK(lblState.labels[3] == "SW_OUT" && lblState.labelPosX[3] == 750U && lblState.labelPosY[3] == 320U);
+    }
+
     std::puts("pc_host_tests PASSED (all assertions)");
     return 0;
 }

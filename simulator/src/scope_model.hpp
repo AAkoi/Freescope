@@ -303,6 +303,9 @@ public:
     double screenTime(double fraction) const;
     double screenTimeForChannel(std::size_t ch, double fraction) const;
     double sampleVoltage(std::size_t ch, double t) const;
+    bool sampleExternalVoltageRange(std::size_t ch, double t0, double t1,
+                                    double& outMinVolts, double& outMaxVolts) const;
+    double mathReferenceFrequencyHz(std::size_t srcCh) const;
     double displayDivisions(std::size_t ch, double volts) const;
     FixedString<63> verticalTickLabel(std::size_t ch, int divisionsFromCenter) const;
     FixedString<63> horizontalTickLabel(int tick) const;
@@ -427,6 +430,17 @@ public:
         preAutoSetHook_ = hook;
         preAutoSetCtx_ = ctx;
     }
+    using ExternalHistorySelectHook = bool (*)(std::uint64_t frameIndex, void* ctx);
+    void setExternalHistoryHook(ExternalHistorySelectHook hook, void* ctx)
+    {
+        externalHistoryHook_ = hook;
+        externalHistoryCtx_ = ctx;
+    }
+    void setExternalHistoryRange(std::uint64_t oldestIndex, std::uint64_t latestIndex,
+                                 std::uint64_t currentIndex);
+    std::uint64_t externalHistoryOldest() const { return externalHistoryOldest_; }
+    std::uint64_t externalHistoryLatest() const { return externalHistoryLatest_; }
+    void stepHistoryPublic(int steps);
     void setStorageSnapshot(const StorageFileItem* items, std::size_t count,
                             bool sdOnline, std::string_view statusText);
     void requestStorageAction(StorageUiAction action, const char* arg = nullptr);
@@ -538,7 +552,6 @@ private:
     MeasurementValues measurements(std::size_t ch) const;
     double measurementValue(std::size_t ch, MeasurementType type) const;
     double sampleAnalogVoltage(std::size_t ch, double t) const;
-    double mathReferenceFrequencyHz(std::size_t srcCh) const;
     void syncUnifiedTimebaseIfNeeded();
     void updateMeasurementStatistics();
     void changeHistory(int steps);
@@ -647,6 +660,11 @@ private:
     void* storageHandlerCtx_ = nullptr;
     PreAutoSetHook preAutoSetHook_ = nullptr;
     void* preAutoSetCtx_ = nullptr;
+    ExternalHistorySelectHook externalHistoryHook_ = nullptr;
+    void* externalHistoryCtx_ = nullptr;
+    std::uint64_t externalHistoryOldest_ = 0;
+    std::uint64_t externalHistoryLatest_ = 0;
+    std::uint64_t externalHistoryCurrent_ = 0;
 
     mutable std::uint64_t cachedRevision_ = 0;
     mutable std::uint64_t cachedWaveformRevision_ = 0;

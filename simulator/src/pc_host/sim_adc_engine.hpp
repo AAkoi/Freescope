@@ -35,12 +35,17 @@ private:
     static std::uint64_t computeTriggerConfigHash(const ScopeModel& model);
     bool wantDeepCapture(const ScopeModel& model) const;
     void updateRollOffset(ScopeModel& model, double dtSeconds);
+    void pushHistoryFrame(const ExternalCaptureView& view, ScopeModel& model);
+    bool selectHistoryFrame(std::uint64_t frameIndex, ScopeModel& model);
+
+    struct HistoryRing;
 
     bool initialized_ = false;
     bool active_ = false;
     bool deepModeActive_ = false;
     bool deepConfigDirty_ = false;
     bool singleShotArmed_ = false;
+    bool historyBrowseActive_ = false;
     CaptureMode prevCaptureMode_ = CaptureMode::Auto;
     bool prevRunning_ = true;
 
@@ -59,6 +64,7 @@ private:
     ScopeModel* boundModel_ = nullptr;
     std::unique_ptr<c4::DeepMemoryStorage> bankA_;
     std::unique_ptr<c4::DeepMemoryStorage> bankB_;
+    std::unique_ptr<HistoryRing> historyRing_;
 };
 
 } // namespace freescope::pc_host

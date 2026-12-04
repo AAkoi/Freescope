@@ -85,6 +85,19 @@ bool applyCommand(const char* command, char* response, std::size_t capacity)
         runWavesBench(response, capacity);
         return true;
     }
+    if (std::strcmp(command, "ACQ:HIST?") == 0) {
+        std::snprintf(response, capacity, "%llu %llu %llu\n",
+                      static_cast<unsigned long long>(model.historyIndex()),
+                      static_cast<unsigned long long>(model.externalHistoryOldest()),
+                      static_cast<unsigned long long>(model.externalHistoryLatest()));
+        return true;
+    }
+    int histSteps = 0;
+    if (std::sscanf(command, "ACQ:HIST %d%n", &histSteps, &consumed) == 1 && command[consumed] == '\0') {
+        model.stepHistoryPublic(histSteps);
+        std::snprintf(response, capacity, "%llu\n", static_cast<unsigned long long>(model.historyIndex()));
+        return true;
+    }
     if (std::sscanf(command, "CH%u:SCALE %lf%n", &channel, &value, &consumed) == 2 &&
         command[consumed] == '\0' && channel >= 1u && channel <= 4u) {
         static constexpr double kScales[] = {0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0};

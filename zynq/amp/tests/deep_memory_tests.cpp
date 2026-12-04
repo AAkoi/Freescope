@@ -278,6 +278,36 @@ void testDoubleBufferedChunked10Mpts(freescope::c4::DeepMemoryPool& pool)
         CHECK(std::abs(m.rmsVolts - 0.2828) < 0.005);
         CHECK(tr > 520.0e-9 && tr < 660.0e-9);
     }
+
+    /* C4 (250 kHz, 22% duty -> 880 ns positive pulse, 12 ns edge) PulseWidth & SlewRate triggers! */
+    freescope::c4::DeepTriggerConfig pcfg{};
+    pcfg.source = 3u;
+    pcfg.captureMode = freescope::CaptureMode::Normal;
+    pcfg.type = freescope::TriggerType::PulseWidth;
+    pcfg.slope = freescope::TriggerSlope::Rising;
+    pcfg.pulseCondition = freescope::PulseCondition::Less;
+    pcfg.levelVolts = 0.0;
+    pcfg.pulseWidthSeconds = 950.0e-9; /* 880 ns < 950 ns -> MUST qualify */
+    pcfg.injectDemoGlitch = false;
+    CHECK(pool.captureSimulated(4096u, 1.0e-6, 301u, pcfg, 0.0));
+    pcfg.pulseWidthSeconds = 700.0e-9; /* 880 ns < 700 ns -> MUST reject */
+    CHECK(!pool.captureSimulated(4096u, 1.0e-6, 302u, pcfg, 0.0));
+
+    /* C3 (500 kHz, 12 ns raised-cosine edge) SlewRate between -0.32 V and +0.32 V (~7.08 ns). */
+    freescope::c4::DeepTriggerConfig scfg{};
+    scfg.source = 2u;
+    scfg.captureMode = freescope::CaptureMode::Normal;
+    scfg.type = freescope::TriggerType::SlewRate;
+    scfg.slope = freescope::TriggerSlope::Rising;
+    scfg.pulseCondition = freescope::PulseCondition::Less;
+    scfg.lowerVolts = -0.32;
+    scfg.upperVolts = 0.32;
+    scfg.pulseWidthSeconds = 15.0e-9; /* ~7.08 ns < 15 ns -> MUST qualify */
+    scfg.injectDemoGlitch = false;
+    CHECK(pool.captureSimulated(4096u, 1.0e-6, 303u, scfg, 0.0));
+    scfg.pulseCondition = freescope::PulseCondition::Greater;
+    scfg.pulseWidthSeconds = 20.0e-9; /* ~7.08 ns > 20 ns -> MUST reject */
+    CHECK(!pool.captureSimulated(4096u, 1.0e-6, 304u, scfg, 0.0));
 }
 
 } // namespace

@@ -699,6 +699,17 @@ void HostController::applyRemoteStateToModel(ScopeModel& model, const RemoteScop
         if(model.isChinese() != remote.chinese) {
             model.setLanguage(remote.chinese ? "Chinese" : "English");
         }
+        if(remote.hasLabels) {
+            for(std::size_t ch = 0; ch < kChannelCount; ++ch) {
+                if(model.channels()[ch].label.view() != remote.labels[ch].view()) {
+                    model.setChannelLabel(ch, remote.labels[ch].view());
+                }
+                if(model.channelLabelPosX(ch) != remote.labelPosX[ch] ||
+                   model.channelLabelPosY(ch) != remote.labelPosY[ch]) {
+                    model.setChannelLabelPos(ch, remote.labelPosX[ch], remote.labelPosY[ch]);
+                }
+            }
+        }
     }
 
     lastSynced_ = captureSnapshot(model);

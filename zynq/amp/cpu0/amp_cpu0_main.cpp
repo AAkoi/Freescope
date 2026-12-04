@@ -180,6 +180,9 @@ void scopeUiTask(void*)
         },
         nullptr);
     model.setPreAutoSetHook([](void*) { prepareInstrumentAutoSet(); }, nullptr);
+    model.setExternalHistoryHook(
+        [](std::uint64_t frameIdx, void*) -> bool { return selectInstrumentHistoryFrame(frameIdx); },
+        nullptr);
     (void)stm32_link.syncFrontend(model);
     ipc->cpu0_ready = FREESCOPE_AMP_CPU0_READY;
     ocm_status->active_sctlr = readSctlr();

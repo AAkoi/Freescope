@@ -158,4 +158,94 @@ void rasterizeStyled(Image image, Sample sample, const void* context, std::uint3
     }
 }
 
+void rasterizeRange(Image image, SampleRange sampleRange, const void* context, std::uint32_t rgb,
+                    int stroke, bool dots, bool phosphorGrade, std::uint8_t fillAlpha)
+{
+    if(!valid(image) || !sampleRange || stroke <= 0 || fillAlpha == 0U) {
+        return;
+    }
+    const double lastRow = image.height - 1;
+    const std::size_t stride = static_cast<std::size_t>(image.width);
+    rgb &= 0x00FFFFFFU;
+
+    if(dots) {
+        const int radius = std::max(1, stroke / 2);
+        const int xStep = std::max(2, stroke + 1);
+        for(int x = 0; x < image.width; x += xStep) {
+            double minR = 0.0;
+            double maxR = 0.0;
+            if(!sampleRange(context, x, image.width, minR, maxR) ||
+               !std::isfinite(minR) || !std::isfinite(maxR)) {
+                continue;
+            }
+            const int cy0 = static_cast<int>(std::lround(std::clamp(std::min(minR, maxR), 0.0, lastRow)));
+            const int cy1 = static_cast<int>(std::lround(std::clamp(std::max(minR, maxR), 0.0, lastRow)));
+            const int plotCount = (cy1 - cy0 > stroke) ? 2 : 1;
+            for(int p = 0; p < plotCount; ++p) {
+                const int cy = (p == 0) ? cy0 : cy1;
+                const int y0 = std::max(0, cy - radius);
+                const int y1 = std::min(image.height - 1, cy + radius);
+                const int x0 = std::max(0, x - radius + 1);
+                const int x1 = std::min(image.width - 1, x + radius);
+                for(int row = y0; row <= y1; ++row) {
+                    for(int col = x0; col <= x1; ++col) {
+                        auto& pixel = image.pixels[static_cast<std::size_t>(row) * stride + static_cast<std::size_t>(col)];
+                        pixel = phosphorGrade
+                                    ? compositePhosphor(pixel, rgb, fillAlpha)
+                                    : (fillAlpha == 255U || pixel == 0
+                                           ? ((static_cast<std::uint32_t>(fillAlpha) << 24) | rgb)
+                                           : composite(pixel, rgb, fillAlpha));
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    const double half = stroke * 0.5;
+    bool hasPrev = false;
+    double prevLow = 0.0;
+    double prevHigh = 0.0;
+    for(int x = 0; x < image.width; ++x) {
+        double minR = 0.0;
+        double maxR = 0.0;
+        if(!sampleRange(context, x, image.width, minR, maxR) ||
+           !std::isfinite(minR) || !std::isfinite(maxR)) {
+            hasPrev = false;
+            continue;
+        }
+        const double curLow = std::clamp(std::min(minR, maxR), 0.0, lastRow);
+        const double curHigh = std::clamp(std::max(minR, maxR), 0.0, lastRow);
+        double low = curLow;
+        double high = curHigh;
+        if(hasPrev) {
+            if(curLow > prevHigh) low = prevHigh;
+            else if(curHigh < prevLow) high = prevLow;
+        }
+        prevLow = curLow;
+        prevHigh = curHigh;
+        hasPrev = true;
+
+        const double top = std::max(0.0, low - half);
+        const double bottom = std::min(static_cast<double>(image.height), high + half);
+        const int first = static_cast<int>(top);
+        const int end = static_cast<int>(std::ceil(bottom));
+        for(int row = first; row < end; ++row) {
+            const double coverage = std::min(bottom, row + 1.0) - std::max(top, static_cast<double>(row));
+            const auto alpha = static_cast<std::uint32_t>(coverage * static_cast<double>(fillAlpha) + 0.5);
+            if(alpha == 0U) continue;
+            auto& pixel = image.pixels[static_cast<std::size_t>(row) * stride + static_cast<std::size_t>(x)];
+            if(phosphorGrade) {
+                pixel = compositePhosphor(pixel, rgb, alpha);
+            }
+            else if(alpha == 255U || pixel == 0) {
+                pixel = (alpha << 24) | rgb;
+            }
+            else {
+                pixel = composite(pixel, rgb, alpha);
+            }
+        }
+    }
+}
+
 } // namespace freescope::waveform

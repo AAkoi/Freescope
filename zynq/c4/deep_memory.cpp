@@ -420,6 +420,14 @@ bool DeepMemoryPool::beginChunkedCapture(std::size_t sampleCount, double seconds
         return false;
     };
 
+    const bool isPulseWave = (trigCh >= 2u);
+    const double pulseDuty = (trigCh == 2u) ? 0.50 : 0.22;
+    const double pulseEdgeFrac = (trigCh == 2u) ? 0.006 : 0.003;
+    auto pulseDeltaU = [&](double volts) -> double {
+        const double norm = std::clamp(volts / kActualSinePeakV, -1.0, 1.0);
+        return (std::asin(norm) / kPi) * pulseEdgeFrac;
+    };
+
     bool qualified = false;
     bool trigOnGlitch = false;
     bool glitchTrailingEdge = false;
@@ -433,10 +441,10 @@ bool DeepMemoryPool::beginChunkedCapture(std::size_t sampleCount, double seconds
                 if(trigCh == 2u && hasC3Glitch && trigger.levelVolts > kActualSinePeakV) {
                     trigOnGlitch = true;
                     glitchTrailingEdge = (trigger.slope == TriggerSlope::Falling);
-                } else if(trigCh >= 2u) {
+                } else if(isPulseWave) {
                     const bool rising = (trigger.slope != TriggerSlope::Falling);
-                    const double duty = (trigCh == 2u) ? 0.50 : 0.22;
-                    trigRad = rising ? 0.0 : (duty * 2.0 * kPi);
+                    const double du = pulseDeltaU(trigger.levelVolts);
+                    trigRad = 2.0 * kPi * (rising ? du : (pulseDuty - du));
                 } else {
                     const double norm = std::clamp(trigger.levelVolts / kActualSinePeakV, -1.0, 1.0);
                     const bool rising = (trigger.slope != TriggerSlope::Falling);
@@ -454,6 +462,31 @@ bool DeepMemoryPool::beginChunkedCapture(std::size_t sampleCount, double seconds
                         qualified = true;
                         trigOnGlitch = true;
                         glitchTrailingEdge = true; /* Pulse width confirms on trailing edge at gPos + 2. */
+                    }
+                } else if(isPulseWave) {
+                    const double du = pulseDeltaU(trigger.levelVolts);
+                    const double wPos = std::max(0.0, pulseDuty - 2.0 * du) * trigPeriodSec;
+                    const double wNeg = std::max(0.0, trigPeriodSec - wPos);
+                    const double radPosTrail = 2.0 * kPi * (pulseDuty - du);
+                    const double radNegTrail = 2.0 * kPi * (1.0 + du);
+                    if(trigger.slope == TriggerSlope::Rising) {
+                        if(matchesDuration(wPos)) {
+                            qualified = true;
+                            trigRad = radPosTrail;
+                        }
+                    } else if(trigger.slope == TriggerSlope::Falling) {
+                        if(matchesDuration(wNeg)) {
+                            qualified = true;
+                            trigRad = radNegTrail;
+                        }
+                    } else {
+                        if(matchesDuration(wPos)) {
+                            qualified = true;
+                            trigRad = radPosTrail;
+                        } else if(matchesDuration(wNeg)) {
+                            qualified = true;
+                            trigRad = radNegTrail;
+                        }
                     }
                 } else {
                     const double norm = std::clamp(trigger.levelVolts / kActualSinePeakV, -1.0, 1.0);
@@ -489,10 +522,14 @@ bool DeepMemoryPool::beginChunkedCapture(std::size_t sampleCount, double seconds
                 const bool negRunt = (kActualSinePeakV > hi && -kActualSinePeakV <= hi && -kActualSinePeakV > lo);
                 if((trigger.slope == TriggerSlope::Rising || trigger.slope == TriggerSlope::Both) && posRunt) {
                     qualified = true;
-                    trigRad = kPi - std::asin(std::clamp(lo / kActualSinePeakV, -1.0, 1.0));
+                    trigRad = isPulseWave
+                                  ? (2.0 * kPi * (pulseDuty - pulseDeltaU(lo)))
+                                  : (kPi - std::asin(std::clamp(lo / kActualSinePeakV, -1.0, 1.0)));
                 } else if((trigger.slope == TriggerSlope::Falling || trigger.slope == TriggerSlope::Both) && negRunt) {
                     qualified = true;
-                    trigRad = 2.0 * kPi + std::asin(std::clamp(hi / kActualSinePeakV, -1.0, 1.0));
+                    trigRad = isPulseWave
+                                  ? (2.0 * kPi * (1.0 + pulseDeltaU(hi)))
+                                  : (2.0 * kPi + std::asin(std::clamp(hi / kActualSinePeakV, -1.0, 1.0)));
                 }
             }
             break;
@@ -506,14 +543,18 @@ bool DeepMemoryPool::beginChunkedCapture(std::size_t sampleCount, double seconds
                                           kActualGlitchV >= lo && kActualGlitchV <= hi);
                 if((trigger.slope == TriggerSlope::Rising || trigger.slope == TriggerSlope::Both) && riseEnter) {
                     qualified = true;
-                    trigRad = std::asin(std::clamp(lo / kActualSinePeakV, -1.0, 1.0));
+                    trigRad = isPulseWave
+                                  ? (2.0 * kPi * pulseDeltaU(lo))
+                                  : std::asin(std::clamp(lo / kActualSinePeakV, -1.0, 1.0));
                 } else if((trigger.slope == TriggerSlope::Rising || trigger.slope == TriggerSlope::Both) && glitchEnter) {
                     qualified = true;
                     trigOnGlitch = true;
                     glitchTrailingEdge = false;
                 } else if((trigger.slope == TriggerSlope::Falling || trigger.slope == TriggerSlope::Both) && fallEnter) {
                     qualified = true;
-                    trigRad = kPi - std::asin(std::clamp(hi / kActualSinePeakV, -1.0, 1.0));
+                    trigRad = isPulseWave
+                                  ? (2.0 * kPi * (pulseDuty - pulseDeltaU(hi)))
+                                  : (kPi - std::asin(std::clamp(hi / kActualSinePeakV, -1.0, 1.0)));
                 }
             }
             break;
@@ -523,10 +564,18 @@ bool DeepMemoryPool::beginChunkedCapture(std::size_t sampleCount, double seconds
                lo >= -kActualSinePeakV && hi <= kActualSinePeakV) {
                 const double aLo = std::asin(std::clamp(lo / kActualSinePeakV, -1.0, 1.0));
                 const double aHi = std::asin(std::clamp(hi / kActualSinePeakV, -1.0, 1.0));
-                const double dt = (aHi - aLo) / (2.0 * kPi * trigFreqHz);
+                const double dt = isPulseWave
+                                      ? (((aHi - aLo) / kPi) * pulseEdgeFrac * trigPeriodSec)
+                                      : ((aHi - aLo) / (2.0 * kPi * trigFreqHz));
                 if(matchesDuration(dt)) {
                     qualified = true;
-                    trigRad = (trigger.slope == TriggerSlope::Falling) ? (kPi - aLo) : aHi;
+                    if(isPulseWave) {
+                        trigRad = (trigger.slope == TriggerSlope::Falling)
+                                      ? (2.0 * kPi * (pulseDuty - (aLo / kPi) * pulseEdgeFrac))
+                                      : (2.0 * kPi * ((aHi / kPi) * pulseEdgeFrac));
+                    } else {
+                        trigRad = (trigger.slope == TriggerSlope::Falling) ? (kPi - aLo) : aHi;
+                    }
                 }
             }
             break;

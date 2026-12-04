@@ -278,6 +278,9 @@ std::size_t buildUiJson(const ScopeModel& m, char* buffer, std::size_t capacity)
         o.key("mop"); o.num(static_cast<int>(m.mathOperation()));
         o.key("msa"); o.num(static_cast<long long>(m.mathSourceA()));
         o.key("msb"); o.num(static_cast<long long>(m.mathSourceB()));
+        if(m.mathEnabled()) {
+            o.key("mrf"); o.num(static_cast<long long>(std::llround(m.mathReferenceFrequencyHz(m.mathSourceA()))));
+        }
         o.key("xy"); o.boolean(m.xyMode());
         o.key("roll"); o.boolean(m.rollModeActive());
         o.key("ref"); o.boolean(m.refEnabled());

@@ -5,9 +5,23 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <new>
 
 namespace freescope::pc_host {
+
+struct SimAdcEngine::HistoryRing {
+    static constexpr std::size_t kCapacity = 16u;
+    static constexpr std::size_t kMaxPoints = 4096u;
+    struct Slot {
+        std::uint64_t frameIndex = 0u;
+        ExternalCaptureView view{};
+        std::int16_t samples[kChannelCount][kMaxPoints]{};
+    };
+    Slot slots[kCapacity]{};
+    std::uint64_t seq = 0u;
+};
+
 namespace {
 
 c4::DeepTriggerConfig buildDeepTriggerConfig(const ScopeModel& m)
@@ -43,11 +57,71 @@ bool SimAdcEngine::ensureInitialized()
     }
     bankA_.reset(new (std::nothrow) c4::DeepMemoryStorage());
     bankB_.reset(new (std::nothrow) c4::DeepMemoryStorage());
+    historyRing_.reset(new (std::nothrow) HistoryRing());
     if(bankA_) {
         (void)c4::deepMemoryPool().attach(bankA_.get(), bankB_.get());
     }
     initialized_ = true;
     return true;
+}
+
+void SimAdcEngine::pushHistoryFrame(const ExternalCaptureView& src, ScopeModel& model)
+{
+    if(!historyRing_ || src.channelCount == 0u) {
+        return;
+    }
+    const std::uint64_t nextSeq = ++historyRing_->seq;
+    auto& slot = historyRing_->slots[(nextSeq - 1u) % HistoryRing::kCapacity];
+    slot.frameIndex = nextSeq;
+    slot.view = src;
+    slot.view.channelCount = std::min<std::size_t>(src.channelCount, kChannelCount);
+    for(std::size_t ch = 0u; ch < slot.view.channelCount; ++ch) {
+        const auto& sCh = src.channels[ch];
+        auto& dCh = slot.view.channels[ch];
+        dCh = sCh;
+        dCh.maximumSamples = nullptr;
+        if(sCh.samples == nullptr || sCh.sampleCount == 0u) {
+            dCh.samples = slot.samples[ch];
+            dCh.sampleCount = 0u;
+            continue;
+        }
+        if(sCh.sampleCount <= HistoryRing::kMaxPoints) {
+            std::memcpy(slot.samples[ch], sCh.samples, sCh.sampleCount * sizeof(std::int16_t));
+            dCh.samples = slot.samples[ch];
+            dCh.sampleCount = sCh.sampleCount;
+        } else {
+            const std::size_t stride = std::max<std::size_t>(1u, sCh.sampleCount / HistoryRing::kMaxPoints);
+            const std::size_t outCount = std::min<std::size_t>(HistoryRing::kMaxPoints, sCh.sampleCount / stride);
+            for(std::size_t i = 0u; i < outCount; ++i) {
+                slot.samples[ch][i] = sCh.samples[i * stride];
+            }
+            dCh.samples = slot.samples[ch];
+            dCh.sampleCount = outCount;
+            dCh.sampleRateHz = sCh.sampleRateHz / static_cast<double>(stride);
+            dCh.firstSample = sCh.firstSample / static_cast<std::int64_t>(stride);
+        }
+    }
+    const std::uint64_t oldest = nextSeq > HistoryRing::kCapacity
+                                     ? (nextSeq - HistoryRing::kCapacity + 1u)
+                                     : 1u;
+    model.setExternalHistoryRange(oldest, nextSeq, nextSeq);
+}
+
+bool SimAdcEngine::selectHistoryFrame(std::uint64_t frameIndex, ScopeModel& model)
+{
+    if(!historyRing_ || frameIndex == 0u) {
+        return false;
+    }
+    for(std::size_t i = 0u; i < HistoryRing::kCapacity; ++i) {
+        auto& slot = historyRing_->slots[i];
+        if(slot.frameIndex == frameIndex && slot.view.channelCount > 0u) {
+            historyBrowseActive_ = true;
+            ExternalCaptureView v = slot.view;
+            v.revision = ++deepRevision_;
+            return model.ingestExternalCapture(v);
+        }
+    }
+    return false;
 }
 
 double SimAdcEngine::maxActiveTimebase(const ScopeModel& m)
@@ -146,6 +220,19 @@ void SimAdcEngine::activate(ScopeModel& model)
             }
         },
         this);
+    model.setExternalHistoryHook(
+        [](std::uint64_t frameIdx, void* ctx) -> bool {
+            auto* self = static_cast<SimAdcEngine*>(ctx);
+            return (self != nullptr && self->boundModel_ != nullptr)
+                       ? self->selectHistoryFrame(frameIdx, *self->boundModel_)
+                       : false;
+        },
+        this);
+    historyBrowseActive_ = false;
+    if(historyRing_) {
+        historyRing_->seq = 0u;
+        for(auto& s : historyRing_->slots) s.frameIndex = 0u;
+    }
 
     /* Immediately ingest a coherent real-ADC frame so frame 0 (including headless --capture) is populated. */
     if(wantDeepCapture(model)) {
@@ -161,12 +248,14 @@ void SimAdcEngine::activate(ScopeModel& model)
             ExternalCaptureView v = c4::deepMemoryPool().captureView();
             v.rollSampleOffset = rollSampleOffset_;
             (void)model.ingestExternalCapture(v);
+            pushHistoryFrame(v, model);
             return;
         }
     }
     ExternalCaptureView v = c4::captureSlot(captureIndex_).view;
     v.rollSampleOffset = rollSampleOffset_;
     (void)model.ingestExternalCapture(v);
+    pushHistoryFrame(v, model);
 }
 
 void SimAdcEngine::deactivate(ScopeModel& model)
@@ -177,8 +266,10 @@ void SimAdcEngine::deactivate(ScopeModel& model)
     active_ = false;
     boundModel_ = nullptr;
     singleShotArmed_ = false;
+    historyBrowseActive_ = false;
     c4::deepMemoryPool().cancelStaging();
     model.setPreAutoSetHook(nullptr, nullptr);
+    model.setExternalHistoryHook(nullptr, nullptr);
     model.clearExternalCapture();
 }
 
@@ -246,6 +337,7 @@ void SimAdcEngine::tick(ScopeModel& model, double dtSeconds)
         }
         return;
     }
+    historyBrowseActive_ = false;
 
     const std::size_t targetDepth = effectiveTargetDepth(model);
     const double tb = maxActiveTimebase(model);
@@ -265,6 +357,7 @@ void SimAdcEngine::tick(ScopeModel& model, double dtSeconds)
         ExternalCaptureView v = c4::captureSlot(captureIndex_).view;
         v.rollSampleOffset = rollSampleOffset_;
         (void)model.ingestExternalCapture(v);
+        pushHistoryFrame(v, model);
         if(singleShotArmed_) {
             singleShotArmed_ = false;
             if(model.isRunning()) {
@@ -310,6 +403,7 @@ void SimAdcEngine::tick(ScopeModel& model, double dtSeconds)
         ExternalCaptureView v = c4::deepMemoryPool().captureView();
         v.rollSampleOffset = rollSampleOffset_;
         (void)model.ingestExternalCapture(v);
+        pushHistoryFrame(v, model);
         if(singleShotArmed_ && c4::deepMemoryPool().revision() > singleArmedRev_) {
             singleShotArmed_ = false;
             if(model.isRunning()) {
